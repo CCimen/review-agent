@@ -33,15 +33,15 @@ async function verify(browser, width) {
   };
   const connection = { ...shared, accounts: [], can_configure: true, can_manage: true,
     allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
+  const repository = {
+    repository_id: 7, repository: "demo/payments", enabled: true, access: "available",
+    revision: "a".repeat(64),
+  };
   const models = [
     { provider: "openai-codex", model: "original" },
     { provider: "anthropic", model: "replacement" },
   ];
   const writes = [];
-  const repository = {
-    repository_id: 7, repository: "demo/payments", enabled: true, access: "available",
-    revision: "a".repeat(64),
-  };
   await page.route("**/*", route => {
     const req = route.request();
     const url = new URL(req.url());

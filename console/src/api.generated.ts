@@ -2762,6 +2762,8 @@ export interface components {
             is_latest: boolean;
             /** Recovered */
             recovered: boolean;
+            /** Model Connection Paused */
+            model_connection_paused: boolean | null;
             /** Quota Wait Until */
             quota_wait_until: string | null;
             /** Next Attempt At */

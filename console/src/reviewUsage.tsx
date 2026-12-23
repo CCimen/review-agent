@@ -22,7 +22,7 @@ export function ReviewUsageSummary({
     <VStack gap={1}>
       <Text hasTabularNumbers>
         {usage.total_tokens === null
-          ? "Not reported"
+          ? details ? "Not reported" : "Tokens not reported"
           : `${tokens(usage.total_tokens)} ${details ? "total" : "tokens"}`}
       </Text>
       {details &&

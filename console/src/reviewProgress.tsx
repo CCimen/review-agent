@@ -55,6 +55,8 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
   let detail: string | null;
   switch (item.state) {
     case "queued":
+      if (item.model_connection_paused)
+        return <Text type="supporting">The model connection is paused.</Text>;
       detail = item.quota_wait_until
         ? "Waiting for account quota"
         : item.next_attempt_at

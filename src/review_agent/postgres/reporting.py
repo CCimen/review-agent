@@ -438,6 +438,14 @@ _INTENTIONAL_EVIDENCE_CURRENT_SQL = """
     )
 """
 
+SUPPRESSION_MATCHES_OCCURRENCE_SQL = f"""
+    decision.context_hash = occurrence.context_hash
+    AND (
+        decision.decision <> 'intentional_by_design'
+        OR {_INTENTIONAL_EVIDENCE_CURRENT_SQL}
+    )
+"""
+
 
 def _finding_select(
     *, published_only: bool = False, exact_occurrence: bool = False
@@ -597,9 +605,7 @@ def list_findings(
             "decision.decision = ANY(%s::text[]) "
             "AND decision.expires_at > %s "
             "AND decision.context_hash <> '' "
-            "AND decision.context_hash = occurrence.context_hash "
-            "AND (decision.decision <> 'intentional_by_design' OR "
-            f"{_INTENTIONAL_EVIDENCE_CURRENT_SQL}), false)"
+            f"AND {SUPPRESSION_MATCHES_OCCURRENCE_SQL}, false)"
         )
         parameters.extend(([item.value for item in SUPPRESSIVE_DECISION_KINDS], now))
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
@@ -890,11 +896,7 @@ def finding_stats(
                            'false_positive', 'intentional_by_design',
                            'accepted_risk', 'duplicate'
                        ) AND decision.expires_at > %s
-                         AND decision.context_hash = occurrence.context_hash
-                         AND (
-                             decision.decision <> 'intentional_by_design'
-                             OR {_INTENTIONAL_EVIDENCE_CURRENT_SQL}
-                         )
+                         AND {SUPPRESSION_MATCHES_OCCURRENCE_SQL}
                    )::integer AS active_suppressions,
                    count(*) FILTER (
                        WHERE decision.decision IN (
@@ -902,11 +904,7 @@ def finding_stats(
                            'accepted_risk', 'duplicate'
                        ) AND decision.expires_at > %s
                          AND decision.expires_at <= %s
-                         AND decision.context_hash = occurrence.context_hash
-                         AND (
-                             decision.decision <> 'intentional_by_design'
-                             OR {_INTENTIONAL_EVIDENCE_CURRENT_SQL}
-                         )
+                         AND {SUPPRESSION_MATCHES_OCCURRENCE_SQL}
                    )::integer AS active_suppressions_nearing_expiry,
                    count(*) FILTER (
                        WHERE occurrence.occurrence_count > 1

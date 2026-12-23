@@ -522,8 +522,14 @@ Cost and accounting:
   path order within each group. It switches only if more priority files fit
   and the total file count stays the same or grows. A path is only a hint.
   The engine bundle digest pins the policy and retries reuse saved assignments.
-- In a split review, files larger than a part and files beyond the twelfth
-  part stay unassigned. Coverage details count all unread files and show
+- If files still have no assignment, the planner tries each in the first
+  part with room, priority paths first. This pass never moves assigned files.
+  It estimates listing and diff metadata for every file in the part at
+  650 characters plus seven times the JSON-escaped path length. This keeps
+  tiny patches with long paths from filling gaps at patch cost alone.
+  Actual token usage and the number of tool calls can increase.
+- In a split review, files too large for any available space stay
+  unassigned. Coverage details count all unread files and show
   examples. When the other files fit one part, the single session reads an
   oversized file as far as it gets. The gateway log records each session's
   window and each split's part sizes.

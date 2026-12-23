@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import cast
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest.mock import Mock, call, patch
 
@@ -318,6 +319,112 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertIn("page=19", urls[2])
         self.assertTrue(all("sort=" not in url for url in urls))
         self.assertTrue(all("direction=" not in url for url in urls))
+
+    def test_oversized_issue_comment_pages_keep_order_and_offsets(self) -> None:
+        def page(request: urllib.request.Request, *, timeout: float) -> _Response:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+            size, number = int(query["per_page"][0]), int(query["page"][0])
+            headers = email.message.Message()
+            last = (len(items) + size - 1) // size
+            if number != last:
+                headers["Link"] = f'<https://api.github.com/?page={last}>; rel="last"'
+            body = json.dumps(items[(number - 1) * size : number * size], ensure_ascii=False).encode()
+            return _Response(body, headers=headers)
+
+        cases = ((0, 33, 3), (100, 33, 4), (0, 50, 3), (100, 50, 4), (0, 100, 6), (0, 12, 7))
+        for offset, count, requests in cases:
+            body = ("界" if count == 12 else "x") * 61_500
+            items = [
+                {
+                    "id": i,
+                    "body": body if i > offset else "",
+                    "user": {"login": "bot"},
+                }
+                for i in range(1, offset + count + 1)
+            ]
+            for newest in (False, True):
+                budget = requests + int(bool(offset) and newest)
+                with self.subTest(offset=offset, newest=newest, count=count):
+                    opener = Mock(spec=urllib.request.OpenerDirector)
+                    opener.open.side_effect = page
+                    gateway = GitHubIssueCommentGateway("token", opener=opener)
+                    comments = gateway.list_issue_comments(
+                        "org/repo", 42, max_pages=budget, newest_first=newest
+                    )
+                    expected = list(range(1, len(items) + 1))
+                    self.assertEqual(
+                        [c.comment_id for c in comments],
+                        expected[::-1] if newest else expected,
+                    )
+                    self.assertEqual(opener.open.call_count, budget)
+
+    def test_deletion_across_comment_pages_does_not_hide_a_published_part(self) -> None:
+        def response(first: int, count: int, *, more: bool = False) -> _Response:
+            headers = email.message.Message()
+            if more:
+                headers["Link"] = '<https://api.github.com/?page=2>; rel="last"'
+            items = [{"id": i, "user": {}} for i in range(first, first + count)]
+            return _Response(json.dumps(items).encode(), headers=headers)
+
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        opener.open.side_effect = (
+            response(1, 100, more=True),
+            # Deleting id 1 moves the existing part at id 101 to page one.
+            response(102, 34),
+            response(2, 100, more=True),
+        )
+        gateway = GitHubIssueCommentGateway("token", opener=opener)
+        comments = gateway.list_issue_comments("org/repo", 42, max_pages=3, newest_first=True)
+        self.assertEqual([item.comment_id for item in comments], list(range(135, 1, -1)))
+
+    def test_oversized_discovery_skips_body_outside_recovery_window(self) -> None:
+        headers = email.message.Message()
+        headers["Link"] = '<https://api.github.com/?page=4>; rel="last"'
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        opener.open.side_effect = (
+            _Response(b"x" * (publication_module.PROVIDER_RESPONSE_MAX_BYTES + 1), headers=headers),
+            _Response(b'[{"id":301,"user":{}}]'),
+            _Response(b'[{"id":201,"user":{}}]'),
+        )
+        gateway = GitHubIssueCommentGateway("token", opener=opener)
+        comments = gateway.list_issue_comments("org/repo", 42, max_pages=3, newest_first=True)
+        self.assertEqual([item.comment_id for item in comments], [301, 201])
+        self.assertEqual(opener.open.call_count, 3)
+
+    def test_oversized_issue_comment_scan_cannot_return_partial_results(self) -> None:
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        opener.open.side_effect = (
+            _Response(b"x" * (publication_module.PROVIDER_RESPONSE_MAX_BYTES + 1)),
+            _Response(json.dumps([{"id": 26, "user": {}}]).encode()),
+        )
+        gateway = GitHubIssueCommentGateway("token", opener=opener)
+        with self.assertRaisesRegex(
+            GitHubPublicationError, "github_comment_scan_budget_too_small"
+        ):
+            gateway.list_issue_comments("org/repo", 42, max_pages=2, newest_first=True)
+        self.assertEqual(opener.open.call_count, 2)
+
+    def test_comment_scan_rejects_short_interior_page_or_shifted_boundary(self) -> None:
+        def response(first: int, count: int, last: int | None = None) -> _Response:
+            headers = email.message.Message()
+            if last:
+                headers["Link"] = f'<https://api.github.com/?page={last}>; rel="last"'
+            items = [{"id": i, "user": {}} for i in range(first, first + count)]
+            return _Response(json.dumps(items).encode(), headers=headers)
+
+        for pages, error in (
+            ([response(26, 24, 4)], "github_bad_comments_pagination"),
+            # ID 1 disappeared after reading the tail. ID 26 is on both pages.
+            ([response(26, 8), response(2, 25, 2)], "github_comments_changed"),
+        ):
+            opener = Mock(spec=urllib.request.OpenerDirector)
+            opener.open.side_effect = [
+                _Response(b"x" * (publication_module.PROVIDER_RESPONSE_MAX_BYTES + 1)),
+                *pages,
+            ]
+            gateway = GitHubIssueCommentGateway("token", opener=opener)
+            with self.assertRaisesRegex(GitHubPublicationError, error):
+                gateway.list_issue_comments("org/repo", 42, newest_first=True)
 
     def test_feedback_reaction_reports_only_new_creation(self) -> None:
         for status, expected in ((201, True), (200, False)):

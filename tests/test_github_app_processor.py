@@ -450,6 +450,11 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             explicit = self.processor(github).process_next(lease_owner="manual-draft")
             assert explicit is not None and original is not None
             self.assertEqual(explicit.run_id, original.run_id)
+            cast(dict[str, object], payload["comment"])["id"] = 6002
+            self.register("issue_comment", payload)
+            another = self.processor(github).process_next(lease_owner="manual-again")
+            assert another is not None
+            self.assertEqual(another.run_id, original.run_id)
             self.assertEqual(self.feedback_github.reactions, [("CCimen/review-agent", 6001, "eyes")])
             self.register("pull_request", self.documentation_event("converted_to_draft"))
             control = self.processor(github).process_next(lease_owner="draft-control")
@@ -468,6 +473,14 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             retained = connection.execute("SELECT trigger_json, promotion_json FROM review_agent.documentation_admissions WHERE review_run_id = %s", (run.id,)).fetchone()
             self.assertEqual(retained[0]["event"], "pull_request")
             self.assertEqual(retained[1]["comment_id"], 6001)
+        github.head_sha = "c" * 40
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            for comment_id in (6001, 6002):
+                cast(dict[str, object], payload["comment"])["id"] = comment_id
+                self.register("issue_comment", payload)
+                replay = self.processor(github).process_next(lease_owner="replay")
+                self.assertEqual(replay.reason if replay else None, "review_request_conflict")
+        self.assertEqual(self.feedback_github.reactions, [("CCimen/review-agent", 6001, "eyes")])
         github.state = "closed"
         self.register("pull_request", self.documentation_event("closed"))
         closed = self.processor(github).process_next(lease_owner="closed-control")
@@ -1052,6 +1065,43 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(counts, (1, 1))
         self.assertEqual(repository_name, ("CCimen/review-agent",))
+
+    def test_redelivery_cannot_move_a_review_request_to_another_head(self) -> None:
+        self.enable_repository()
+        github = _GitHub()
+        processor = self.processor(github)
+        with patch.object(
+            app_processor.review_contract, "load_packaged_contract", return_value=self.contract
+        ):
+            self.register("issue_comment", self.review_payload())
+            first = processor.process_next(lease_owner="worker")
+            assert first is not None and first.run_id is not None
+            github.head_sha = "c" * 40
+            replay = self.register("issue_comment", self.review_payload())
+            rejected = processor.process_next(lease_owner="worker")
+            assert rejected is not None
+            self.assertEqual(rejected.status, "rejected")
+            self.assertEqual(rejected.reason, "review_request_conflict")
+            with self.runtime.transaction() as connection:
+                delivery = webhook_deliveries.get_delivery(connection, replay)
+                original = postgres_review_runs.get_run(connection, first.run_id)
+            self.assertEqual(delivery.status, "rejected")
+            self.assertEqual(original.status, "running")
+
+            fresh = self.review_payload()
+            cast(dict[str, object], fresh["comment"])["id"] = 6002
+            self.register("issue_comment", fresh)
+            accepted = processor.process_next(lease_owner="worker")
+            assert accepted is not None and accepted.run_id is not None
+            self.assertEqual(accepted.status, "accepted")
+            self.assertNotEqual(accepted.run_id, first.run_id)
+            with self.runtime.transaction() as connection:
+                current = postgres_review_runs.get_run_scope(connection, accepted.run_id)
+            self.assertEqual(current.head_sha, github.head_sha)
+            self.assertEqual(
+                self.feedback_github.reactions,
+                [("CCimen/review-agent", 6001, "eyes"), ("CCimen/review-agent", 6002, "eyes")],
+            )
 
     def test_new_model_policy_does_not_change_an_admitted_or_redelivered_review(self) -> None:
         self.enable_repository()

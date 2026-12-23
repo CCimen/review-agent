@@ -564,7 +564,7 @@ Durable history is kept unless this table says otherwise:
 | `schema_migrations` | Release operator | Permanent checksum ledger; never edit or prune. |
 | `github_app_installations`, `github_app_repository_access`, `github_app_installation_events`, `github_app_repository_access_events` | Platform operator | Preserve current authorization and its audit history. |
 | `github_webhook_deliveries` | Platform operator | Preserve active deliveries. Old terminal `accepted`, `ignored`, `rejected` and `failed` receipts may be pruned only with the bounded command below. |
-| `repositories`, `pull_requests`, `review_subjects`, `review_runs`, `review_jobs`, `review_parts`, `review_run_files`, `review_file_reads`, `review_decision_snapshots`, `review_guidance_snapshots` | Repository owner | Preserve review identity, coverage, lifecycle, and the guidance and decision context each run used. |
+| `repositories`, `pull_requests`, `review_subjects`, `review_runs`, `review_requests`, `review_jobs`, `review_parts`, `review_run_files`, `review_file_reads`, `review_decision_snapshots`, `review_guidance_snapshots` | Repository owner | Preserve review identity, command bindings, coverage, lifecycle, and the guidance and decision context each run used. |
 | `model_executions`, `review_attempt_usage`, `review_attempt_failures` | Platform operator | Preserve each attempt's model account, token usage and failure cause; usage reports and run diagnostics read them. |
 | `review_dispatch_turns` | Platform operator | Scheduling state: one row per team with its last claim time. Not history. |
 | `worker_instances`, `worker_events` | Platform operator | Liveness only. Workers delete instances not seen for seven days and keep the newest 1,000 events per worker. |

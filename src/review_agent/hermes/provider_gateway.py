@@ -14,6 +14,7 @@ from socket import socket
 from typing import cast
 
 from .control import (
+    HERMES_PROVIDERS,
     HermesControlClient,
     HermesControlError,
     HermesRuntimeClient,
@@ -174,7 +175,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
                                 if model.provider == provider
                             ],
                         }
-                        for provider in ("openai-codex", "anthropic")
+                        for provider in HERMES_PROVIDERS
                     ]
                 }
             elif (

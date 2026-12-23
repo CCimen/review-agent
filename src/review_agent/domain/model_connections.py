@@ -9,6 +9,9 @@ class ModelProvider(StrEnum):
     ANTHROPIC = "anthropic"
 
 
+MODEL_PROVIDER_IDS = tuple(provider.value for provider in ModelProvider)
+
+
 class AccountAvailability(StrEnum):
     AVAILABLE = "available"
     DISCONNECTED = "disconnected"

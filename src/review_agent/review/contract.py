@@ -13,6 +13,8 @@ import re
 from types import MappingProxyType
 from typing import cast, Protocol
 
+from ..domain.model_connections import MODEL_PROVIDER_IDS
+
 
 RECEIPT_NAME = ".review-agent-profile.json"
 PROFILE_MANIFEST_NAME = "review-agent-profile.json"
@@ -739,7 +741,7 @@ def with_model_route(
     installed: ReviewContract, *, provider: str, model: str, effort: str
 ) -> ReviewContract:
     """Freeze a model selection while retaining all installed artifact identities."""
-    if provider not in {"openai-codex", "anthropic"}:
+    if provider not in MODEL_PROVIDER_IDS:
         raise ReviewContractError("unsupported review model provider")
     if not model.strip() or len(model) > 200 or not model.isprintable():
         raise ReviewContractError(

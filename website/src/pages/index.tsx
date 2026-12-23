@@ -1,10 +1,6 @@
 import type {ReactNode} from 'react';
-import Link from '@docusaurus/Link';
-import Layout from '@theme/Layout';
-import Heading from '@theme/Heading';
+import {base} from '../types.js';
 import {Check, X} from 'lucide-react';
-
-import styles from './index.module.css';
 
 const lifecycle = [
   ['/review requested', 'A permitted user comments /review on a pull request.'],
@@ -52,179 +48,174 @@ const tasks = [
 
 function Home(): ReactNode {
   return (
-    <Layout
-      title="Evidence-backed pull-request review"
-      description="Documentation for Review Agent: onboarding, configuration, security, operations, and capabilities."
-    >
-      <main className={styles.main}>
-        <section aria-labelledby="home-title">
-          <div className={styles.container}>
-            <div className={styles.hero}>
-              <div>
-                <Heading as="h1" id="home-title" className={styles.title}>
-                  Review pull requests against the exact code that changed.
-                </Heading>
-                <p className={styles.summary}>
-                  Review Agent is a self-hosted advisory reviewer for GitHub. It
-                  pins the base and head commits, analyzes the diff through
-                  bounded read tools, and publishes evidence-backed findings
-                  without giving the model GitHub write access.
-                </p>
-                <div className={styles.actions}>
-                  <Link className={styles.primaryAction} to="/docs/getting-started">
-                    Run the first review
-                  </Link>
-                  <Link className={styles.secondaryAction} to="/docs/example-review">
-                    See an example review
-                  </Link>
-                </div>
+    <main id="main-content" className="landing">
+      <section aria-labelledby="home-title">
+        <div className="container">
+          <div className="hero">
+            <div>
+              <h1 id="home-title" className="title">
+                Review pull requests against the exact code that changed.
+              </h1>
+              <p className="summary">
+                Review Agent is a self-hosted advisory reviewer for GitHub. It
+                pins the base and head commits, analyzes the diff through
+                bounded read tools, and publishes evidence-backed findings
+                without giving the model GitHub write access.
+              </p>
+              <div className="actions">
+                <a className="primaryAction" href={base + '/docs/getting-started'}>
+                  Run the first review
+                </a>
+                <a className="secondaryAction" href={base + '/docs/example-review'}>
+                  See an example review
+                </a>
               </div>
-              <aside className={styles.artifact} aria-label="Sanitized example review">
-                <p className={styles.artifactHead}>Example review</p>
-                <div className={styles.artifactMeta}>
-                  <span>Pull request #123</span>
-                  <code>/review</code>
-                </div>
-                <div className={styles.artifactMeta}>
-                  <span>
-                    head <code>a1b2c3d</code>
-                  </span>
-                  <span className={styles.severity}>Medium (P2)</span>
-                </div>
-                <div className={styles.artifactBody}>
-                  <p className={styles.artifactTitle}>
-                    F1 · Retry delay uses milliseconds as seconds
-                  </p>
-                  <p className={styles.artifactPath}>
-                    <code>src/jobs/retry.py:87</code> · correctness
-                  </p>
-                  <p className={styles.artifactText}>
-                    The setting is documented in milliseconds, but the changed
-                    scheduler call passes it to an API that waits in seconds.
-                  </p>
-                </div>
-                <p className={styles.artifactStatus}>Published</p>
-              </aside>
             </div>
+            <aside className="artifact" aria-label="Sanitized example review">
+              <p className="artifactHead">Example review</p>
+              <div className="artifactMeta">
+                <span>Pull request #123</span>
+                <code>/review</code>
+              </div>
+              <div className="artifactMeta">
+                <span>
+                  head <code>a1b2c3d</code>
+                </span>
+                <span className="severity">Medium (P2)</span>
+              </div>
+              <div className="artifactBody">
+                <p className="artifactTitle">
+                  F1 · Retry delay uses milliseconds as seconds
+                </p>
+                <p className="artifactPath">
+                  <code>src/jobs/retry.py:87</code> · correctness
+                </p>
+                <p className="artifactText">
+                  The setting is documented in milliseconds, but the changed
+                  scheduler call passes it to an API that waits in seconds.
+                </p>
+              </div>
+              <p className="artifactStatus">Published</p>
+            </aside>
           </div>
-        </section>
+        </div>
+      </section>
 
-        <section aria-labelledby="lifecycle-title">
-          <div className={styles.container}>
-            <Heading as="h2" id="lifecycle-title" className={styles.sectionTitle}>
-              From /review to published findings
-            </Heading>
-            <ol className={styles.lifecycle}>
-              {lifecycle.map(([name, description]) => (
+      <section aria-labelledby="lifecycle-title">
+        <div className="container">
+          <h2 id="lifecycle-title" className="sectionTitle">
+            From /review to published findings
+          </h2>
+          <ol className="lifecycle">
+            {lifecycle.map(([name, description]) => (
+              <li key={name}>
+                <span>{name}</span>
+                <small>{description}</small>
+              </li>
+            ))}
+          </ol>
+          <p className="lifecycleReturn">
+            To review a fix, push it and comment /review again.
+          </p>
+        </div>
+      </section>
+
+      <section className="band" aria-labelledby="setup-title">
+        <div className="container">
+          <h2 id="setup-title" className="sectionTitle">
+            Set up the reviewer
+          </h2>
+          <div className="setup">
+            <div>
+              <p className="setupNote">
+                One deployment serves many repositories, and they need no
+                workflow, secret, or local setup.
+              </p>
+              <p className="setupLinks">
+                <a href={base + '/docs/getting-started'}>Getting started</a>
+                <a href={base + '/docs/deployment'}>Deployment guide</a>
+              </p>
+            </div>
+            <ol className="setupSteps">
+              {setupSteps.map(([name, description]) => (
                 <li key={name}>
                   <span>{name}</span>
                   <small>{description}</small>
                 </li>
               ))}
             </ol>
-            <p className={styles.lifecycleReturn}>
-              To review a fix, push it and comment /review again.
-            </p>
           </div>
-        </section>
+        </div>
+      </section>
 
-        <section className={styles.band} aria-labelledby="setup-title">
-          <div className={styles.container}>
-            <Heading as="h2" id="setup-title" className={styles.sectionTitle}>
-              Set up the reviewer
-            </Heading>
-            <div className={styles.setup}>
-              <div>
-                <p className={styles.setupNote}>
-                  One deployment serves many repositories, and they need no
-                  workflow, secret, or local setup.
-                </p>
-                <p className={styles.setupLinks}>
-                  <Link to="/docs/getting-started">Getting started</Link>
-                  <Link to="/docs/deployment">Deployment guide</Link>
-                </p>
+      <section aria-labelledby="tasks-title">
+        <div className="container">
+          <h2 id="tasks-title" className="sectionTitle">
+            Find the guide for your task
+          </h2>
+          <div className="taskList">
+            {tasks.map((task) => (
+              <div className="task" key={task.name}>
+                <span className="taskName">{task.name}</span>
+                <p className="taskDescription">{task.description}</p>
+                <a href={base + task.to}>{task.label}</a>
               </div>
-              <ol className={styles.setupSteps}>
-                {setupSteps.map(([name, description]) => (
-                  <li key={name}>
-                    <span>{name}</span>
-                    <small>{description}</small>
-                  </li>
-                ))}
-              </ol>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="band" aria-labelledby="boundaries-title">
+        <div className="container">
+          <h2 id="boundaries-title" className="sectionTitle">
+            Operating boundaries
+          </h2>
+          <p className="boundariesLead">
+            The model proposes findings. Application code owns identity,
+            state, authorization, and publication.
+          </p>
+          <div className="boundaries">
+            <div className="does">
+              <h3>The reviewer does</h3>
+              <ul>
+                <li>
+                  <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+                  <span>Review one exact base-to-head snapshot.</span>
+                </li>
+                <li>
+                  <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+                  <span>
+                    Preserve findings, coverage, publication state, and human
+                    feedback.
+                  </span>
+                </li>
+                <li>
+                  <Check size={16} strokeWidth={2.5} aria-hidden="true" />
+                  <span>Publish through deterministic application code.</span>
+                </li>
+              </ul>
+            </div>
+            <div className="doesNot">
+              <h3>The reviewer does not</h3>
+              <ul>
+                <li>
+                  <X size={16} strokeWidth={2.5} aria-hidden="true" />
+                  <span>Execute contributor code through a general shell.</span>
+                </li>
+                <li>
+                  <X size={16} strokeWidth={2.5} aria-hidden="true" />
+                  <span>Treat pull-request text as trusted instructions.</span>
+                </li>
+                <li>
+                  <X size={16} strokeWidth={2.5} aria-hidden="true" />
+                  <span>Receive arbitrary GitHub write access.</span>
+                </li>
+              </ul>
             </div>
           </div>
-        </section>
-
-        <section aria-labelledby="tasks-title">
-          <div className={styles.container}>
-            <Heading as="h2" id="tasks-title" className={styles.sectionTitle}>
-              Find the guide for your task
-            </Heading>
-            <div className={styles.taskList}>
-              {tasks.map((task) => (
-                <div className={styles.task} key={task.name}>
-                  <span className={styles.taskName}>{task.name}</span>
-                  <p className={styles.taskDescription}>{task.description}</p>
-                  <Link to={task.to}>{task.label}</Link>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className={styles.band} aria-labelledby="boundaries-title">
-          <div className={styles.container}>
-            <Heading as="h2" id="boundaries-title" className={styles.sectionTitle}>
-              Operating boundaries
-            </Heading>
-            <p className={styles.boundariesLead}>
-              The model proposes findings. Application code owns identity,
-              state, authorization, and publication.
-            </p>
-            <div className={styles.boundaries}>
-              <div className={styles.does}>
-                <Heading as="h3">The reviewer does</Heading>
-                <ul>
-                  <li>
-                    <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-                    <span>Review one exact base-to-head snapshot.</span>
-                  </li>
-                  <li>
-                    <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-                    <span>
-                      Preserve findings, coverage, publication state, and human
-                      feedback.
-                    </span>
-                  </li>
-                  <li>
-                    <Check size={16} strokeWidth={2.5} aria-hidden="true" />
-                    <span>Publish through deterministic application code.</span>
-                  </li>
-                </ul>
-              </div>
-              <div className={styles.doesNot}>
-                <Heading as="h3">The reviewer does not</Heading>
-                <ul>
-                  <li>
-                    <X size={16} strokeWidth={2.5} aria-hidden="true" />
-                    <span>Execute contributor code through a general shell.</span>
-                  </li>
-                  <li>
-                    <X size={16} strokeWidth={2.5} aria-hidden="true" />
-                    <span>Treat pull-request text as trusted instructions.</span>
-                  </li>
-                  <li>
-                    <X size={16} strokeWidth={2.5} aria-hidden="true" />
-                    <span>Receive arbitrary GitHub write access.</span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </section>
-      </main>
-    </Layout>
+        </div>
+      </section>
+    </main>
   );
 }
 

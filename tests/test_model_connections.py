@@ -173,10 +173,32 @@ class ModelConnectionTests(unittest.TestCase):
                 """INSERT INTO review_agent.teams (name)
                    SELECT 'Other ' || i FROM generate_series(1, 10) i"""
             )
+            late_team, = database.execute(
+                "INSERT INTO review_agent.teams (name) VALUES ('Last team') RETURNING id"
+            ).fetchone()
         self.assertEqual(self.client.get(selected).json(), initial.json())
         all_teams = self.client.get(path).json()
         self.assertEqual(len(all_teams["team_names"]), 10)
         self.assertTrue(all_teams["has_more"])
+        self.assertEqual(
+            self.client.get(f"{path}?team_id={late_team}").json(),
+            {**initial.json(), "team_names": ["Last team"]},
+        )
+
+        # A team maintainer can see the inherited connection, not its other teams.
+        email = "maintainer@example.com"
+        self.client.post(
+            "/api/users", json={"email": email, "password": test_admin_api.PASSWORD}
+        ).raise_for_status()
+        self.client.put(
+            f"/api/teams/{self.team['id']}/members",
+            json={"email": email, "role": "maintainer", "reason": "Maintain"},
+        ).raise_for_status()
+        self.fixture.login(email)
+        self.assertEqual(self.client.get("/api/model-connections/1").status_code, 200)
+        denied = self.client.get(path)
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn("Other 1", denied.text)
 
     def test_owned_connection_permissions_policy_and_audit(self) -> None:
         managed = self.create_connection()

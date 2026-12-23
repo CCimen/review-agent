@@ -942,7 +942,7 @@ function PauseConnection({
       size={size}
       path={scope.path(`${base}/enabled`)}
       body={{ expected_revision: connection.revision, enabled: false }}
-      description="Pausing stops new work. Running reviews can finish. Queued reviews wait on this connection even if their team switches."
+      description="Pausing stops dispatch, but new requests can still queue. Running reviews can finish. Queued reviews wait on this connection even if their team switches."
       onOpenChange={(open) => (open ? check() : preview.reset())}
       canConfirm={current || allowWithoutPreview}
       onError={(error) => {

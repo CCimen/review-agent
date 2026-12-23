@@ -137,13 +137,14 @@ export function ConfirmAction({
   const denied =
     action.error instanceof APIError &&
     [401, 403, 404].includes(action.error.status);
-  const uncertain = action.isError && isTemporaryFailure(action.error);
+  const temporary = action.isError && isTemporaryFailure(action.error);
+  const failure = action.error instanceof APIError ? action.error.writeFailure : undefined;
   const disabled =
     action.isPending ||
     !canConfirm ||
     !!conflict ||
     denied ||
-    uncertain ||
+    temporary ||
     (!!reasonLabel && !reason.trim());
   const actionSize = size === "lg" ? "lg" : "md";
   return (
@@ -185,11 +186,13 @@ export function ConfirmAction({
             />
           ) : null}
 
-          {uncertain ? (
+          {temporary ? (
             <Banner
               status="warning"
-              title="Could not confirm the action."
-              description={`It may still complete. ${recovery}`}
+              title={failure?.detail ?? "Could not confirm the action."}
+              description={failure?.notStarted
+                ? "This attempt did not start. An earlier attempt may still complete. Check the current status before retrying."
+                : `It may still complete. ${recovery}`}
             />
           ) : conflict && !denied && !action.isPending ? (
             <Banner
@@ -212,7 +215,7 @@ export function ConfirmAction({
             />
             <Button
               size={actionSize}
-              label={uncertain ? "Close" : "Cancel"}
+              label={temporary ? "Close" : "Cancel"}
               variant="secondary"
               type="button"
               isDisabled={action.isPending}

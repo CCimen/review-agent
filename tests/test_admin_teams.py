@@ -835,7 +835,7 @@ class AdminTeamTests(unittest.TestCase):
         self,
     ) -> None:
         from unittest.mock import Mock, patch
-        from review_agent.github import app_inventory
+        from review_agent.github import app_auth, app_inventory
         from review_agent.postgres import github_app
 
         team = self.client.post(
@@ -907,6 +907,25 @@ class AdminTeamTests(unittest.TestCase):
             github_app.InstallationRepositoryDefinition(9001, "example/payments"),
         )
         self.fixture.login()
+        url = f"/api/repository-requests/{request['id']}/approve"
+        with (
+            patch("review_agent.operations.readiness.github_app_authenticator", side_effect=ValueError),
+            patch("review_agent.console.application.approve_repository_request") as approve,
+        ):
+            refusal = self.client.post(url, json={"reason": "Missing credentials"})
+            self.assertEqual(refusal.status_code, 503)
+            self.assertEqual(refusal.headers.get("Review-Agent-Write-Status"), "not-started")
+            approve.assert_not_called()
+        with patch("review_agent.operations.readiness.github_app_authenticator") as factory:
+            for failure, status in (
+                (app_auth.GitHubAppTokenRetryable("timeout"), 503),
+                (app_auth.GitHubAppTokenPermanent("denied"), 502),
+            ):
+                with self.subTest(failure=type(failure).__name__):
+                    factory.return_value.app_json.side_effect = failure
+                    refusal = self.client.post(url, json={"reason": "Verify access"})
+                    self.assertEqual(refusal.status_code, status)
+                    self.assertEqual(refusal.headers.get("Review-Agent-Write-Status"), "not-started")
         with (
             patch(
                 "review_agent.operations.readiness.github_app_authenticator",
@@ -916,7 +935,6 @@ class AdminTeamTests(unittest.TestCase):
                 app_inventory, "read_repository_inventory", return_value=inventory
             ) as verify,
         ):
-            url = f"/api/repository-requests/{request['id']}/approve"
             approved = self.client.post(
                 url,
                 json={

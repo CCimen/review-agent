@@ -38,6 +38,7 @@ export class APIError extends Error {
   constructor(
     public status: number,
     message?: string,
+    readonly writeFailure?: { detail: string | undefined; notStarted: boolean },
   ) {
     super(
       message ??
@@ -74,14 +75,17 @@ export async function write<T = void>(
   });
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => null);
-    const message =
+    const detail =
       error &&
       typeof error === "object" &&
       "detail" in error &&
       typeof error.detail === "string"
-        ? error.detail
-        : "Check the submitted fields and try again.";
-    throw new APIError(response.status, message);
+        ? error.detail.trim() || undefined
+        : undefined;
+    throw new APIError(response.status, detail ?? "Check the submitted fields and try again.", {
+      detail,
+      notStarted: response.headers.get("Review-Agent-Write-Status") === "not-started",
+    });
   }
   return response.status === 204
     ? (undefined as T)

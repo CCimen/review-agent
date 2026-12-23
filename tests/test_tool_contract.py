@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 from http.client import BadStatusLine
 import importlib.util
@@ -48,7 +49,8 @@ from review_agent.domain.review import (  # noqa: E402
     classify_review_mode,
     resolve_review_subject,
 )
-from review_agent.github.source import ReviewFilePage, ReviewSourceBytes  # noqa: E402
+from review_agent.github.client import GitHubReadError  # noqa: E402
+from review_agent.github.source import ReviewFilePage, ReviewSourceBytes, read_review_file_page  # noqa: E402
 from review_agent.github.gateway import GitHubGatewayRetryable  # noqa: E402
 from review_agent.postgres.coverage import (  # noqa: E402
     CoverageSummary,
@@ -1175,6 +1177,93 @@ class ToolContractTests(unittest.TestCase):
         # The first page and the partial line are recorded; the refused page is not.
         self.assertEqual(record.call_count, 2)
         self.assertEqual(record.call_args_list[1].kwargs["line_count"], 0)
+
+    def test_pr_file_keeps_unindexed_paths_at_head_without_relisting_the_pr(self) -> None:
+        run = SimpleNamespace(repository=self.repository, base_sha="a" * 40, head_sha="b" * 40)
+        pull = {"base": {"sha": run.base_sha}, "head": {"sha": run.head_sha}, "changed_files": 3001}
+        source = SimpleNamespace(
+            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
+        )
+        source.client.get_review_pull.return_value = SimpleNamespace(
+            repository=self.repository, pr_number=1, payload=pull
+        )
+        github = Mock()
+        github.request_json.side_effect = [
+            GitHubReadError("not_found", "Not Found", status=404),
+            {"type": "file", "encoding": "base64", "content": base64.b64encode(b"context").decode()},
+        ]
+
+        def page(*, run_id, job_id, lease_generation, **params):
+            return read_review_file_page(github, run, **params)
+
+        source.client.get_review_file_page.side_effect = page
+        snapshot = SimpleNamespace(run=run, pull=pull)
+        lookup = RunFileLookup(item=None, registration_complete=False, changed_files_reported=3001)
+        args = {"run_id": 41, "path": "src/removed.py", "side": "head"}
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self._runtime()),
+            patch.object(review_runs, "load_live_file_context", return_value=(snapshot, lookup)),
+            patch.object(review_runs.postgres_coverage, "insert_file_reads") as record,
+            patch.object(review_runs, "record_live_diff_result") as diff,
+        ):
+            removed = json.loads(source_tools.pr_file.__wrapped__(args))
+            base = json.loads(source_tools.pr_file.__wrapped__({**args, "side": "base"}))
+            record.assert_not_called()
+            head = json.loads(source_tools.pr_file.__wrapped__({**args, "path": "src/context.py"}))
+
+        self.assertEqual(removed["file_state"], "not_found_at_revision")
+        self.assertNotIn("valid_side", removed)
+        self.assertIn("coverage marked incomplete", removed["next_action"])
+        self.assertTrue(base["terminal"])
+        self.assertFalse(base["retryable"])
+        self.assertNotIn("valid_side", base)
+        self.assertIn("index is incomplete", base["next_action"])
+        self.assertEqual(head["content"], "1: context")
+        source.client.get_changed_files_page.assert_not_called()
+        self.assertEqual(
+            [call.kwargs["side"] for call in source.client.get_review_file_page.call_args_list],
+            ["head", "head"],
+        )
+        record.assert_called_once()
+        (read,) = record.call_args.kwargs["reads"]
+        self.assertEqual((read.path, read.side.value), ("src/context.py", "head"))
+        diff.assert_not_called()
+
+    def test_pr_file_recognizes_unchanged_context_only_with_a_complete_listing(self) -> None:
+        run = SimpleNamespace(base_sha="a" * 40, head_sha="b" * 40)
+        source = SimpleNamespace(
+            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
+        )
+        source.client.get_changed_files_page.return_value = ReviewSourceBytes(
+            "ok", b'[{"filename":"a","status":"added"},{"filename":"b","status":"modified"}]', False, {},
+        )
+        args = {"run_id": 41, "path": "src/context.py", "side": "base"}
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self._runtime()),
+            patch.object(review_runs, "load_live_file_context") as load,
+            patch.object(source_tools, "review_run_snapshot") as refresh,
+        ):
+            for registered, reported, expected in ((True, 2, "head"), (False, 2, "head"), (False, 3, None)):
+                with self.subTest(registered=registered, reported=reported):
+                    pull = {
+                        "base": {"sha": run.base_sha}, "head": {"sha": run.head_sha}, "changed_files": reported,
+                    }
+                    source.client.get_review_pull.return_value = SimpleNamespace(
+                        repository=self.repository, pr_number=1, payload=pull
+                    )
+                    lookup = RunFileLookup(None, registered, reported if registered else None)
+                    load.return_value = SimpleNamespace(run=run, pull=pull), lookup
+                    refresh.return_value = pull
+                    result = json.loads(source_tools.pr_file.__wrapped__(args))
+                    self.assertEqual(result["file_state"], "side_unavailable")
+                    self.assertEqual(result.get("valid_side"), expected)
+            self.assertEqual(refresh.call_count, 2)
+            refresh.side_effect = review_runs.ReviewRunTerminal(41, newly_terminalized=True)
+            result = json.loads(source_tools.pr_file.__wrapped__(args))
+            self.assertEqual(result["status"], "superseded")
+        source.client.get_review_file_page.assert_not_called()
 
     def test_pr_file_rejects_a_gateway_page_for_another_revision(self) -> None:
         pull = {

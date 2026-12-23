@@ -96,6 +96,7 @@ class RunFilePage:
 class RunFileLookup:
     item: RunFile | None
     registration_complete: bool
+    changed_files_reported: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,6 +324,7 @@ def lookup_run_file(
     return RunFileLookup(
         item=_file(row) if row is not None else None,
         registration_complete=identity.registration_complete,
+        changed_files_reported=identity.changed_files_reported,
     )
 
 

@@ -2559,6 +2559,10 @@ Both names come from the server. If either changes before you confirm, refresh
 the preview and check the new names. Reload open console tabs after upgrading.
 
 Transferring ownership moves access to retained reviews to the new team.
+In Usage, **Current team** assigns earlier requests to the new owner.
+**At request time** keeps the team recorded for each request. Clear the team
+filter to compare all teams. If the assignment response is lost, use
+**Refresh assignment preview** to check who owns the repository before retrying.
 Removing a repository from a team disables reviews and detaches ownership.
 History stays available to platform roles.
 
@@ -2897,8 +2901,9 @@ owning team's maintainers manage a team-owned connection (login, enable, pause,
 record accounts). Owners register connections. Owners, and admins for a
 team-owned connection, edit allowed models and concurrency and retire a paused,
 drained, unassigned connection. Admins assign a connection and set team capacity
-in the team's **Models** tab; maintainers pick the team's model and reasoning
-from the connection's allowed choices or inherit the deployment default.
+in the team's **Model and account** tab. Maintainers can choose a model and
+reasoning level from the connection's allowed options or inherit the deployment
+default.
 
 ### Pause a connection
 
@@ -2978,7 +2983,7 @@ registers these services; it does not create containers.
 
 5. As an owner, choose **Add connection**, select the runtime, name it, select
    the owning team and define allowed models. Connect or record its account,
-   enable it, then assign it in the team's **Models** tab.
+   enable it, then assign it in the team's **Model and account** tab.
 
 The catalog accepts at most 1,000 entries in 256 KiB, with unique keys and
 control origins. Console users cannot supply endpoints or tokens. Retiring a
@@ -2987,8 +2992,8 @@ no assigned teams; then remove its services through the deployment platform.
 
 ## Application integrations
 
-Owners and admins give an application read access under **Settings →
-Integrations**: up to 100 teams, or **Entire deployment**, which includes
+Owners and admins give an application read access under **Administration →
+Integrations**. Select up to 100 teams or **Entire deployment**, which includes
 unassigned repositories and future teams. Outcome metadata and aggregate reports
 are included; **Allow published review content** is a separate permission.
 The content endpoint returns 404 until publication finishes. Documentation scope

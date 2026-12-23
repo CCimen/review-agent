@@ -22,8 +22,8 @@ import {
 } from "@astryxdesign/core/Table";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import documentationStarter from "../../examples/repository-context/.review-agent/documentation.toml?raw";
 import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { RepositoryPage } from "./api";
@@ -283,12 +283,18 @@ function DeploymentPaused({ enabled }: { enabled: boolean }) {
 }
 function usePolicyRefresh() {
   const client = useQueryClient();
-  return () =>
-    Promise.all(
-      [
+  return (completed?: OwnershipPreview) =>
+    Promise.all([
+      // A receipt closes its own preview. Other open previews still need
+      // to reflect the new owner or policy.
+      client.invalidateQueries({
+        queryKey: ["ownership-documentation"],
+        predicate: ({ queryKey: [, repo, team] }) =>
+          !completed || repo !== completed.repository_id || team !== completed.destination_team_id,
+      }),
+      ...[
         "team-documentation",
         "repository-documentation",
-        "ownership-documentation",
         "team-repositories",
         "repositories",
         "teams",
@@ -296,7 +302,7 @@ function usePolicyRefresh() {
         "audit",
         "me",
       ].map((key) => client.invalidateQueries({ queryKey: [key] })),
-    );
+    ]);
 }
 
 export function TeamDocumentationSection({ teamId }: { teamId: number }) {
@@ -940,28 +946,53 @@ export function OwnershipReceipt({ title, dismiss }: { title: string; dismiss?: 
   );
 }
 
+function useOwnershipKey(repositoryId: number) {
+  return ["save-repository-owner", useScope().current.id, repositoryId];
+}
+
 function useOwnershipChange({
-  repositoryId, destinationTeamId, expectedTeamId, label,
+  repositoryId, destinationTeamId, expectedTeamId, label, done,
 }: OwnershipAction) {
-  const scope = useScope();
   const refresh = usePolicyRefresh();
+  const client = useQueryClient();
+  // Only the mounted selection may show a receipt or change the URL. If
+  // it was replaced, refresh every preview, including a reselected team.
+  const complete = useRef<typeof done | null>(null);
+  useLayoutEffect(() => {
+    complete.current = done;
+    return () => { complete.current = null; };
+  }, [done]);
   return useMutation({
+    mutationKey: useOwnershipKey(repositoryId),
     networkMode: "always",
     retry: false,
     mutationFn: (confirmed: OwnershipPreview) =>
-      write(scope.path(`/api/repository-ownership/${repositoryId}`), "PUT", {
+      write(`/api/repository-ownership/${repositoryId}`, "PUT", {
         team_id: destinationTeamId,
         expected_team_id: expectedTeamId,
         expected_documentation_revision: confirmed.revision,
         reason: label,
       } satisfies components["schemas"]["RepositoryAssignment"], AbortSignal.timeout(30_000)),
-    onSuccess: () => void refresh(),
+    onError: () => {
+      if (!complete.current) {
+        return client.invalidateQueries({ queryKey: ["ownership-documentation", repositoryId] });
+      }
+    },
+    onSuccess: (_, confirmed) => {
+      const current = complete.current;
+      current?.(ownershipMessage(confirmed));
+      void refresh(current ? confirmed : undefined);
+    },
   });
 }
 
 export function OwnershipDocumentationAction(props: OwnershipAction) {
   const { repositoryId, destinationTeamId, expectedTeamId, label } = props;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(expectedTeamId === null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (expectedTeamId === null) toggle.current?.focus();
+  }, [expectedTeamId]);
   // Keep the write and its observer alive if the preview is collapsed.
   const save = useOwnershipChange(props);
   if ([repositoryId, destinationTeamId, expectedTeamId].some(
@@ -971,6 +1002,7 @@ export function OwnershipDocumentationAction(props: OwnershipAction) {
     <VStack gap={3}>
       <HStack gap={3}>
         <Button
+          ref={toggle}
           label={open ? "Hide preview" : expectedTeamId === null ? label : "Preview move"}
           aria-expanded={open}
           onClick={() => setOpen(!open)}
@@ -988,10 +1020,6 @@ export function OwnershipDocumentationAction(props: OwnershipAction) {
         <OwnershipDocumentationConfirmation
           {...props}
           save={save}
-          done={(message) => {
-            setOpen(false);
-            props.done(message);
-          }}
           cancel={() => setOpen(false)}
         />
       )}
@@ -1019,9 +1047,9 @@ function OwnershipDocumentationConfirmation({
     ],
     queryFn: ({ signal }) =>
       read<OwnershipPreview>(
-        scope.path(
-          `/api/repository-ownership/${repositoryId}/preview?destination_team_id=${destinationTeamId}`,
-        ),
+        // This admin-only check must see unassigned repositories and ones
+        // that have already left the selected team after a lost response.
+        `/api/repository-ownership/${repositoryId}/preview?destination_team_id=${destinationTeamId}`,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       ),
     networkMode: "always",
@@ -1031,6 +1059,8 @@ function OwnershipDocumentationConfirmation({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  // A different target or a return to this page creates a new observer.
+  const pending = useIsMutating({ mutationKey: useOwnershipKey(repositoryId) }) > 0;
   const uncertain = save.isError && isTemporaryFailure(save.error);
   const stale = uncertain || (save.error instanceof APIError && save.error.status === 409);
   const preview = save.isPending ? save.variables : query.data;
@@ -1047,22 +1077,20 @@ function OwnershipDocumentationConfirmation({
     if (!recovered) return;
     save.reset();
     done(ownershipMessage(preview));
-    void refresh();
+    void refresh(preview);
   }, [recovered, preview, save, done, refresh]);
   const canSave = verified && !ownershipChanged && !stale &&
-    !query.isError && !query.isFetching && !save.isPending;
+    !query.isError && !query.isFetching && !save.isPending && !pending;
   return (
     <Form
       onSubmit={(event) => {
         event.preventDefault();
-        // A late response must not close a different assignment after navigation.
-        if (canSave) save.mutate(preview, {
-          onSuccess: (_, confirmed) => done(ownershipMessage(confirmed)),
-        });
+        if (canSave) save.mutate(preview);
       }}
     >
       <VStack gap={3}>
         <Freshness query={query} interval={false} />
+        {pending && !save.isPending && <Text role="status">Saving an assignment for this repository…</Text>}
         {preview && !verified && (
           <Text role="alert">Cannot verify the repository or destination team. Reload before assigning.</Text>
         )}
@@ -1081,6 +1109,10 @@ function OwnershipDocumentationConfirmation({
             <Text as="p" wordBreak="break-word">
               Move {preview.repository} and its history to {preview.destination_team_name}.
               {expectedTeamId !== null && " The current team will lose access."}
+            </Text>
+            <Text as="p">
+              In Usage, “Current team” groups past requests under the new owner.
+              “At request time” keeps the team recorded for each request.
             </Text>
             <MetadataList columns="single" label={{ position: "top" }}>
               <MetadataListItem label="Documentation reviews now">

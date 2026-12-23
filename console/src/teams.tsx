@@ -319,7 +319,10 @@ export function TeamsPage() {
       ? Number(requestedRepository)
       : null;
   const [assigned, setAssigned] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ repo: number; team: number } | null>(null);
+  const targetTeam = selection?.repo === assignRepository ? selection.team : null;
   function clearAssignment() {
+    setSelection(null);
     const next = new URLSearchParams(params);
     next.delete("assign_repository");
     next.delete("repository_name");
@@ -329,22 +332,6 @@ export function TeamsPage() {
   function access(team: Team) {
     if (isAdmin(scope.current.role)) return "Platform admin";
     return team.role === "maintainer" ? "Maintainer" : "Viewer";
-  }
-  function assignment(team: Team) {
-    if (!assignRepository) return null;
-    return (
-      <OwnershipDocumentationAction
-        key={assignRepository}
-        label="Assign to this team"
-        repositoryId={assignRepository}
-        destinationTeamId={team.id}
-        expectedTeamId={null}
-        done={(message) => {
-          setAssigned(message);
-          clearAssignment();
-        }}
-      />
-    );
   }
   const teamColumns: TableColumn<TeamPage["items"][number]>[] = [
     {
@@ -378,7 +365,15 @@ export function TeamsPage() {
               </Text>
             ) : null}
           </VStack>
-          {assignment(team)}
+          {assignRepository && (targetTeam === team.id ? (
+            <Text type="supporting">Selected for assignment</Text>
+          ) : (
+            <Button
+              label="Assign to this team"
+              aria-expanded={false}
+              onClick={() => setSelection({ repo: assignRepository, team: team.id })}
+            />
+          ))}
         </HStack>
       ),
     },
@@ -420,7 +415,7 @@ export function TeamsPage() {
     if (value) next.set("search", value);
     else next.delete("search");
     next.delete("after_id");
-    setParams(next, { replace: true });
+    setParams(next, { replace: true, preventScrollReset: true });
   });
   const query = useQuery({
     queryKey: ["teams", "list", search, after, "scoped", scope.key],
@@ -489,6 +484,20 @@ export function TeamsPage() {
           </HStack>
         </Banner>
       ) : null}
+      {/* The selected team can leave the table during search or a rename. */}
+      {assignRepository && targetTeam && (
+        <OwnershipDocumentationAction
+          key={`${scope.current.id}:${assignRepository}:${targetTeam}`}
+          label="Assign to this team"
+          repositoryId={assignRepository}
+          destinationTeamId={targetTeam}
+          expectedTeamId={null}
+          done={(message) => {
+            setAssigned(message);
+            clearAssignment();
+          }}
+        />
+      )}
       {adding ? (
         <VStack gap={4} as="section">
           <Heading level={2}>Create a team</Heading>
@@ -1101,7 +1110,7 @@ function TeamRepositories({
             ) : null}
             {moving && destination ? (
               <OwnershipDocumentationAction
-                key={`${moving.repository_id}:${destination}`}
+                key={`${scope.current.id}:${team.id}:${moving.repository_id}:${destination}`}
                 label="Confirm move"
                 repositoryId={moving.repository_id}
                 destinationTeamId={Number(destination)}

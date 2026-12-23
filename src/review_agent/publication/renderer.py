@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
-from typing import Any, Literal, NotRequired, Sequence, TypedDict, cast
+from typing import Any, Callable, Literal, NotRequired, Sequence, TypedDict, TypeVar, cast
 import urllib.parse
 
 from ..domain.publication import (
@@ -113,6 +113,7 @@ _COVERAGE_EXAMPLES_MAX_BYTES = 8_000
 _ACTIVE_URL_SCHEME_RE = re.compile(r"(?i)\b(https?|ftp)://")
 _ACTIVE_WWW_RE = re.compile(r"(?i)\bwww\.")
 _MARKDOWN_PUNCTUATION_RE = re.compile(r"([*_\[\]()#!|>~])")
+_C0_CONTROL_RE = re.compile(r"[\x00-\x1f]")
 _BIDI_CONTROL_RE = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _CODE_SPAN_RE = re.compile(r"`([^`]{1,200})`")
 # A thematic break between the urgent findings and what follows them.
@@ -231,9 +232,7 @@ def safe_source_label(value: Any, *, maximum: int = 800) -> str:
 
 
 def safe_fenced_text(value: Any, *, maximum: int = 800) -> str:
-    cleaned = "".join(
-        character if ord(character) >= 32 else " " for character in str(value or "")
-    )
+    cleaned = _C0_CONTROL_RE.sub(" ", str(value or ""))
     text = compact_text(_BIDI_CONTROL_RE.sub("", cleaned), maximum=maximum)
     return text.replace("```", "` ` `")
 
@@ -681,6 +680,45 @@ def _collapsed_summary(
     return f"{summary} · Low (P3): {', '.join(refs)}"
 
 
+_FindingItem = TypeVar("_FindingItem")
+
+
+def _finding_blocks(
+    items: Sequence[_FindingItem],
+    block: Callable[[Sequence[_FindingItem], int, int], ReviewBlock],
+    *,
+    max_bytes: int | None,
+    max_items: int,
+) -> list[ReviewBlock]:
+    """Keep the usual groups when they fit, otherwise split between whole findings.
+
+    An indivisible finding stays whole for the caller's final size check.
+    """
+
+    def render(chunks: Sequence[Sequence[_FindingItem]]) -> list[ReviewBlock]:
+        return [
+            block(chunk, index, len(chunks)) for index, chunk in enumerate(chunks, 1)
+        ]
+
+    blocks = render([items[i : i + max_items] for i in range(0, len(items), max_items)])
+    if max_bytes is None or all(len(b.markdown.encode("utf-8")) <= max_bytes for b in blocks):
+        return blocks
+
+    # Reserve the widest possible part labels until the final count is known.
+    chunks: list[Sequence[_FindingItem]] = []
+    start = 0
+    total = len(items)
+    for end in range(1, total):
+        if end - start < max_items:
+            candidate = block(items[start : end + 1], 1 if not chunks else total, total)
+            if len(candidate.markdown.encode("utf-8")) <= max_bytes:
+                continue
+        chunks.append(items[start:end])
+        start = end
+    chunks.append(items[start:])
+    return render(chunks)
+
+
 def _collapsed_blocks(
     title: str,
     items: Sequence[tuple[str, str]],
@@ -709,30 +747,10 @@ def _collapsed_blocks(
         opening = lead if part_number == 1 else ""
         return ReviewBlock(kind="finding", markdown=opening + prefix + body + suffix)
 
-    single = block(items, 1, 1)
-    if max_bytes is None or len(single.markdown.encode("utf-8")) <= max_bytes:
-        return [single]
-
-    def fits(chunk: Sequence[tuple[str, str]], first: bool) -> bool:
-        # Part labels use the largest possible numbers before the count is known.
-        candidate = block(chunk, 1 if first else total, total)
-        return len(candidate.markdown.encode("utf-8")) <= max_bytes
-
-    chunks: list[list[tuple[str, str]]] = []
-    current: list[tuple[str, str]] = []
-    for item in items:
-        if current and fits([*current, item], not chunks):
-            current.append(item)
-            continue
-        if current:
-            chunks.append(current)
-        if not fits([item], not chunks):
-            raise PublicationDomainError("body_too_large")
-        current = [item]
-    chunks.append(current)
-    return [
-        block(chunk, index, len(chunks)) for index, chunk in enumerate(chunks, start=1)
-    ]
+    blocks = _finding_blocks(items, block, max_bytes=max_bytes, max_items=total)
+    if max_bytes is not None and any(len(b.markdown.encode("utf-8")) > max_bytes for b in blocks):
+        raise PublicationDomainError("body_too_large")
+    return blocks
 
 
 def render_suggestion_tip(
@@ -919,47 +937,35 @@ def render_fix_brief_blocks(
     *,
     review_incomplete: bool = False,
     not_checked_refs: Sequence[str] = (),
+    max_bytes: int | None = None,
 ) -> list[ReviewBlock]:
-    blocks: list[ReviewBlock] = []
-    chunks = [
-        findings[index : index + _FIX_BRIEF_FINDINGS_PER_BLOCK]
-        for index in range(0, len(findings), _FIX_BRIEF_FINDINGS_PER_BLOCK)
-    ]
-    total = len(chunks)
-    for index, chunk in enumerate(chunks, start=1):
-        blocks.append(
-            ReviewBlock(
-                kind="fix_brief",
-                markdown=render_fix_brief(
-                    repository,
-                    pr_number,
-                    head_sha,
-                    chunk,
-                    part_number=index,
-                    total_parts=total,
-                    review_incomplete=review_incomplete,
-                    not_checked_refs=not_checked_refs,
-                ),
-            )
+    actions = ["Address the current findings"]
+    if review_incomplete:
+        actions.append("inspect the changes with incomplete diff coverage")
+    if not_checked_refs:
+        actions.append(f"recheck {joined_refs(not_checked_refs)}")
+    lead = (
+        f"{_SECTION_BREAK}**Next:** {joined_labels(actions)}. "
+        "Push the fixes, then post `/review` as a new "
+        "top-level PR comment. The next review keeps the F references and reports "
+        "what resolved, remains, returned, or is new. To hand off implementation, "
+        "copy the coding-agent brief below.\n\n"
+    )
+
+    def block(
+        chunk: Sequence[PublishedFinding], part_number: int, total_parts: int
+    ) -> ReviewBlock:
+        text = render_fix_brief(
+            repository, pr_number, head_sha, chunk,
+            part_number=part_number, total_parts=total_parts,
+            review_incomplete=review_incomplete, not_checked_refs=not_checked_refs,
         )
-    if blocks:
-        actions = ["Address the current findings"]
-        if review_incomplete:
-            actions.append("inspect the changes with incomplete diff coverage")
-        if not_checked_refs:
-            actions.append(f"recheck {joined_refs(not_checked_refs)}")
-        context_action = f" {joined_labels(actions)}."
-        next_step = (
-            f"**Next:**{context_action} Push the fixes, then post `/review` as a new "
-            "top-level PR comment. The next review keeps the F references and reports "
-            "what resolved, remains, returned, or is new. To hand off implementation, "
-            "copy the coding-agent brief below."
-        )
-        blocks[0] = ReviewBlock(
-            kind="fix_brief",
-            markdown=f"{_SECTION_BREAK}{next_step}\n\n{blocks[0].markdown}",
-        )
-    return blocks
+        opening = lead if part_number == 1 else ""
+        return ReviewBlock(kind="fix_brief", markdown=opening + text)
+
+    return _finding_blocks(
+        findings, block, max_bytes=max_bytes, max_items=_FIX_BRIEF_FINDINGS_PER_BLOCK
+    )
 
 
 def render_feedback_help(findings: Sequence[PublishedFinding]) -> str:
@@ -1243,6 +1249,7 @@ def render_review(
                 current,
                 review_incomplete=coverage is None or coverage["state"] != "complete",
                 not_checked_refs=not_checked_refs,
+                max_bytes=max_block_bytes,
             )
         )
 

@@ -604,6 +604,46 @@ class ReviewRendererTests(unittest.TestCase):
             rendered,
         )
 
+    def test_long_locations_split_copyable_briefs_between_whole_findings(self) -> None:
+        from urllib.parse import quote
+
+        from review_agent.publication.partition import (
+            publication_content_budget,
+            split_publication_body,
+        )
+        from review_agent.settings import DEFAULT_PUBLISH_MAX_BYTES
+
+        paths = [("🙂" * 48 + "/") * 10 + f"a%[x]#1{i:02} " for i in range(1, 11)]
+        findings = [
+            self.finding(
+                local_reference=f"F{i}", fingerprint=f"{i:064x}",
+                path=path, evidence="界" * 900,
+            )
+            for i, path in enumerate(paths, 1)
+        ]
+        budget = publication_content_budget(
+            publication_renderer.review_heading(1), max_comment_bytes=DEFAULT_PUBLISH_MAX_BYTES
+        )
+        rendered = publication_renderer.render_review(
+            repository="example/service", pr_number=41, head_sha="a" * 40,
+            findings=findings, closed=[], still_present=[], partially_resolved=[],
+            new_refs=[], not_checked_refs=[], review_number=1, max_block_bytes=budget - 2,
+        )
+        parts = split_publication_body(
+            rendered.markdown, publication_key="sha256:" + "b" * 64,
+            max_comment_bytes=DEFAULT_PUBLISH_MAX_BYTES,
+            rendered_blocks_json=publication_renderer.review_blocks_to_json(rendered.blocks),
+        )
+        joined = "\n".join(part.body for part in parts)
+        self.assertEqual(joined.count("**Next:**"), 1)
+        self.assertGreater(joined.count("Copyable fix brief for a coding agent"), 1)
+        for path in paths:
+            location = f"Location (percent-encoded path): {quote(path, safe='/')}:12\n"
+            self.assertEqual(joined.count(location), 1)
+        for part in parts:
+            self.assertLessEqual(len(part.body.encode()), DEFAULT_PUBLISH_MAX_BYTES)
+            self.assertEqual(part.body.count("<details>"), part.body.count("</details>"))
+
     def test_current_findings_include_one_copyable_rerun_loop(self) -> None:
         findings = [
             self.finding(

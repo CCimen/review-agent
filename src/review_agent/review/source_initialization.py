@@ -14,6 +14,7 @@ from . import (
     parts as review_parts,
     runs as review_runs,
 )
+from ..domain.diff import ChangedFile
 from ..domain.review import (
     ReviewRunId,
     changed_file_diff_size,
@@ -56,12 +57,7 @@ class InitializedReview:
     parts_planned: int = 0
 
 
-def enumerate_changed_file_index(
-    source: GatewaySourceSession,
-    *,
-    reported: int,
-    maximum: int = changed_files.GITHUB_PR_FILES_LIMIT,
-) -> changed_files.ChangedFileIndex:
+def _page_reader(source: GatewaySourceSession) -> changed_files.RequestFn:
     # ChangedFilePager owns offset-safe enumeration and its honest coverage state.
     # This adapter replaces only the transport with the fixed App gateway operation.
     def request_page(per_page: int, page: int) -> tuple[bytes, bool, dict[str, str]]:
@@ -79,23 +75,35 @@ def enumerate_changed_file_index(
             raise ToolInputError("GitHub changed-file page is unavailable")
         return result.body, result.truncated, result.headers
 
+    return request_page
+
+
+def enumerate_changed_file_index(
+    source: GatewaySourceSession,
+    *,
+    reported: int,
+    maximum: int = changed_files.GITHUB_PR_FILES_LIMIT,
+) -> changed_files.ChangedFileIndex:
     return changed_files.enumerate_changed_files(
-        request_page, reported=reported, max_files=maximum
+        _page_reader(source), reported=reported, max_files=maximum
     )
 
 
 def load_changed_files(
     source: GatewaySourceSession,
     maximum: int = changed_files.GITHUB_PR_FILES_LIMIT,
+    *,
+    patch_paths: set[str] | None = None,
 ) -> list[JsonObject]:
-    """Load trusted changed-file context for source and finding tools."""
-    index = enumerate_changed_file_index(
-        source,
-        reported=0,
-        maximum=maximum,
-    )
-    files: list[JsonObject] = []
-    for entry in index.files:
+    """Keep every file's metadata and context hash, but only requested patch bodies."""
+    # Match the same path aliases as the recording validator. Leave invalid
+    # paths in the inventory so the original validation and errors still apply.
+    def key(path: str) -> str:
+        return path.strip().replace("\\", "/")
+
+    retained = None if patch_paths is None else {key(path) for path in patch_paths}
+
+    def context(entry: ChangedFile) -> JsonObject:
         blob_sha = entry["blob_sha"]
         patch_text = entry["patch"] or ""
         is_blob = bool(SHA_RE.fullmatch(blob_sha))
@@ -112,21 +120,26 @@ def load_changed_files(
                 ).encode("utf-8")
             ).hexdigest()
         )
-        files.append(
-            {
-                "path": entry["path"],
-                "status": entry["status"],
-                "previous_path": entry["previous_path"],
-                "additions": entry["additions"],
-                "deletions": entry["deletions"],
-                "changes": entry["changes"],
-                "patch_available": bool(patch_text),
-                "patch": entry["patch"],
-                "patch_state": entry["patch_state"],
-                "context_hash": context_hash,
-                "context_hash_source": "blob" if is_blob else "patch",
-            }
-        )
+        patch = entry["patch"]
+        if retained is not None and key(entry["path"]) not in retained:
+            patch = None
+        return {
+            "path": entry["path"],
+            "status": entry["status"],
+            "previous_path": entry["previous_path"],
+            "additions": entry["additions"],
+            "deletions": entry["deletions"],
+            "changes": entry["changes"],
+            "patch_available": bool(patch_text),
+            "patch": patch,
+            "patch_state": entry["patch_state"],
+            "context_hash": context_hash,
+            "context_hash_source": "blob" if is_blob else "patch",
+        }
+
+    files, _ = changed_files.collect_changed_files(
+        _page_reader(source), context, max_files=maximum
+    )
     return files
 
 

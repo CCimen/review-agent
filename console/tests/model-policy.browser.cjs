@@ -83,7 +83,9 @@ async function verify(browser, width) {
       "/api/settings": settingsPage,
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
-      "/api/model-connections/1/pause-impact": { revision: 2, team_names: ["Payments"], has_more: false },
+      "/api/model-connections/1/pause-impact": {
+        revision: 2, team_names: url.searchParams.get("team_id") === "1" ? [] : ["Payments"], has_more: false,
+      },
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
@@ -107,9 +109,34 @@ async function verify(browser, width) {
     await option.waitFor({ state: "hidden" });
   }
 
+  const pause = btn("Pause connection");
+  await page.goto("/model-connections/1?team_id=1");
+  await click(pause);
+  await page.getByText("No teams currently assigned in this view").waitFor();
+  await page.getByText("Pauses the whole connection").waitFor();
+  await page.getByText(/new requests can still queue/i).waitFor();
+  await click(btn("Cancel"));
+  assert.equal(writes.length, 0);
+
+  // Only an outage before any conflict permits pausing without a preview.
+  await page.goto("/model-connections/1");
+  const outage = Promise.withResolvers();
+  await page.route("**/pause-impact", async route => {
+    await outage.promise;
+    await route.fulfill({ status: 503 });
+  }, { times: 1 });
+  await click(pause);
+  await page.getByText("Checking team assignments…").waitFor();
+  assert(await pause.nth(1).isDisabled());
+  outage.resolve();
+  await page.getByText(/pause without a preview/).waitFor();
+  assert(await pause.nth(1).isEnabled());
+  await click(pause.nth(1));
+  await page.getByText("Reload the connection.", { exact: true }).waitFor();
+  assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
+
   // A conflict invalidates the open preview even before a newer detail arrives.
   await page.goto("/model-connections/1");
-  const pause = btn("Pause connection");
   await click(pause);
   const payment = page.getByText("Payments", { exact: true });
   await payment.waitFor();

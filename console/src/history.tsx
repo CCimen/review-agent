@@ -756,7 +756,7 @@ export function History() {
         </Text>
         {repository && <Link to="/repositories">All repositories</Link>}
       </VStack>
-      <ActivityTabs />
+      <ActivityTabs repositoryDraft={filters.repository.draft} />
       <RequestFilters
         filters={filters}
         compact={compact}
@@ -807,9 +807,11 @@ export function History() {
           )}
         </VStack>
       </VStack>
-      <Text as="p">
-        Results describe the recorded commit. Request another review on GitHub.
-      </Text>
+      {!!query.data?.items.length && (
+        <Text as="p">
+          Results describe the recorded commit. Request another review on GitHub.
+        </Text>
+      )}
     </>
   );
 }

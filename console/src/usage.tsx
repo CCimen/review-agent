@@ -64,6 +64,13 @@ const percent = new Intl.NumberFormat(undefined, {
   style: "percent",
   maximumFractionDigits: 1,
 });
+export const usageReset = {
+  purpose: "",
+  repository: "",
+  requester: "",
+  search: "",
+  days: "30",
+} as const;
 const pageSize = 25;
 const maxOffset = 10000;
 
@@ -167,13 +174,7 @@ function UsageContent() {
 
   function reset() {
     setDraft("");
-    clear({
-      purpose: "",
-      repository: "",
-      requester: "",
-      search: "",
-      days: "30",
-    });
+    clear(usageReset);
   }
 
   function goToPage(next: number) {

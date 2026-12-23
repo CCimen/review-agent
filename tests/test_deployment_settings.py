@@ -80,6 +80,7 @@ class DeploymentSettingsTests(unittest.TestCase):
             "admin:test",
             "initial",
             datetime.now(timezone.utc),
+            1,
         )
         with patch.dict(
             os.environ,
@@ -94,6 +95,7 @@ class DeploymentSettingsTests(unittest.TestCase):
         self.assertEqual(revision.settings.job_retry_seconds, 47)
         self.assertEqual(revision.settings.worker_concurrency, 4)
         self.assertFalse(revision.settings.documentation_review_enabled)
+        self.assertEqual(revision.settings.repository_concurrency, 1)
         legacy["API_SERVER_KEY"] = "must not be stored"
         with self.assertRaisesRegex(ValueError, "Stored deployment"):
             store.latest(connection)
@@ -163,6 +165,13 @@ class DeploymentSettingsTests(unittest.TestCase):
             self.assertEqual(client.put("/api/settings", json=body).status_code, 422)
             body["settings"]["model_provider"] = ModelProvider.CODEX.value
 
+        for value in (0, 3, True, 1.5, "2"):
+            invalid = {
+                **body,
+                "settings": {**body["settings"], "repository_concurrency": value},
+            }
+            self.assertEqual(client.put("/api/settings", json=invalid).status_code, 422)
+
         def denied() -> None:
             raise HTTPException(403, "Forbidden")
 
@@ -220,7 +229,9 @@ class SettingsPersistenceTests(unittest.TestCase):
             revision = initial.id if initial else 0
             first = store.save(
                 connection,
-                settings=DeploymentSettings(model="test-model", worker_concurrency=8),
+                settings=DeploymentSettings(
+                    model="test-model", worker_concurrency=8, repository_concurrency=2
+                ),
                 expected_revision=revision,
                 actor="admin:test",
                 reason="raise capacity",
@@ -235,6 +246,7 @@ class SettingsPersistenceTests(unittest.TestCase):
                         reason="stale",
                     )
             self.assertEqual(store.latest(connection), first)
+            self.assertEqual(first.settings.repository_concurrency, 2)
             restored = store.save(
                 connection,
                 settings=DeploymentSettings(model="test-model"),
@@ -246,3 +258,4 @@ class SettingsPersistenceTests(unittest.TestCase):
                 [r.id for r in store.history(connection)][:2], [restored.id, first.id]
             )
             self.assertEqual(store.history(connection, before_id=restored.id)[0], first)
+            self.assertEqual(restored.settings.repository_concurrency, 1)

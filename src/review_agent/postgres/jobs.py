@@ -523,7 +523,7 @@ def claim_next_job(
             ),
             occupancy AS MATERIALIZED (
                 SELECT pull_request.repository_id, subject.model_connection_id, subject.admission_team_id,
-                       job.id AS job_id, job.review_run_id
+                       job.id AS job_id, job.review_run_id, run.pull_request_id
                 FROM occupied_jobs occupied
                 JOIN review_agent.review_jobs job ON job.id = occupied.id
                 JOIN review_agent.review_runs run ON run.id = job.review_run_id
@@ -539,7 +539,7 @@ def claim_next_job(
             ),
             ready_jobs AS MATERIALIZED (
                 SELECT job.id, job.review_run_id, job.priority, job.available_at,
-                       pull_request.repository_id, run.review_subject_id
+                       pull_request.repository_id, run.review_subject_id, run.pull_request_id
                 FROM review_agent.review_jobs AS job
                 -- Resolve the unique run by ID before filtering its status. Otherwise
                 -- stale statistics can cause a scan of all active runs for each job.
@@ -578,9 +578,24 @@ def claim_next_job(
                 LEFT JOIN review_agent.review_dispatch_turns turn ON turn.team_id = subject.admission_team_id
                 -- A recovered lease stays unclaimable until its model execution ends.
                 WHERE NOT EXISTS (SELECT 1 FROM occupancy WHERE occupancy.job_id = job.id)
-                  -- One review per repository; the jobs of that review may overlap.
-                  AND NOT EXISTS (SELECT 1 FROM occupancy WHERE occupancy.repository_id = repository.id
+                  -- Parts of one review can overlap. A second review must be for
+                  -- a different pull and leave a connection slot to other repos.
+                  AND (
+                      NOT EXISTS (SELECT 1 FROM occupancy WHERE occupancy.repository_id = repository.id
                                   AND occupancy.review_run_id <> job.review_run_id)
+                      OR (
+                          COALESCE((SELECT repository_concurrency FROM review_agent.deployment_settings
+                                    ORDER BY id DESC LIMIT 1), 1) = 2
+                          AND NOT EXISTS (SELECT 1 FROM occupancy
+                                          WHERE pull_request_id = job.pull_request_id
+                                            AND review_run_id <> job.review_run_id)
+                          AND (SELECT count(DISTINCT review_run_id) FROM occupancy
+                               WHERE repository_id = repository.id AND review_run_id <> job.review_run_id) < 2
+                          AND (SELECT count(*) FROM occupancy
+                               WHERE repository_id = repository.id AND model_connection_id = model_connection.id)
+                              < GREATEST(1, model_connection.max_concurrency - 1)
+                      )
+                  )
                   -- The jobs of one review leave a connection slot to other reviews.
                   AND (SELECT count(*) FROM occupancy WHERE occupancy.review_run_id = job.review_run_id)
                       < LEAST(%s, GREATEST(1, model_connection.max_concurrency - 1))

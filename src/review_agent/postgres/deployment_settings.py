@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal, cast
 from uuid import uuid4
@@ -16,6 +16,8 @@ from psycopg.types.json import Jsonb
 from ..deployment_settings import DeploymentSettings
 from .runtime import PostgreSQLRuntime
 
+
+_REVISION_COLUMNS = "id, settings, actor, reason, created_at, repository_concurrency"
 
 # Older saved revisions retain deployment defaults for controls introduced later.
 _EXTENDED_ENV = frozenset(
@@ -69,7 +71,7 @@ def _revision(row: tuple[object, ...]) -> SettingsRevision:
         raise ValueError("Stored deployment settings are invalid")
     return SettingsRevision(
         int(str(row[0])),
-        settings,
+        replace(settings, repository_concurrency=int(str(row[5]))),
         str(row[2]),
         str(row[3]),
         cast(datetime, row[4]),
@@ -78,7 +80,7 @@ def _revision(row: tuple[object, ...]) -> SettingsRevision:
 
 def latest(connection: psycopg.Connection[TupleRow]) -> SettingsRevision | None:
     row = connection.execute(
-        "SELECT id, settings, actor, reason, created_at FROM review_agent.deployment_settings ORDER BY id DESC LIMIT 1"
+        f"SELECT {_REVISION_COLUMNS} FROM review_agent.deployment_settings ORDER BY id DESC LIMIT 1"
     ).fetchone()
     return _revision(row) if row else None
 
@@ -87,7 +89,7 @@ def history(
     connection: psycopg.Connection[TupleRow], *, before_id: int | None = None
 ) -> tuple[SettingsRevision, ...]:
     rows = connection.execute(
-        "SELECT id, settings, actor, reason, created_at FROM review_agent.deployment_settings WHERE (%s::bigint IS NULL OR id < %s) ORDER BY id DESC LIMIT 21",
+        f"SELECT {_REVISION_COLUMNS} FROM review_agent.deployment_settings WHERE (%s::bigint IS NULL OR id < %s) ORDER BY id DESC LIMIT 21",
         (before_id, before_id),
     ).fetchall()
     return tuple(_revision(row) for row in rows)
@@ -116,8 +118,14 @@ def save(
     if (current.id if current else 0) != expected_revision:
         raise SettingsConflict("Settings changed. Reload before saving.")
     row = connection.execute(
-        "INSERT INTO review_agent.deployment_settings (settings, actor, reason) VALUES (%s, %s, %s) RETURNING id, settings, actor, reason, created_at",
-        (Jsonb(settings.environment()), actor, reason.strip()),
+        f"""INSERT INTO review_agent.deployment_settings (settings, actor, reason, repository_concurrency)
+            VALUES (%s, %s, %s, %s) RETURNING {_REVISION_COLUMNS}""",
+        (
+            Jsonb(settings.environment()),
+            actor,
+            reason.strip(),
+            settings.repository_concurrency,
+        ),
     ).fetchone()
     assert row is not None
     if not settings.documentation_review_enabled:

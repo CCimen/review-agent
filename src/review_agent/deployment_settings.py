@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
+
+from pydantic import Field
 
 from .domain.model_connections import MODEL_PROVIDER_IDS
 from .review.contract import REASONING_EFFORTS
@@ -24,6 +26,8 @@ class DeploymentSettings:
     active_job_limit: int = 100
     capacity_retry_seconds: int = 300
     worker_concurrency: int = 4
+    # Dispatch reads this directly from the saved revision at claim time.
+    repository_concurrency: Annotated[int, Field(strict=True, ge=1, le=2)] = 1
     job_max_attempts: int = 3
     job_lease_seconds: int = 120
     job_heartbeat_seconds: int = 30
@@ -55,6 +59,11 @@ class DeploymentSettings:
     ] = "xhigh"
 
     def __post_init__(self) -> None:
+        if (
+            type(self.repository_concurrency) is not int
+            or self.repository_concurrency not in (1, 2)
+        ):
+            raise ValueError("Repository concurrency must be 1 or 2")
         if type(self.documentation_review_enabled) is not bool:
             raise ValueError("Documentation review enabled must be a boolean")
         for name, value in self.environment().items():

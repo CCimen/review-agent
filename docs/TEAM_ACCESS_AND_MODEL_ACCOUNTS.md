@@ -81,8 +81,12 @@ The team and connection caps count review jobs. A review is one job, except a
   recorded at admission is counted.
 - **Connection capacity:** at most four review jobs per connection by default.
   Owners set it for the shared connection; owners and admins for a team-owned one.
-- **Repository:** one review runs per repository at a time; the parts of that
-  review may overlap.
+- **Repository:** one active review by default. An owner can allow two different
+  pull requests in [Settings](ADMIN_PANEL.md#save-and-apply-policy). Parts of
+  one review can overlap and count as one review. Code and documentation jobs
+  on the same pull request wait for each other. When two reviews share a
+  model connection, their repository leaves one slot for other repositories.
+  With four slots, for example, both reviews together may use three.
 - **Workers:** a job also needs a free worker slot
   ([queue rules](OPERATIONS.md#queue-rules)).
 - **Fairness:** eligible teams take turns claiming work, with priority aging

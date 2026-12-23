@@ -279,6 +279,9 @@ export function QualityPage() {
     document.title = "Review Agent · Quality";
   }, []);
   const data = report.data;
+  function showFeedbackPage(next: number) {
+    update({ feedback_offset: String(next) }, { preventScrollReset: false });
+  }
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
@@ -399,11 +402,7 @@ export function QualityPage() {
                     type="button"
                     isDisabled={feedback.data.offset === 0}
                     onClick={() =>
-                      update({
-                        feedback_offset: String(
-                          Math.max(0, feedback.data!.offset - 50),
-                        ),
-                      })
+                      showFeedbackPage(Math.max(0, feedback.data!.offset - 50))
                     }
                   />
                   <Text color="secondary" display="block" type="supporting">
@@ -422,11 +421,7 @@ export function QualityPage() {
                     type="button"
                     isDisabled={feedback.data.next_offset === null}
                     onClick={() =>
-                      update({
-                        feedback_offset: String(
-                          feedback.data!.next_offset ?? 0,
-                        ),
-                      })
+                      showFeedbackPage(feedback.data!.next_offset ?? 0)
                     }
                   />
                 </HStack>

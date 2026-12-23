@@ -929,6 +929,7 @@ test("review destination leads with publication and coverage, preserves filters 
   );
   assert.match(html, /#issuecomment-123/);
   assert.match(html, /Incomplete/);
+  assert.match(textContent(html), /Complete diffs for 213 of 237 changed files/);
   assert.match(html, /Some changes may not have been reviewed/);
   assert.match(html, /46 min 24 s/);
   assert.match(html, /Recorded tokens/);
@@ -1702,6 +1703,9 @@ test("documentation reader distinguishes incomplete assessment and links the rec
   const html = await renderReader(client);
   assert.match(textContent(html), /Documentation review · Request #24/);
   assert.match(html, /Documentation review incomplete/);
+  const rows = textContent(elements(html, "tbody")[0]);
+  assert.match(rows, /Published/);
+  assert.doesNotMatch(rows, /Incomplete|Complete diffs/);
   assert.match(html, /comparison unavailable/);
   assert.match(html, /No model-assisted assessment was used/);
   assert.match(html, /Documentation scope and evidence/);

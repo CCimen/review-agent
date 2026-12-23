@@ -1,8 +1,10 @@
 # Contributing to Review Agent
 
 Issues and pull requests are welcome. Keep changes focused and do not include
-credentials or personal data. Install the pinned development tools alongside
-the runtime dependencies:
+credentials or personal data. For sensitive problems, use the
+[private reporting instructions](SECURITY.md).
+
+Install the pinned development tools alongside the runtime dependencies.
 
 ```bash
 python3 -m pip install --requirement requirements/requirements-admin.txt --requirement requirements/requirements-dev.txt
@@ -53,13 +55,22 @@ passes only after four jobs succeed: `Python fast`, `PostgreSQL contract`,
 
 ## Run the console locally
 
+For a read-only walkthrough, the [Activity preview](console/preview/README.md)
+uses synthetic data. Use the setup below to edit settings and test the API.
+
 The console needs PostgreSQL, the admin API and the Vite dev server. Nothing
 else has to run; pages that read review data are empty until a review has run.
 
 ```bash
 docker run --detach --name review-agent-dev-db --publish 127.0.0.1:55432:5432 \
   --env POSTGRES_PASSWORD=postgres postgres:17
+docker exec review-agent-dev-db pg_isready -h 127.0.0.1 -U postgres
+```
 
+Wait for `accepting connections` before continuing. If PostgreSQL is still
+starting, repeat the `pg_isready` command.
+
+```bash
 export PYTHONPATH=src
 export REVIEW_AGENT_ADMIN_PUBLIC_URL=http://127.0.0.1:5173
 export REVIEW_AGENT_MODEL=demo-model

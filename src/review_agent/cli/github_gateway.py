@@ -430,7 +430,13 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
             )
             self._write(500, {"reason": "github_gateway_internal_error"})
             return
-        self._write(200, result_mapping(result))
+        # Encode each string separately so one emoji cannot widen a whole
+        # comment thread in memory. Lone surrogates stay escaped as JSON \uXXXX.
+        body = bytearray()
+        encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+        for chunk in encoder.iterencode(result_mapping(result)):
+            body.extend(chunk.encode("utf-8", errors="backslashreplace"))
+        self._write_json_bytes(200, body)
 
     def _operator_authorized(self, server: "GatewayServer") -> bool:
         supplied = self.headers.get("Authorization", "")
@@ -506,6 +512,9 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
 
     def _write(self, status: int, value: Mapping[str, object]) -> None:
         body = json.dumps(value, separators=(",", ":")).encode("utf-8")
+        self._write_json_bytes(status, body)
+
+    def _write_json_bytes(self, status: int, body: bytes | bytearray) -> None:
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

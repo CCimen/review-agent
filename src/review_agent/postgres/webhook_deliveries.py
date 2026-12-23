@@ -21,6 +21,7 @@ from psycopg.rows import TupleRow, class_row
 from psycopg.types.json import Jsonb
 
 from ..domain.review import JsonObject, JsonValue, ReviewPurpose
+from . import documentation_reviews
 
 
 class WebhookDeliveryError(ValueError):
@@ -483,7 +484,22 @@ def register_delivery(
     ) = _definition(definition)
     attempt_limit = _integer(max_attempts, field="max_attempts", minimum=1)
     purpose = ReviewPurpose(str(payload.get("purpose", "code")))
-    pr_number = _optional_positive(cast(int | None, payload.get("pr_number")), field="pr_number")
+    if event == "check_run":
+        # A check payload may list unrelated PRs. Only a unique stored owner
+        # can narrow scheduling. The gateway revalidates it before admission.
+        pr_number = None
+        check_id = payload.get("check_run_id")
+        if (
+            category is CommandCategory.REVIEW and purpose is ReviewPurpose.DOCUMENTATION
+            and repository_id is not None and type(check_id) is int and check_id > 0
+        ):
+            owners = documentation_reviews.check_run_pull_requests(
+                connection, check_run_id=check_id, provider_repository_id=repository_id,
+            )
+            if len(owners) == 1:
+                pr_number = owners[0]
+    else:
+        pr_number = _optional_positive(cast(int | None, payload.get("pr_number")), field="pr_number")
     automatic = purpose is ReviewPurpose.DOCUMENTATION and event == "pull_request" and category is CommandCategory.REVIEW
     if automatic:
         if repository_id is None or pr_number is None:
@@ -604,7 +620,7 @@ def claim_next_delivery(
                         AND busy.coalesced_by_delivery_id IS NULL
                         AND busy.provider_repository_id = ready.provider_repository_id
                         AND busy.review_purpose = ready.review_purpose
-                        -- Check reruns resolve the PR only at authorization.
+                        -- Unresolved or older reruns must still exclude all PRs.
                         AND (busy.pr_number = ready.pr_number
                              OR busy.pr_number IS NULL OR ready.pr_number IS NULL)
                   )

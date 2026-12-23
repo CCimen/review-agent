@@ -481,7 +481,11 @@ class WebhookDeliveryProcessor:
                 if recorded is not None:
                     # The assigned runtime can have its own managed config.
                     # Rebuilding from the packaged defaults changes the subject.
-                    frozen = review_contract.queued_contract(recorded)
+                    try:
+                        frozen = review_contract.queued_contract(recorded)
+                    except review_contract.ReviewContractError as exc:
+                        # Profile-only subjects cannot prove a matching reviewer.
+                        raise _Reject("review_request_conflict") from exc
                     if not frozen.matches_reviewer(contract):
                         raise _Reject("review_request_conflict")
                     contract = frozen

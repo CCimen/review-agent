@@ -516,11 +516,17 @@ Cost and accounting:
   parts. `review-agent-admin jobs list` names each job's `part`; `0` is the main
   job. Queue health does not count a main job waiting for its parts as waiting
   or due work.
-- In a split review, a file whose own diff exceeds the largest part, and files
-  after the twelfth part, are assigned to no part; left unread, they appear in
-  the coverage details. When the other files fit one part, the review is not
-  split and its single session reads such a file as far as it gets. The gateway
-  log records each session's window and each split's part sizes.
+- When path order would exceed twelve parts, the planner tries migration
+  paths (containing `alembic` or case-insensitive `migration`) and infrastructure
+  paths (`.github/`, root `Dockerfile` and `compose.yaml`) first. It preserves
+  path order within each group. It switches only if more priority files fit
+  and the total file count stays the same or grows. A path is only a hint.
+  The engine bundle digest pins the policy and retries reuse saved assignments.
+- In a split review, files larger than a part and files beyond the twelfth
+  part stay unassigned. Coverage details count all unread files and show
+  examples. When the other files fit one part, the single session reads an
+  oversized file as far as it gets. The gateway log records each session's
+  window and each split's part sizes.
 
 ## Documentation review operation
 

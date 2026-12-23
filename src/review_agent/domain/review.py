@@ -258,6 +258,14 @@ def _pack_in_order(
     return parts
 
 
+def _infrastructure_path(path: str) -> bool:
+    return path.startswith(".github/") or path in {"compose.yaml", "Dockerfile"}
+
+
+def _migration_path(path: str) -> bool:
+    return "alembic" in path or "migration" in path.lower()
+
+
 def plan_review_parts(
     files: Iterable[tuple[str, int]],
     *,
@@ -268,8 +276,9 @@ def plan_review_parts(
     """Split changed files into parts one reviewer session can read.
 
     ``files`` pairs each changed path with its diff size. Paths are packed in
-    sorted order so a directory stays together. In a split review a file larger
-    than ``part_limit`` and the files after the last allowed part stay
+    path order unless putting migration and infrastructure paths first fits
+    more of them without reducing the total file count. In a split review,
+    a file larger than ``part_limit`` and files after the last allowed part stay
     unassigned: no part reads them. When the other files fit ``part_limit`` the
     review is not split and nothing is excluded; its single session reads a
     larger file as far as it gets.
@@ -292,6 +301,26 @@ def plan_review_parts(
         else:
             low = middle + 1
     parts = _pack_in_order(readable, low)
+    if len(parts) > max_parts:
+        priority = {
+            path for path, _ in readable
+            if _migration_path(path) or _infrastructure_path(path)
+        }
+
+        def assigned_priority(groups: list[tuple[str, ...]]) -> int:
+            return sum(path in priority for group in groups[:max_parts] for path in group)
+
+        assigned = assigned_priority(parts)
+        if assigned < len(priority):
+            # Stable within each tier. Keep neighbours together on a tie:
+            # moving large files first can displace small files between them.
+            readable.sort(key=lambda item: item[0] not in priority)
+            candidate = _pack_in_order(readable, part_limit)
+            if (
+                sum(map(len, candidate[:max_parts])) >= sum(map(len, parts[:max_parts]))
+                and assigned_priority(candidate) > assigned
+            ):
+                parts = candidate
     beyond = tuple(path for part in parts[max_parts:] for path in part)
     return ReviewPartPlan(
         parts=tuple(parts[:max_parts]),
@@ -383,7 +412,7 @@ def classify_file_domain(path: str) -> FileDomain:
         return FileDomain.BACKEND
     if resolved.startswith("frontend/"):
         return FileDomain.FRONTEND
-    if resolved.startswith(".github/") or resolved in {"compose.yaml", "Dockerfile"}:
+    if _infrastructure_path(resolved):
         return FileDomain.INFRASTRUCTURE
     return FileDomain.GENERAL
 
@@ -392,7 +421,7 @@ def classify_review_mode(path: str, change_status: str) -> ReviewMode:
     resolved = resolve_review_path(path)
     if change_status == "removed":
         return ReviewMode.NORMAL
-    if "alembic" in resolved or "migration" in resolved.lower():
+    if _migration_path(resolved):
         return ReviewMode.MIGRATION
     if resolved.endswith((".yaml", ".yml", ".toml", ".json")) or resolved.startswith(
         ".github/"

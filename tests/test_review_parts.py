@@ -84,6 +84,50 @@ class ReviewPartPlanTests(unittest.TestCase):
         self.assertEqual([len(part) for part in plan.parts], [10, 10, 10, 10])
         self.assertEqual(plan.unassigned, tuple(paths[40:]))
 
+    def test_overflow_keeps_late_migrations_and_deployment_changes_within_budget(self) -> None:
+        files = [
+            ("a.py", 10), ("b.py", 10), ("compose.yaml", 2),
+            ("db/alembic/expand.sql", 4), ("db/migrations/revert.sql", 4),
+            ("db/migrations/too-large.sql", 11),
+        ]
+
+        plan = review_domain.plan_review_parts(
+            reversed(files), part_target=8, part_limit=10, max_parts=2
+        )
+
+        self.assertEqual(
+            plan.parts,
+            (("compose.yaml", "db/alembic/expand.sql", "db/migrations/revert.sql"), ("a.py",)),
+        )
+        self.assertEqual(plan.unassigned, ("b.py", "db/migrations/too-large.sql"))
+
+    def test_a_large_migration_cannot_displace_a_part_of_smaller_files(self) -> None:
+        files = [("a.py", 10), ("b.py", 5), ("c.py", 5), ("migration.sql", 10)]
+
+        plan = review_domain.plan_review_parts(
+            files, part_target=8, part_limit=10, max_parts=2
+        )
+
+        self.assertEqual(plan.parts, (("a.py",), ("b.py", "c.py")))
+        self.assertEqual(plan.unassigned, ("migration.sql",))
+
+    def test_overflow_keeps_neighbours_if_no_more_migrations_can_fit(self) -> None:
+        files = [
+            (f"{directory}/{name}", size)
+            for directory in "abc"
+            for name, size in (("migration.sql", 9), ("reader.py", 1))
+        ]
+
+        plan = review_domain.plan_review_parts(
+            files, part_target=8, part_limit=10, max_parts=2
+        )
+
+        self.assertEqual(
+            plan.parts,
+            (("a/migration.sql", "a/reader.py"), ("b/migration.sql", "b/reader.py")),
+        )
+        self.assertEqual(plan.unassigned, ("c/migration.sql", "c/reader.py"))
+
     def test_whole_file_packing_does_not_leave_a_readable_file_unassigned(self) -> None:
         plan = review_domain.plan_review_parts(
             [("a.py", 6), ("b.py", 6), ("c.py", 6)],

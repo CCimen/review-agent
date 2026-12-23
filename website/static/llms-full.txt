@@ -4850,7 +4850,7 @@ attached to each release are in
 The GitHub Pages site is static public documentation. It receives no reviewer
 credentials, webhook payloads, database data, unpublished findings, private
 source excerpts, feedback reasons, model sessions, or production access details.
-Its Docusaurus configuration publishes an explicit Markdown allowlist; runtime
+The site publishes an explicit Markdown allowlist; runtime
 profile files are excluded.
 
 ## Non-goals

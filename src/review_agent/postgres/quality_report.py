@@ -88,14 +88,18 @@ def build_report(
     window_days: int,
     purpose: ReviewPurpose = ReviewPurpose.CODE,
 ) -> QualityReport:
-    """Build one read-only report from explicit persisted signals."""
+    """Count runs at completion, findings at publication and signals at receipt.
+
+    A decision in the window can refer to an older publication. Triage and
+    suppression state use all retained history before the end of the window.
+    """
     _require_transaction(connection)
     row = connection.execute(
         sql.SQL("""
         WITH scoped_repositories AS (
             SELECT id
             FROM {repositories} AS visible_repositories
-            WHERE %s::text IS NULL OR lower(full_name) = lower(%s::text)
+            WHERE %(repository)s::text IS NULL OR lower(full_name) = lower(%(repository)s::text)
         ), completed_runs AS (
             SELECT run.id, run.changed_files_reported,
                    run.changed_file_registration_complete
@@ -105,8 +109,8 @@ def build_report(
             JOIN scoped_repositories AS repository
               ON repository.id = pull_request.repository_id
             WHERE run.purpose = {purpose} AND run.status = 'completed'
-              AND run.completed_at >= %s
-              AND run.completed_at < %s
+              AND run.completed_at >= %(start)s
+              AND run.completed_at < %(end)s
         ), posted_publications AS (
             SELECT publication.id
             FROM review_agent.publications AS publication
@@ -115,8 +119,20 @@ def build_report(
             JOIN scoped_repositories AS repository
               ON repository.id = pull_request.repository_id
             WHERE publication.purpose = {purpose} AND publication.status = 'posted'
-              AND publication.posted_at >= %s
-              AND publication.posted_at < %s
+              AND publication.posted_at >= %(start)s
+              AND publication.posted_at < %(end)s
+        ), false_positives AS (
+            -- The total and top rules share a snapshot even at READ COMMITTED.
+            SELECT identity.rule_id, count(*)::integer AS decisions
+            FROM review_agent.finding_decisions AS decision
+            JOIN review_agent.finding_identities AS identity
+              ON identity.id = decision.finding_id
+            JOIN scoped_repositories AS repository
+              ON repository.id = identity.repository_id
+            WHERE identity.purpose = {purpose} AND decision.decision = 'false_positive'
+              AND decision.created_at >= %(start)s
+              AND decision.created_at < %(end)s
+            GROUP BY identity.rule_id
         )
         SELECT
             (SELECT EXISTS(SELECT 1 FROM scoped_repositories)),
@@ -146,54 +162,33 @@ def build_report(
                         AND file.diff_state <> 'complete'
                   )
             ),
-            (
-                SELECT count(*)::integer
-                FROM review_agent.finding_decisions AS decision
-                JOIN review_agent.finding_identities AS identity
-                  ON identity.id = decision.finding_id
-                JOIN scoped_repositories AS repository
-                  ON repository.id = identity.repository_id
-                WHERE identity.purpose = {purpose} AND decision.decision = 'false_positive'
-                  AND decision.created_at >= %s
-                  AND decision.created_at < %s
-            ),
-            (
-                SELECT count(*)::integer
-                FROM review_agent.review_quality_feedback AS feedback
-                JOIN review_agent.pull_requests AS pull_request
-                  ON pull_request.id = feedback.pull_request_id
-                JOIN scoped_repositories AS repository
-                  ON repository.id = pull_request.repository_id
-                WHERE feedback.publication_id IN (SELECT id FROM review_agent.publications WHERE purpose = {purpose}) AND feedback.category = 'scope_confusion'
-                  AND feedback.created_at >= %s
-                  AND feedback.created_at < %s
-            ),
-            (
-                SELECT count(*)::integer
-                FROM review_agent.review_quality_feedback AS feedback
-                JOIN review_agent.pull_requests AS pull_request
-                  ON pull_request.id = feedback.pull_request_id
-                JOIN scoped_repositories AS repository
-                  ON repository.id = pull_request.repository_id
-                WHERE feedback.publication_id IN (SELECT id FROM review_agent.publications WHERE purpose = {purpose}) AND feedback.category = 'missed_issue'
-                  AND feedback.created_at >= %s
-                  AND feedback.created_at < %s
+            (SELECT COALESCE(sum(decisions), 0) FROM false_positives),
+            count(*) FILTER (WHERE feedback.category = 'scope_confusion')::integer,
+            count(*) FILTER (WHERE feedback.category = 'missed_issue')::integer,
+            ARRAY(
+                SELECT row_to_json(ranked)
+                FROM false_positives AS ranked
+                ORDER BY decisions DESC, rule_id
+                LIMIT %(limit)s
             )
+        FROM review_agent.review_quality_feedback AS feedback
+        JOIN review_agent.pull_requests AS pull_request
+          ON pull_request.id = feedback.pull_request_id
+        JOIN scoped_repositories AS repository
+          ON repository.id = pull_request.repository_id
+        JOIN review_agent.publications AS publication
+          ON publication.id = feedback.publication_id
+        WHERE publication.purpose = {purpose}
+          AND feedback.category IN ('scope_confusion', 'missed_issue')
+          AND feedback.created_at >= %(start)s
+          AND feedback.created_at < %(end)s
         """).format(repositories=repository_source(scope), purpose=sql.Literal(purpose.value)),
-        (
-            repository,
-            repository,
-            window_started_at,
-            window_ended_at,
-            window_started_at,
-            window_ended_at,
-            window_started_at,
-            window_ended_at,
-            window_started_at,
-            window_ended_at,
-            window_started_at,
-            window_ended_at,
-        ),
+        {
+            "repository": repository,
+            "start": window_started_at,
+            "end": window_ended_at,
+            "limit": _RANKING_LIMIT,
+        },
     ).fetchone()
     if row is None:
         raise QualityReportingError("quality totals could not be computed")
@@ -325,33 +320,6 @@ def build_report(
     ).fetchone()
     if finding_totals is None:
         raise QualityReportingError("quality finding totals could not be computed")
-    noisy_rows = connection.execute(
-        sql.SQL("""
-        SELECT identity.rule_id, count(*)::integer
-        FROM review_agent.finding_decisions AS decision
-        JOIN review_agent.finding_identities AS identity
-          ON identity.id = decision.finding_id
-        JOIN {repositories} AS repository
-          ON repository.id = identity.repository_id
-        WHERE identity.purpose = {purpose} AND decision.decision = 'false_positive'
-          AND decision.created_at >= %s
-          AND decision.created_at < %s
-          AND (
-              %s::text IS NULL
-              OR lower(repository.full_name) = lower(%s::text)
-          )
-        GROUP BY identity.rule_id
-        ORDER BY count(*) DESC, identity.rule_id
-        LIMIT %s
-        """).format(repositories=repository_source(scope), purpose=sql.Literal(purpose.value)),
-        (
-            window_started_at,
-            window_ended_at,
-            repository,
-            repository,
-            _RANKING_LIMIT,
-        ),
-    ).fetchall()
     coverage_rows = connection.execute(
         sql.SQL("""
         SELECT
@@ -478,7 +446,8 @@ def build_report(
         suppressions_invalidated_by_context=int(finding_totals[1]),
         repeat_findings_after_suppressive_decision=int(finding_totals[2]),
         noisy_rule_ids=tuple(
-            RankedCount(value=str(item[0]), count=int(item[1])) for item in noisy_rows
+            RankedCount(value=item["rule_id"], count=item["decisions"])
+            for item in row[7]
         ),
         coverage_failure_codes=tuple(
             RankedCount(value=str(item[0]), count=int(item[1]))

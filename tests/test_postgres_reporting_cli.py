@@ -2013,6 +2013,48 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         for forbidden in ("accuracy", "precision", "recall"):
             self.assertNotIn(forbidden, outputs["markdown"].casefold())
 
+    def test_quality_report_keeps_rule_counts_consistent_during_a_decision(self) -> None:
+        from unittest.mock import patch
+
+        run = self.start(pr_number=71, request_suffix="quality-snapshot")
+        finding = self.finding()
+        item = self.record_finding(run, findings=(finding,)).items[0]
+        with psycopg.connect(DSN) as writer, self.runtime.transaction() as reader:
+            reader.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            now = writer.execute("SELECT statement_timestamp()").fetchone()[0]
+            review_decisions.decide_finding_in_transaction(
+                writer,
+                review_decisions.DecisionRequest(
+                    repository=self.repository, fingerprint=item.fingerprint,
+                    occurrence_id=int(item.occurrence_id), decision="false_positive",
+                    reason="The caller checks the flag.", actor="operator",
+                ),
+                now=now,
+            )
+
+            def report() -> quality_report.QualityReport:
+                return quality_report.build_report(
+                    reader, repository=self.repository, window_days=1,
+                    window_started_at=now, window_ended_at=now + timedelta(days=1),
+                )
+
+            execute = reader.execute
+
+            def commit_after_totals(*args, **kwargs):
+                cursor = execute(*args, **kwargs)
+                if writer.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS:
+                    writer.commit()
+                return cursor
+
+            with patch.object(reader, "execute", commit_after_totals):
+                during = report()
+            after = report()
+
+        self.assertEqual(during.false_positive_signals.count, 0)
+        self.assertEqual(during.noisy_rule_ids, ())
+        self.assertEqual(after.false_positive_signals.count, 1)
+        self.assertEqual(after.noisy_rule_ids, (quality_report.RankedCount(finding.rule_id, 1),))
+
     def test_quality_report_uses_explicit_signals_and_stable_cohorts(self) -> None:
         with self.runtime.transaction() as connection:
             clock = connection.execute("SELECT statement_timestamp()").fetchone()

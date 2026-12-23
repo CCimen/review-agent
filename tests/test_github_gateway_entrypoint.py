@@ -32,6 +32,7 @@ from review_agent.github import gateway_client  # noqa: E402
 from review_agent.github.gateway_client import (  # noqa: E402
     ReviewGitHubGatewayClient,
 )
+from review_agent.domain.review import ReviewPurpose  # noqa: E402
 from review_agent.github.source import ReviewPullSource  # noqa: E402
 from review_agent.github.publication_gateway import (  # noqa: E402
     ReviewPublicationGateway,
@@ -304,6 +305,15 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
             self.gateway.source_calls,
             [{"run_id": 51, "job_id": 61, "lease_generation": 7}],
         )
+
+        for path in ("docs/ ", "docs/a.md "):
+            with self.subTest(path=path), self.assertRaisesRegex(
+                GitHubGatewayProtocolError, "HTTP status 400"
+            ):
+                client.get_review_file_page(
+                    run_id=51, job_id=61, lease_generation=7, purpose=ReviewPurpose.DOCUMENTATION,
+                    path=path, side="head", start_line=1, max_lines=1, max_chars=1000,
+                )
 
         request = urllib.request.Request(
             f"{self.base_url}/v1/review-sources/read",

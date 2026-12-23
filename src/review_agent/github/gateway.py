@@ -419,6 +419,9 @@ class ReviewSourceRequest:
             )
         if operation in {"file", "documentation_file"}:
             path = _source_path(value.get("path"))
+            # Documentation evidence requires a normalized path. Never rewrite a Git name.
+            if operation == "documentation_file" and path != path.strip():
+                raise GitHubGatewayProtocolError("documentation evidence path must be exact")
             side = value.get("side")
             allowed_sides = {"head", "base", "comparison"} if operation == "documentation_file" else {"head", "base"}
             if side not in allowed_sides:

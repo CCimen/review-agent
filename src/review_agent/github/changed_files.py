@@ -21,6 +21,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast
 
 from ..domain.diff import ChangedFile, PatchState
 from ..domain.repository_paths import MAX_REPOSITORY_PATH_CHARS
+from ..domain.review_validation import ReviewValidationError
 
 JsonObject = dict[str, Any]
 _T = TypeVar("_T")
@@ -61,7 +62,7 @@ def _int(value: Any, default: int = 0) -> int:
 def _filename(value: object) -> str:
     # A prefix can itself name an unchanged file. Never clip a Git identity.
     if not isinstance(value, str) or not 1 <= len(value) <= MAX_REPOSITORY_PATH_CHARS:
-        raise ValueError(
+        raise ReviewValidationError(
             f"GitHub changed-file names must contain 1 to {MAX_REPOSITORY_PATH_CHARS} characters"
         )
     return value

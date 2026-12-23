@@ -406,6 +406,9 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                               : null}
                     </Text>
                   </HStack>
+                  {item.publication_superseded && (
+                    <Text as="p">A later review replaced this publication.</Text>
+                  )}
                   {item.state === "superseded" || item.publication_superseded ? (
                     <SupersededRequest detail={data} />
                   ) : item.posted_at === null && !item.failure_code ? (

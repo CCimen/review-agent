@@ -714,7 +714,8 @@ const review = {
   requests: [request],
   next_cursor: null,
 };
-const renderReader = async (client, role = "viewer", revision = 0) => {
+const readerEntry = "/history/24?days=7&status=published&before_id=99";
+const renderReader = async (client, role = "viewer", revision = 0, entry = readerEntry) => {
   const stream = await renderToReadableStream(
     createElement(
       QueryClientProvider,
@@ -722,7 +723,7 @@ const renderReader = async (client, role = "viewer", revision = 0) => {
       createElement(
         MemoryRouter,
         {
-          initialEntries: ["/history/24?days=7&status=published&before_id=99"],
+          initialEntries: [entry],
         },
         createElement(
           ScopeProvider,
@@ -800,18 +801,43 @@ test("superseded requests distinguish a later request of the same purpose from a
   };
   const docs = { ...request, purpose: "documentation", id: 27 };
   const latest = { ...request, id: 26 };
-  const render = async (selected, requests) => {
-    client.setQueryData(scopedKey(["review", "24", null]), {
-      ...review, item: selected, requests, markdown: null,
+  const render = async (selected, requests, entry = readerEntry) => {
+    const params = new URL(entry, "https://console.invalid").searchParams;
+    const purpose = params.get("purpose");
+    const key = ["review", "24", params.get("requests_before"), ...(purpose ? [purpose] : [])];
+    client.setQueryData(scopedKey(key), {
+      ...review, item: selected, requests, markdown: selected.posted_at ? review.markdown : null,
     });
-    const html = await renderReader(client);
+    const html = await renderReader(client, "viewer", 0, entry);
     return elements(html, "section").find((s) => s.includes('aria-label="Review request 24"'));
   };
   const replaced = await render(item, [docs, latest, item]);
   assert.match(replaced, /href="\/history\/26\?days=7&amp;status=published&amp;before_id=99"/);
   assert.doesNotMatch(replaced, /history\/27|Some changes may not have been reviewed|pull request changed/);
-  const filtered = await render(item, [docs]);
-  assert.match(filtered, /href="\/history\/24\?[^"]*purpose=code"/);
+  const unfiltered = await render(item, [docs]);
+  assert.match(unfiltered, /href="\/history\/24\?[^"]*purpose=code"/);
+  const filtered = await render(
+    item, [{ ...docs, id: 23 }], readerEntry + "&purpose=documentation&requests_before=25",
+  );
+  const fallback = elements(filtered, "a").find((a) => textContent(a).includes("Show newest code"));
+  assert.ok(fallback, "Expected a link to the newest code requests");
+  const destination = fallback.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&");
+  const url = new URL(destination, "https://console.invalid");
+  assert.equal(url.pathname, "/history/24");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    days: "7", status: "published", before_id: "99", purpose: "code",
+  });
+  const newest = await render(item, [latest, item], destination);
+  assert.match(newest, /href="\/history\/26\?/);
+
+  const published = { ...request, publication_superseded: true, is_latest: false };
+  const earlier = await render(published, [latest, published]);
+  assert.match(earlier, /href="\/history\/26\?/);
+  assert.match(textContent(earlier), /A later review replaced this publication/);
+  assert.match(textContent(earlier), /Open latest code review request #26/);
+  assert.match(textContent(earlier), /F1: Handle cancellation/);
+  assert.doesNotMatch(earlier, /Stopped before publication/);
+
   const stopped = await render({ ...item, is_latest: true }, [docs]);
   assert.match(textContent(stopped), /No later code review request/);
   assert.doesNotMatch(stopped, /Select a later request|history\/27/);

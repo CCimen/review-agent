@@ -26,6 +26,7 @@ async function verify(browser, width) {
     provider: null, model: null, reasoning_effort: null, effective_provider: "openai-codex",
     effective_model: "example", effective_reasoning_effort: "high" };
   const puts = [];
+  const policyResponse = Promise.withResolvers();
   let logouts = 0;
   const refreshSettings = Promise.withResolvers();
   const settingsPage = {
@@ -62,6 +63,7 @@ async function verify(browser, width) {
       }
       policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6,
         provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
+      return policyResponse.promise.then(() => route.fulfill({ json: policy }));
     }
     if (api === "/api/settings" && req.method() === "PUT") {
       const { settings: saved, expected_revision } = req.postDataJSON();
@@ -311,6 +313,13 @@ async function verify(browser, width) {
   const save = btn("Save model policy");
   const selected = page.getByRole("combobox", { name: "Assigned connection", exact: true });
   const teamUrl = "/teams/1?team_id=1&tab=models";
+  async function stayWhileSaving() {
+    await click(btn("Members"));
+    await page.getByRole("dialog", { name: "Leave while saving?" }).waitFor();
+    assert(await btn("Leave page").isVisible());
+    await click(btn("Stay on page"));
+    await btn("Stay on page").waitFor({ state: "hidden" });
+  }
   const description = page.getByRole("textbox", { name: "Description", exact: true });
   const editPolicy = page.getByRole("button", { name: /Change the team's model policy/ });
   await page.goto(teamUrl);
@@ -367,7 +376,11 @@ async function verify(browser, width) {
   assert.equal(await limit.inputValue(), "6");
   assert.match(await selected.innerText(), /Dedicated/);
   assert(await capacity.isVisible());
+  const retry = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/api/teams/1/model-policy"));
   await click(save);
+  await retry;
+  await stayWhileSaving();
+  policyResponse.resolve();
   await page.getByText("Team model policy saved.").waitFor();
   await page.getByText("2 parallel jobs shared by its teams", { exact: true }).waitFor();
   assert.deepEqual(puts, [puts[0], { ...puts[0], expected_connection_revision: 8, reasoning_effort: "low" }]);
@@ -379,6 +392,7 @@ async function verify(browser, width) {
   await click(btn("Edit details"));
   const teamName = page.getByRole("textbox", { name: /^Team name/ });
   await description.fill("API v2");
+  team.name = "Payments";
   team.description = "Payments API";
   team.revision++;
   await page.clock.fastForward(10_001);
@@ -396,6 +410,7 @@ async function verify(browser, width) {
   assert(await page.getByRole("dialog", { name: /team details and model policy/ }).isVisible());
   await click(btn("Keep editing"));
   await click(btn("Keep my team edits"));
+  assert.equal(await teamName.inputValue(), "Renamed");
   assert.equal(writes.length, 0);
   // Control only the next team write's deadline. Leave its HTTP request unanswered.
   const deadline = await page.evaluateHandle(() => {
@@ -416,10 +431,9 @@ async function verify(browser, width) {
   const pending = page.waitForRequest(patch);
   await click(btn("Save team"));
   await pending;
-  await click(btn("Members"));
-  await page.getByRole("dialog", { name: "Leave while saving?" }).waitFor();
-  await click(btn("Stay on page"));
-  await btn("Stay on page").waitFor({ state: "hidden" });
+  await stayWhileSaving();
+  assert(await btn("Discard team edits").isDisabled());
+  assert(!await teamName.isEditable() && !await description.isEditable());
   await page.unroute("**/api/teams/1", hold);
   const failedRead = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.status() === 503);
   await page.route("**/api/teams/1", r => r.fulfill({ status: 503 }), { times: 1 });

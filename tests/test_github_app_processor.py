@@ -633,13 +633,70 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertEqual(scope.base_sha, github.base_sha)
             self.assertEqual(scope.head_sha, github.head_sha)
 
-    def test_check_rerun_uses_stored_app_owned_pr_and_reauthorizes_requester(self) -> None:
+    def test_profile_only_request_replay_is_terminal_and_does_not_stop_admission(self) -> None:
+        from review_agent.domain.review import ReviewPurpose
+        from review_agent.review import runs
+
         self.enable_documentation("manual")
-        completed_run, check_id = self.publish_documentation()
-        payload = {"action": "rerequested", "installation": {"id": 7001},
+        legacy = runs.RunRequest(
+            provider="github", provider_repository_id=9001, repository="CCimen/review-agent",
+            pr_number=42, base_sha="b" * 40, head_sha="a" * 40, policy_revision="profile@1",
+            resolved_config_schema_version=1, resolved_config={"profile": "default-standard"},
+            request_key="github:issue-comment:6001", purpose=ReviewPurpose.DOCUMENTATION,
+        )
+        with self.runtime.transaction() as connection:
+            pull, subject = runs.ensure_review_scope(connection, legacy)
+            original = postgres_review_runs.start_run(
+                connection, pull_request_id=pull, review_subject_id=subject, request_key=legacy.request_key,
+            ).run
+        payload = self.review_payload()
+        payload["comment"]["body"] = "/review docs"
+        self.register("issue_comment", payload)
+        payload["comment"].update(id=6002, body="/review")
+        self.register("issue_comment", payload)
+        processor = self.processor()
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            conflict = processor.process_next(lease_owner="replay")
+            self.assertEqual((conflict.status, conflict.reason), ("rejected", "review_request_conflict"))
+            self.assertEqual(processor.process_next(lease_owner="replay").status, "accepted")
+        with self.runtime.transaction() as connection:
+            self.assertEqual(postgres_review_runs.get_run(connection, original.id).status, "running")
+
+    @staticmethod
+    def check_payload(check_id: int) -> dict[str, object]:
+        return {"action": "rerequested", "installation": {"id": 7001},
             "repository": {"id": 9001, "full_name": "CCimen/review-agent"},
             "sender": {"id": 5001, "login": "ccimen"},
             "check_run": {"id": check_id, "app": {"id": 17}, "pull_requests": [{"number": 999}]}}
+
+    def test_stalled_owned_check_only_blocks_its_own_documentation_target(self) -> None:
+        self.enable_documentation("manual")
+        _, check_id = self.publish_documentation()
+        self.register("check_run", self.check_payload(check_id))
+        with self.runtime.transaction() as connection:
+            stalled = webhook_deliveries.claim_next_delivery(
+                connection, lease_owner="stalled", lease_duration=timedelta(minutes=5),
+            )
+        payload = self.review_payload()
+        payload["comment"].update(body="/review docs", id=6002)
+        self.register("issue_comment", payload)
+        payload["issue"]["number"] = 43
+        payload["comment"]["id"] = 6003
+        other = self.register("issue_comment", payload)
+        github = _GitHub()
+        github.number = 43
+        processor = self.processor(github)
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            admitted = processor.process_next(lease_owner="another")
+            self.assertIsNotNone(admitted)
+            self.assertEqual((admitted.delivery_id, admitted.status), (other, "accepted"))
+            self.assertIsNone(processor.process_next(lease_owner="another"))
+        self.assertEqual(stalled.pr_number, 42)
+
+    def test_check_rerun_uses_stored_app_owned_pr_and_reauthorizes_requester(self) -> None:
+        self.enable_documentation("manual")
+        completed_run, check_id = self.publish_documentation()
+        payload = self.check_payload(check_id)
         github = _GitHub()
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             self.register("check_run", payload)

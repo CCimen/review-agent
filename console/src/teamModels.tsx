@@ -241,6 +241,15 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
   );
   const [after, setAfter] = useState(0);
   const actions = useRef<HTMLDivElement>(null);
+  const focusAfterReconcile = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusAfterReconcile.current) return;
+    focusAfterReconcile.current = false;
+    const invalid = actions.current
+      ?.closest("form")
+      ?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    (invalid ?? actions.current)?.focus();
+  }, [edit]);
   const selectedId = edit?.draft.connection.id ?? policy.connection.id;
   const connections = useQuery({
     queryKey: [
@@ -370,7 +379,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
     const edits = keep ? changes(original, draft) : {};
     if (edits.connection) edits.connection = latest;
     change({ ...fields(saved), ...edits }, saved);
-    actions.current?.focus();
+    focusAfterReconcile.current = true;
   }
   const canSave =
     edit &&
@@ -489,17 +498,19 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
             presentation="adaptive"
             isRequired
             isDisabled={save.isPending}
-            options={(invalidEffort
-              ? [draft.effort, ...choice.reasoning_efforts]
-              : choice.reasoning_efforts
-            ).map((value) => ({ value, label: effortLabel(value) }))}
+            options={choice.reasoning_efforts.map((value) => ({
+              value,
+              label: effortLabel(value),
+            }))}
             value={draft.effort}
             onChange={(effort) => change({ effort })}
             status={
               invalidEffort
                 ? {
                     type: "error",
-                    message: "Select an allowed reasoning level.",
+                    message: draft.effort
+                      ? `${effortLabel(draft.effort)} is no longer available. Choose another level.`
+                      : "Select an allowed reasoning level.",
                   }
                 : undefined
             }

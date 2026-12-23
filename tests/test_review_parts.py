@@ -101,6 +101,14 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan.unassigned, ("b.py", "db/migrations/too-large.sql"))
 
+    def test_overflow_prioritizes_deployment_at_equal_file_count(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a.py", 10), ("b.py", 10), ("compose.yaml", 10)],
+            part_target=8, part_limit=10, max_parts=2,
+        )
+        self.assertEqual(plan.parts, (("compose.yaml",), ("a.py",)))
+        self.assertEqual(plan.unassigned, ("b.py",))
+
     def test_a_large_migration_cannot_displace_a_part_of_smaller_files(self) -> None:
         files = [("a.py", 10), ("b.py", 5), ("c.py", 5), ("migration.sql", 10)]
 

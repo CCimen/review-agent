@@ -308,7 +308,7 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             jobs.enqueue_run(connection, review_run_id=run.run.id, priority=0,
                              max_attempts=3, active_job_limit=10)
             main = claim(connection, "planner")
-            jobs.enqueue_part_jobs(connection, main=main, parts=2)
+            jobs.enqueue_part_jobs(connection, main=main, parts=3)
             jobs.requeue_unstarted_job(
                 connection, job_id=main.id, lease_owner="planner",
                 lease_generation=main.lease_generation,
@@ -341,13 +341,40 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             (totals.requests, totals.started_attempts, totals.reported_attempts, totals.total_tokens),
             (1, 2, 2, 40),
         )
-        # The main job only waits for its parts; the second part is the queued work.
-        for state, paused_due in (("disabled", 1), ("enabled", 0)):
+        with self.runtime.transaction() as connection:
+            other_id = connection.execute(
+                """INSERT INTO review_agent.model_connections (runtime_key, name, state)
+                   VALUES ('other', 'Other', 'enabled') RETURNING id"""
+            ).fetchone()[0]
+            connection.execute(
+                "INSERT INTO review_agent.model_accounts (connection_id, provider) VALUES (%s, %s)",
+                (other_id, TEST_REVIEW_CONTRACT.model_provider),
+            )
+        other = self.start(
+            pr_number=96,
+            request_suffix="other-connection",
+            resolved_config=review_contract.resolved_config(
+                TEST_REVIEW_CONTRACT,
+                model_route=review_contract.ModelRoute(None, other_id, 1, 1),
+            ),
+        )
+        with self.runtime.transaction() as connection:
+            jobs.enqueue_run(connection, review_run_id=other.run.id, priority=0,
+                             max_attempts=3, active_job_limit=10)
+
+        # Two parts and the independent review are due. The waiting planner is not.
+        for connection_id, state, paused_due in (
+            (other_id, "disabled", 1), (1, "disabled", 3),
+            (other_id, "enabled", 2), (1, "enabled", 0),
+        ):
             with self.runtime.transaction() as connection:
-                connection.execute("UPDATE review_agent.model_connections SET state = %s WHERE id = 1", (state,))
+                connection.execute(
+                    "UPDATE review_agent.model_connections SET state = %s WHERE id = %s",
+                    (state, connection_id),
+                )
             queues = {queue.kind: queue for queue in inspection.queue_health(self.runtime).progress}
             review = queues["review"]
-            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (1, 1, 1, paused_due))
+            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (3, 1, 3, paused_due))
 
     def test_review_history_keeps_publication_retry_and_recovery_in_delivery(self) -> None:
         from review_agent.console import application as console_application

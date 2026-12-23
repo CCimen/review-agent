@@ -10,7 +10,6 @@ import {
   MetadataListItem,
 } from "@astryxdesign/core/MetadataList";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
-import { NumberInput } from "@astryxdesign/core/NumberInput";
 import {
   Table,
   TableBody,
@@ -34,7 +33,8 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { ActivityTabs } from "./activity";
+import { ActivityTabs, RequestFilters, RequestPagination, RequestEmpty } from "./activity";
+import { useRequestFilters } from "./activityQueries";
 import type {
   HistoryItem,
   PullRequestGroup,
@@ -52,6 +52,7 @@ import { DocumentationReviewEvidence } from "./documentation";
 import { ReviewUsageSummary } from "./reviewUsage";
 import {
   ReviewProgress,
+  ReviewResult,
   reviewStateLabel,
   reviewStateTone,
 } from "./reviewProgress";
@@ -65,11 +66,9 @@ import {
   Freshness,
   Loading,
   number,
-  Period,
   time,
-  useFilters,
-  useLiveSearch,
 } from "./ui";
+import { useTableLayout } from "./useTableLayout";
 const ReviewMarkdown = lazy(() =>
   import("./reviewMarkdown").then((module) => ({
     default: module.ReviewMarkdown,
@@ -78,49 +77,32 @@ const ReviewMarkdown = lazy(() =>
 
 const pullRequestURL = (item: Pick<HistoryItem, "repository" | "pr_number">) =>
   `https://github.com/${item.repository}/pull/${item.pr_number}`;
-function Result({ item }: { item: HistoryItem }) {
-  return (
-    <VStack gap={1}>
-      <HStack gap={2} vAlign="center">
-        <StatusDot
-          variant={reviewStateTone(item)}
-          label={reviewStateLabel(item)}
-          aria-hidden="true"
-        />
-        <Text>{reviewStateLabel(item)}</Text>
-      </HStack>
-      {item.posted_at !== null ? (
-        <Text type="supporting">
-          {item.findings_count === null
-            ? "Unknown"
-            : number.format(item.findings_count)}{" "}
-          finding{item.findings_count === 1 ? "" : "s"}
-        </Text>
-      ) : item.recovered ? (
-        <Text type="supporting">Later review published</Text>
-      ) : (
-        <ReviewProgress item={item} />
-      )}
-      <ReviewUsageSummary usage={item.usage} />
-    </VStack>
-  );
-}
-
 /** Column widths follow content: the pull request and its supporting line are
- *  the long values, while the timestamp and the action are fixed. Without them
+ *  the long values, while the timestamp is fixed. Without them
  *  the table sized columns from header text and clipped the repository name. */
-function pullRequestColumns(filters: string): TableColumn<PullRequestGroup>[] {
+function pullRequestColumns(
+  filters: string,
+  compact: boolean,
+): TableColumn<PullRequestGroup>[] {
   const hrefFor = (group: PullRequestGroup) =>
     `/history/${group.latest.id}${filters ? `?${filters}` : ""}`;
-  return [
+  const columns: TableColumn<PullRequestGroup>[] = [
     {
       key: "pull_request",
       header: "Pull request",
-      width: proportional(2, { minWidth: 280 }),
+      width: proportional(2, { minWidth: compact ? 200 : 280 }),
       renderCell: (group) => (
         <VStack gap={1}>
           <Link to={hrefFor(group)}>
-            {group.latest.repository} PR #{group.latest.pr_number}
+            <HStack
+              as="span"
+              minHeight={compact ? 44 : undefined}
+              vAlign="center"
+            >
+              <Text wordBreak="break-word">
+                {group.latest.repository} PR #{group.latest.pr_number}
+              </Text>
+            </HStack>
           </Link>
           <Text color="secondary" type="supporting">
             {number.format(group.matching_requests)} matching request
@@ -132,6 +114,15 @@ function pullRequestColumns(filters: string): TableColumn<PullRequestGroup>[] {
               ? " · Latest request"
               : " · Latest matching request"}
           </Text>
+          {compact && (
+            <>
+              <Text type="supporting">
+                {reviewPurposeLabel(group.latest.purpose)} ·{" "}
+                {time(group.latest.started_at)}
+              </Text>
+              <ReviewResult item={group.latest} />
+            </>
+          )}
         </VStack>
       ),
     },
@@ -144,7 +135,7 @@ function pullRequestColumns(filters: string): TableColumn<PullRequestGroup>[] {
           <Text type="supporting">
             {reviewPurposeLabel(group.latest.purpose)}
           </Text>
-          <Result item={group.latest} />
+          <ReviewResult item={group.latest} />
         </VStack>
       ),
     },
@@ -158,21 +149,8 @@ function pullRequestColumns(filters: string): TableColumn<PullRequestGroup>[] {
         </time>
       ),
     },
-    {
-      key: "action",
-      header: "Action",
-      width: pixel(132),
-      renderCell: (group) => (
-        <Link to={hrefFor(group)}>
-          {group.latest.posted_at !== null ? "View review" : "View request"}
-          <VisuallyHidden>
-            {" "}
-            for {group.latest.repository} PR #{group.latest.pr_number}
-          </VisuallyHidden>
-        </Link>
-      ),
-    },
   ];
+  return compact ? columns.slice(0, 1) : columns;
 }
 
 function ReviewOutcome({ item }: { item: HistoryItem }) {
@@ -644,7 +622,7 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                           </VStack>
                         </TableHeaderCell>
                         <TableCell>
-                          <Result item={request} />
+                          <ReviewResult item={request} />
                         </TableCell>
                       </TableRow>
                     ))}
@@ -659,15 +637,13 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                     <Button
                       label={"Newest"}
                       variant="secondary"
-                      type="submit"
-                      isDisabled={!cursor || query.isFetching}
+                              isDisabled={!cursor || query.isFetching}
                       onClick={() => page(null)}
                     />
                     <Button
                       label={"Older"}
                       variant="secondary"
-                      type="submit"
-                      isDisabled={data.next_cursor === null || query.isFetching}
+                              isDisabled={data.next_cursor === null || query.isFetching}
                       onClick={() => page(data.next_cursor)}
                     />
                   </HStack>
@@ -756,35 +732,15 @@ function RunDetails({ item }: { item: HistoryItem }) {
 
 export function History() {
   const scope = useScope();
-  const { params, days, update } = useFilters();
-  const purpose = selectedReviewPurpose(params.get("purpose"));
+  const filters = useRequestFilters();
+  const { params, queryParams, results } = filters;
+  const { ref, compact } = useTableLayout(780);
   const repository = params.get("repository") ?? "";
-  const status = params.get("status") ?? "all";
-  const { draft: prDraft, setDraft: setPrDraft } = useLiveSearch(
-    params.get("pr_number") ?? "",
-    (value) => update({ pr_number: value }, { replace: true }),
-  );
-  const filtered =
-    !!purpose ||
-    status !== "all" ||
-    params.has("repository") ||
-    params.has("pr_number") ||
-    params.has("before_id");
-  const queryParams = new URLSearchParams({
-    days: String(days),
-    status,
-    limit: "50",
-  });
-  if (purpose) queryParams.set("purpose", purpose);
-  for (const key of ["repository", "pr_number", "before_id"]) {
-    const value = params.get(key);
-    if (value) queryParams.set(key, value);
-  }
   useEffect(() => {
     document.title = `Review Agent · ${repository || "Review history"}`;
   }, [repository]);
   const query = useQuery({
-    queryKey: ["pull-requests", queryParams.toString(), "scoped", scope.key],
+    queryKey: ["pull-requests", queryParams, "scoped", scope.key],
     queryFn: ({ signal }) =>
       read<PullRequestPage>(
         scope.path(`/api/pull-requests?${queryParams}`),
@@ -793,126 +749,69 @@ export function History() {
   });
   return (
     <>
-      {repository && (
-        <Link to={`/repositories?days=${days}`}>All repositories</Link>
-      )}
-      <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
-        <VStack gap={3}>
-          <Heading level={1}>{repository || "Review history"}</Heading>
-          <Text as="p">
-            Pull requests and their review history, from admission to
-            publication.
-          </Text>
+      <VStack gap={2}>
+        <Heading level={1}>Pull requests</Heading>
+        <Text color="secondary">
+          Compare the latest matching review for each pull request.
+        </Text>
+        {repository && <Link to="/repositories">All repositories</Link>}
+      </VStack>
+      <ActivityTabs repositoryDraft={filters.repository.draft} />
+      <RequestFilters
+        filters={filters}
+        compact={compact}
+        items={query.data?.items.map((group) => group.latest)}
+      />
+      <VStack ref={ref} gap={3}>
+        <VStack
+          gap={3}
+          tabIndex={-1}
+          ref={results}
+          role="region"
+          aria-label="Pull request results"
+        >
+          <Freshness query={query} />
+          {query.isPending && (
+            <Loading label="Loading pull requests" rows={8} />
+          )}
+          {query.data && (
+            <Text as="p" role="status">
+              {params.has("before_id") ? "Older results · " : ""}
+              Showing {number.format(query.data.items.length)} of{" "}
+              {number.format(query.data.total)} pull request
+              {query.data.total === 1 ? "" : "s"}
+              {repository ? ` for ${repository}` : ""}.
+            </Text>
+          )}
+          {query.data &&
+            (query.data.items.length ? (
+              <Table
+                aria-label="Pull requests"
+                data={query.data.items}
+                columns={pullRequestColumns(params.toString(), compact)}
+                idKey="pull_request_id"
+                density="balanced"
+                dividers="rows"
+                hasHover
+                verticalAlign="top"
+              />
+            ) : (
+              <RequestEmpty filters={filters} noun="pull requests" />
+            ))}
+          {query.data && (
+            <RequestPagination
+              filters={filters}
+              next={query.data.next_cursor}
+              noun="pull requests"
+            />
+          )}
         </VStack>
-      </HStack>
-      <ActivityTabs />
-      <HStack gap={3} wrap="wrap" vAlign="end">
-        <ReviewPurposeFilter
-          value={purpose}
-          onChange={(value) => update({ purpose: value })}
-        />
-        <Selector
-          label={"Review state"}
-          options={[
-            { value: "all", label: "All requests" },
-            { value: "active", label: "Active now" },
-            { value: "published", label: "Published" },
-            { value: "failed", label: "Failed" },
-            { value: "latest_failed", label: "Latest failures" },
-            { value: "superseded", label: "Superseded" },
-          ]}
-          value={status}
-          onChange={(value) => update({ status: value })}
-        />
-        <Period days={days} change={(value) => update({ days: value })} />
-        {/* The state and period selectors applied on change while the number
-            beside them waited for a button. It applies as it is typed now. */}
-        <NumberInput
-          isIntegerOnly
-          label={"PR number"}
-          id="pr-filter"
-          min={1}
-          hasClear
-          placeholder="All PRs"
-          value={prDraft ? Number(prDraft) : null}
-          onChange={(value) => setPrDraft(value === null ? "" : String(value))}
-        />
-        {filtered ? (
-          <Button
-            label={"Reset filters"}
-            variant="ghost"
-            onClick={() =>
-              update({ status: "", pr_number: "", days: "", purpose: "" })
-            }
-          />
-        ) : null}
-      </HStack>
-      {status === "active" && (
+      </VStack>
+      {!!query.data?.items.length && (
         <Text as="p">
-          Showing all current work, including requests started before the
-          reporting period.
+          Results describe the recorded commit. Request another review on GitHub.
         </Text>
       )}
-      <Freshness query={query} />
-      {query.isPending && <Loading label="Loading pull requests" rows={8} />}
-      {query.data && (
-        <Text as="p">
-          Showing {number.format(query.data.items.length)} of{" "}
-          {number.format(query.data.total)} pull request
-          {query.data.total === 1 ? "" : "s"}
-          {repository ? ` for ${repository}` : ""}.
-        </Text>
-      )}
-      {query.data &&
-        (query.data.items.length ? (
-          <Table
-            aria-label="Pull requests"
-            data={query.data.items}
-            columns={pullRequestColumns(params.toString())}
-            idKey="pull_request_id"
-            density="balanced"
-            dividers="rows"
-            hasHover
-            verticalAlign="top"
-          />
-        ) : (
-          <Empty
-            title={
-              filtered ? "No matching pull requests" : "No pull requests yet"
-            }
-          >
-            {filtered
-              ? "Change the state, reporting period, or repository filter."
-              : "Pull requests appear here once a review is asked for on GitHub."}
-          </Empty>
-        ))}
-      {query.data &&
-        (params.has("before_id") || query.data.next_cursor !== null) && (
-          <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
-            <Button
-              label={"Newest pull requests"}
-              variant="secondary"
-              type="submit"
-              isDisabled={!params.has("before_id")}
-              onClick={() => update({ before_id: "" })}
-            />
-            <Text>Newest first · up to 50 per page</Text>
-            <Button
-              label={"Older pull requests"}
-              variant="secondary"
-              type="submit"
-              isDisabled={query.data.next_cursor === null}
-              onClick={() =>
-                update({ before_id: String(query.data?.next_cursor) })
-              }
-            />
-          </HStack>
-        )}
-      <Text as="p">
-        A request can include several worker attempts. Review states and
-        findings describe the recorded commit. Open a review to read its
-        published result. Request another review on GitHub.
-      </Text>
     </>
   );
 }

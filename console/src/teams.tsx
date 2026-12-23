@@ -4,11 +4,6 @@ import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
-import {
-  MetadataList,
-  MetadataListItem,
-} from "@astryxdesign/core/MetadataList";
-import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import {
@@ -27,7 +22,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
@@ -46,12 +41,11 @@ import {
   ScopedAnchor,
   useScope,
 } from "./scope";
+import { TeamModels } from "./teamModels";
+import { useTableLayout } from "./useTableLayout";
 import { Empty, Form, Freshness, time, useLiveSearch } from "./ui";
 
 type TeamRole = components["schemas"]["TeamRole"];
-type ModelPolicy = components["schemas"]["TeamModelPolicy"];
-type ModelConnection = components["schemas"]["ModelConnection"];
-type ModelConnectionPage = components["schemas"]["ConnectionPage"];
 
 function useTeamRefresh() {
   const client = useQueryClient();
@@ -287,32 +281,71 @@ export function TeamsPage() {
     next.delete("repository_name");
     setParams(next);
   }
+  const { compact, ref } = useTableLayout(assignRepository ? 928 : 712);
+  function access(team: Team) {
+    if (isAdmin(scope.current.role)) return "Platform admin";
+    return team.role === "maintainer" ? "Maintainer" : "Viewer";
+  }
+  function assignment(team: Team) {
+    if (!assignRepository) return null;
+    return (
+      <OwnershipDocumentationAction
+        label="Assign to this team"
+        repositoryId={Number(assignRepository)}
+        destinationTeamId={team.id}
+        expectedTeamId={null}
+        // The banner above already says what assignment moves, and
+        // this confirmation opens inside a table cell, so it names
+        // the pair being joined rather than restating the rule.
+        description={`Move ${repositoryName} to ${team.name}.`}
+        done={() => {
+          setAssigned({ repository: repositoryName, team: team.name });
+          clearAssignment();
+        }}
+      />
+    );
+  }
   const teamColumns: TableColumn<TeamPage["items"][number]>[] = [
     {
       key: "name",
       header: "Team",
       width: proportional(2, { minWidth: 220 }),
       renderCell: (team) => (
-        <VStack gap={1}>
-          <Link to={`/teams/${team.id}?team_id=${team.id}`}>{team.name}</Link>
-          {team.description ? (
-            <Text color="secondary" type="supporting">
-              {team.description}
-            </Text>
-          ) : null}
-        </VStack>
+        <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
+          <VStack gap={1}>
+            <Link to={`/teams/${team.id}?team_id=${team.id}`}>
+              <Text wordBreak="break-word">{team.name}</Text>
+            </Link>
+            {compact && (
+              <>
+                <Text type="supporting">
+                  {access(team)} · {team.repository_count}{" "}
+                  {team.repository_count === 1 ? "repository" : "repositories"} ·{" "}
+                  {team.member_count}{" "}
+                  {team.member_count === 1 ? "member" : "members"}
+                </Text>
+                {team.pending_requests > 0 && (
+                  <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
+                    Pending requests ({team.pending_requests})
+                  </Link>
+                )}
+              </>
+            )}
+            {team.description ? (
+              <Text color="secondary" type="supporting">
+                {team.description}
+              </Text>
+            ) : null}
+          </VStack>
+          {assignment(team)}
+        </HStack>
       ),
     },
     {
       key: "role",
       header: "Your access",
       width: pixel(128),
-      renderCell: (team) =>
-        isAdmin(scope.current.role)
-          ? "Platform admin"
-          : team.role === "maintainer"
-            ? "Maintainer"
-            : "Viewer",
+      renderCell: access,
     },
     {
       key: "repository_count",
@@ -340,31 +373,6 @@ export function TeamsPage() {
           "0"
         ),
     },
-    ...(assignRepository
-      ? [
-          {
-            key: "assign",
-            header: "Repository assignment",
-            width: pixel(210),
-            renderCell: (team: TeamPage["items"][number]) => (
-              <OwnershipDocumentationAction
-                label="Assign to this team"
-                repositoryId={Number(assignRepository)}
-                destinationTeamId={team.id}
-                expectedTeamId={null}
-                // The banner above already says what assignment moves, and
-                // this confirmation opens inside a table cell, so it names
-                // the pair being joined rather than restating the rule.
-                description={`Move ${repositoryName} to ${team.name}.`}
-                done={() => {
-                  setAssigned({ repository: repositoryName, team: team.name });
-                  clearAssignment();
-                }}
-              />
-            ),
-          } satisfies TableColumn<TeamPage["items"][number]>,
-        ]
-      : []),
   ];
   const { draft, setDraft, flush } = useLiveSearch(search, (value) => {
     const next = new URLSearchParams(params);
@@ -503,11 +511,11 @@ export function TeamsPage() {
         </Banner>
       ) : null}
       {query.data?.items.length ? (
-        <VStack gap={4} tabIndex={0} role="region" aria-label="Teams">
+        <VStack gap={4} ref={ref}>
           <Table
             aria-label="Teams"
             data={query.data.items}
-            columns={teamColumns}
+            columns={compact ? teamColumns.slice(0, 1) : teamColumns}
             idKey="id"
             density="balanced"
             dividers="rows"
@@ -560,6 +568,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const refresh = useTeamRefresh();
   const [offset, setOffset] = useState(0);
   const [email, setEmail] = useState("");
+  const emailField = useRef<HTMLInputElement>(null);
   const [role, setRole] = useState<TeamRole>("viewer");
   /** Null until someone touches the disclosure, so it can open itself for a
    *  team with nobody in it and close once the list has something to show. */
@@ -572,68 +581,67 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         signal,
       ),
   });
-  const memberColumns: TableColumn<TeamMemberPage["items"][number]>[] = [
+  type Member = TeamMemberPage["items"][number];
+  const { compact, ref } = useTableLayout(maintain ? 720 : 560);
+  function memberRole(member: Member) {
+    const label = member.role === "maintainer" ? "Maintainer" : "Viewer";
+    if (!maintain) return label;
+    return (
+      <Button
+        label={label}
+        isDisabled={save.isPending}
+        variant="ghost"
+        tooltip={`Change ${member.email}'s role`}
+        onClick={() => {
+          save.reset();
+          setEmail(member.email);
+          setRole(member.role);
+          setAddOpen(true);
+          requestAnimationFrame(() => emailField.current?.focus());
+        }}
+      />
+    );
+  }
+  function removeMember(member: Member) {
+    if (!maintain) return null;
+    return (
+      <ConfirmAction
+        label="Remove member"
+        path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
+        description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
+        danger
+      />
+    );
+  }
+  const access = (member: Member) =>
+    member.active ? "Active" : "Account disabled";
+  const memberColumns: TableColumn<Member>[] = [
     {
       key: "email",
       header: "Account",
       width: proportional(2, { minWidth: 240 }),
       renderCell: (member) => (
-        <VStack gap={1}>
-          <Text>{member.email}</Text>
-          {member.user_id === scope.current.id ? (
-            <Text color="secondary" type="supporting">
-              You
-            </Text>
-          ) : null}
-        </VStack>
+        <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
+          <VStack gap={1}>
+            <Text wordBreak="break-word">{member.email}</Text>
+            {member.user_id === scope.current.id && (
+              <Text color="secondary" type="supporting">
+                You
+              </Text>
+            )}
+            {compact && (
+              <HStack gap={2} wrap="wrap" align="center">
+                {memberRole(member)}
+                <Text type="supporting">{access(member)}</Text>
+              </HStack>
+            )}
+          </VStack>
+          {removeMember(member)}
+        </HStack>
       ),
     },
-    {
-      key: "role",
-      header: "Role",
-      width: pixel(150),
-      renderCell: (member) =>
-        maintain ? (
-          <Button
-            label={member.role === "maintainer" ? "Maintainer" : "Viewer"}
-            variant="ghost"
-            tooltip={`Change ${member.email}'s role`}
-            onClick={() => {
-              setEmail(member.email);
-              setRole(member.role);
-              setAddOpen(true);
-            }}
-          />
-        ) : member.role === "maintainer" ? (
-          "Maintainer"
-        ) : (
-          "Viewer"
-        ),
-    },
-    {
-      key: "active",
-      header: "Access",
-      width: pixel(150),
-      renderCell: (member) =>
-        member.active ? "Active" : "Account disabled",
-    },
-    ...(maintain
-      ? [
-          {
-            key: "actions",
-            header: "Action",
-            width: pixel(160),
-            renderCell: (member: TeamMemberPage["items"][number]) => (
-              <ConfirmAction
-                label="Remove member"
-                path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
-                description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
-                danger
-              />
-            ),
-          } satisfies TableColumn<TeamMemberPage["items"][number]>,
-        ]
-      : []),
+    { key: "role", header: "Role", width: pixel(150), renderCell: memberRole },
+    { key: "active", header: "Access", width: pixel(150), renderCell: access },
   ];
   const save = useMutation({
     mutationFn: () =>
@@ -644,6 +652,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       } satisfies components["schemas"]["TeamMemberUpdate"]),
     onSuccess: async () => {
       setEmail("");
+      setRole("viewer");
       await refresh();
     },
   });
@@ -671,17 +680,19 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                 save.mutate();
               }}
             >
-              <Grid
-                gap={4}
-                columns={{ minWidth: 240, max: 4, repeat: "fit" }}
-              >
+              <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
                 <VStack gap={2}>
                   <TextInput
+                    ref={emailField}
+                    isDisabled={save.isPending}
                     label={"Account email"}
                     type="email"
                     isRequired={true}
                     value={email}
-                    onChange={(value) => setEmail(value)}
+                    onChange={(value) => {
+                      save.reset();
+                      setEmail(value);
+                    }}
                     {...({
                       required: true,
                       maxLength: 320,
@@ -704,13 +715,18 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   </Text>
                 </VStack>
                 <Selector
-                  label={"Team role"}
+                  label="Team role"
+                  isDisabled={save.isPending}
+                  presentation="adaptive"
                   options={[
                     { value: "viewer", label: "Viewer" },
                     { value: "maintainer", label: "Maintainer" },
                   ]}
                   value={role}
-                  onChange={(value) => setRole(value as TeamRole)}
+                  onChange={(value) => {
+                    save.reset();
+                    setRole(value as TeamRole);
+                  }}
                 />
               </Grid>
 
@@ -719,16 +735,9 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   {save.error.message}
                 </Text>
               ) : null}
-              {save.isSuccess ? (
-                <Text as="p" role="status">
-                  Membership saved.
-                </Text>
-              ) : null}
               <HStack gap={3} wrap="wrap" align="center">
                 <Button
-                  label={String(
-                    save.isPending ? "Saving…" : "Save membership",
-                  )}
+                  label={String(save.isPending ? "Saving…" : "Save membership")}
                   variant="primary"
                   type="submit"
                   isDisabled={save.isPending}
@@ -738,18 +747,18 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
           </VStack>
         </Collapsible>
       ) : null}
+      {save.isSuccess && (
+        <Text as="p" role="status">
+          Membership saved.
+        </Text>
+      )}
       <Freshness query={query} />
       {query.data?.items.length ? (
-        <VStack
-          gap={4}
-          tabIndex={0}
-          role="region"
-          aria-label="Team members"
-        >
+        <VStack gap={4} ref={ref}>
           <Table
             aria-label="Team members"
             data={query.data.items}
-            columns={memberColumns}
+            columns={compact ? memberColumns.slice(0, 1) : memberColumns}
             idKey="user_id"
             density="balanced"
             dividers="rows"
@@ -1323,300 +1332,6 @@ export function RepositoryRequests({
   );
 }
 
-function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
-  const scope = useScope();
-  const client = useQueryClient();
-  const [selected, setSelected] = useState<ModelConnection>(
-    policy.connection,
-  );
-  const [after, setAfter] = useState(0);
-  const [route, setRoute] = useState(
-    policy.provider === null
-      ? -1
-      : policy.connection.allowed_routes.findIndex(
-          (choice) =>
-            choice.provider === policy.provider &&
-            choice.model === policy.model,
-        ),
-  );
-  const [effort, setEffort] = useState(policy.reasoning_effort ?? "");
-  const [maxConcurrency, setMaxConcurrency] = useState(
-    policy.max_concurrency,
-  );
-  const admin = isAdmin(scope.current.role);
-  const connections = useQuery({
-    queryKey: [
-      "model-connections",
-      "team-options",
-      policy.team_id,
-      after,
-      "scoped",
-      scope.key,
-    ],
-    queryFn: ({ signal }) =>
-      read<ModelConnectionPage>(
-        `/api/model-connections?team_id=${policy.team_id}&after_id=${after}`,
-        signal,
-      ),
-    enabled: admin,
-  });
-  const choice = route >= 0 ? selected.allowed_routes[route] : undefined;
-  const save = useMutation({
-    mutationFn: () =>
-      write(`/api/teams/${policy.team_id}/model-policy`, "PUT", {
-        connection_id:
-          selected.runtime_key === "shared" ? null : selected.id,
-        provider: choice?.provider ?? null,
-        model: choice?.model ?? null,
-        reasoning_effort: choice ? effort : null,
-        max_concurrency: maxConcurrency,
-        expected_revision: policy.revision,
-        reason: "Team model policy updated",
-      } satisfies components["schemas"]["TeamModelUpdate"]),
-    onSuccess: async () => {
-      await Promise.all(
-        ["team-model-policy", "model-connections", "audit"].map((key) =>
-          client.invalidateQueries({ queryKey: [key] }),
-        ),
-      );
-    },
-  });
-  return (
-    <Form
-      onSubmit={(event) => {
-        event.preventDefault();
-        save.mutate();
-      }}
-    >
-      {admin ? (
-        <>
-          <Freshness query={connections} />
-          <Selector
-            label={"Assigned connection"}
-            options={[
-              !connections.data?.items.some(
-                (connection) => connection.id === selected.id,
-              )
-                ? { value: String(selected.id), label: selected.name }
-                : null,
-              connections.data?.items.map((connection) => ({
-                value: String(connection.id),
-                label:
-                  connection.name +
-                  String(
-                    connection.state !== "enabled"
-                      ? " (paused or unavailable)"
-                      : "",
-                  ),
-              })),
-            ]
-              .flat()
-              .filter((option) => option != null)}
-            value={String(selected.id)}
-            onChange={(value) => {
-              const next = connections.data?.items.find(
-                (connection) => connection.id === Number(value),
-              );
-              if (next) {
-                setSelected(next);
-                setRoute(-1);
-                setEffort("");
-              }
-            }}
-          />
-          {after > 0 || connections.data?.next_after_id ? (
-            <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
-              <Button
-                label={"First connections"}
-                variant="secondary"
-                type="button"
-                isDisabled={after === 0}
-                onClick={() => setAfter(0)}
-              />
-              <Button
-                label={"Next connections"}
-                variant="secondary"
-                type="button"
-                isDisabled={!connections.data?.next_after_id}
-                onClick={() =>
-                  setAfter(connections.data?.next_after_id ?? 0)
-                }
-              />
-            </HStack>
-          ) : null}
-        </>
-      ) : null}
-      <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
-        <Selector
-          label={"Model"}
-          options={[
-            { value: String(-1), label: "Inherit the deployment model" },
-            selected.allowed_routes.map((choice, index) => ({
-              value: String(index),
-              label: `${
-                choice.provider === "openai-codex" ? "OpenAI Codex" : "Anthropic"
-              } · ${choice.model}`,
-            })),
-          ]
-            .flat()
-            .filter((option) => option != null)}
-          value={String(route)}
-          onChange={(value) => {
-            const index = Number(value);
-            setRoute(index);
-            setEffort(
-              selected.allowed_routes[index]?.reasoning_efforts[0] ?? "",
-            );
-          }}
-        />
-        {choice ? (
-          <Selector
-            label={"Reasoning"}
-            options={[
-              choice.reasoning_efforts.map((effort) => ({
-                value: effort,
-                label: effort,
-              })),
-            ]
-              .flat()
-              .filter((option) => option != null)}
-            isRequired={true}
-            value={effort}
-            onChange={(value) => setEffort(value)}
-          />
-        ) : null}
-      </Grid>
-      {!selected.allowed_routes.length ? (
-        <Text as="p" color="secondary">
-          This connection currently allows only the deployment model. An
-          administrator can add models its provider account offers.
-        </Text>
-      ) : null}
-      {admin ? (
-        <NumberInput
-          isIntegerOnly
-          label={"Maximum concurrent team reviews"}
-          isRequired={true}
-          min={1}
-          max={2147483647}
-          step={1}
-          value={maxConcurrency}
-          onChange={(value) => setMaxConcurrency(value)}
-          {...({
-            required: true,
-          } satisfies InputHTMLAttributes<HTMLInputElement>)}
-        />
-      ) : null}
-
-      <Text as="p" color="secondary">
-        Model changes apply to newly admitted reviews. Queued and running
-        reviews keep their original account and model. Capacity limits apply
-        to new claims across all workers and connections; reviews already
-        claimed can finish.
-      </Text>
-      {save.isError ? (
-        <Text as="p" role="alert">
-          {save.error.message}
-        </Text>
-      ) : null}
-      {save.isSuccess ? (
-        <Text as="p" role="status">
-          Team model policy saved.
-        </Text>
-      ) : null}
-      <HStack gap={3} wrap="wrap" align="center">
-        <Button
-          label={String(save.isPending ? "Saving…" : "Save model policy")}
-          variant="primary"
-          type="submit"
-          isDisabled={save.isPending}
-        />
-      </HStack>
-    </Form>
-  );
-}
-
-function TeamModels({ team, maintain }: { team: Team; maintain: boolean }) {
-  const scope = useScope();
-  const query = useQuery({
-    queryKey: ["team-model-policy", team.id, "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<ModelPolicy>(`/api/teams/${team.id}/model-policy`, signal),
-  });
-  const policy = query.data;
-  return (
-    <VStack gap={4} as="section">
-      <Heading level={2}>Model and account</Heading>
-      <Freshness query={query} />
-      {policy ? (
-        <>
-          {/* Written as a row per pair, each label was pushed to one edge of
-              the panel and its value to the other, so reading the pair meant
-              crossing the gap. The design system owns this pairing. */}
-          <MetadataList
-            orientation="horizontal"
-            columns="multi"
-            label={{ position: "top" }}
-          >
-            <MetadataListItem label="Connection">
-              <Link
-                to={`/model-connections/${policy.connection.id}?team_id=${team.id}`}
-              >
-                {policy.connection.name}
-              </Link>{" "}
-              · {policy.connection.team_id ? "Dedicated" : "Shared"}
-            </MetadataListItem>
-            <MetadataListItem label="Model">
-              {policy.effective_provider === "openai-codex"
-                ? "OpenAI Codex"
-                : "Anthropic"}{" "}
-              · {policy.effective_model}
-            </MetadataListItem>
-            <MetadataListItem label="Reasoning">
-              {policy.effective_reasoning_effort}
-            </MetadataListItem>
-            <MetadataListItem label="Team capacity">
-              {policy.max_concurrency} concurrent reviews across connections
-            </MetadataListItem>
-            <MetadataListItem label="Connection capacity">
-              {policy.connection.max_concurrency} concurrent reviews shared by
-              its teams
-            </MetadataListItem>
-            <MetadataListItem label="Source">
-              {policy.provider === null
-                ? "Inherited from the deployment model"
-                : "Team model policy"}
-            </MetadataListItem>
-          </MetadataList>
-          {policy.connection.state !== "enabled" ? (
-            <Text as="p">
-              This connection is paused or needs attention. Open the
-              connection to check its status.
-            </Text>
-          ) : null}
-          {maintain ? (
-            <Collapsible
-              defaultIsOpen={false}
-              trigger={
-                <HStack gap={3} wrap="wrap" vAlign="center">
-                  Change the team's model policy
-                </HStack>
-              }
-            >
-              <VStack gap={4}>
-                <TeamModelEditor
-                  key={`${policy.revision}:${policy.connection.revision}`}
-                  policy={policy}
-                />
-              </VStack>
-            </Collapsible>
-          ) : null}
-        </>
-      ) : null}
-    </VStack>
-  );
-}
-
 export function TeamDetail() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
@@ -1699,7 +1414,7 @@ export function TeamDetail() {
           {tab === "members" ? (
             <Members team={team} maintain={maintain} />
           ) : tab === "models" ? (
-            <TeamModels team={team} maintain={maintain} />
+            <TeamModels key={`${team.id}:${scope.key}`} team={team} maintain={maintain} />
           ) : tab === "documentation" ? (
             <TeamDocumentationSection key={`${team.id}:${scope.key}`} teamId={team.id} />
           ) : tab === "requests" ? (

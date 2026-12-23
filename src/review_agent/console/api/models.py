@@ -83,6 +83,7 @@ class ConnectionReconcile(ConnectionChange):
 
 class TeamModelUpdate(ChangeReason):
     expected_revision: int = Field(ge=0)
+    expected_connection_revision: int | None = Field(default=None, ge=0, strict=True)
     max_concurrency: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
     connection_id: int | None = Field(default=None, ge=1, le=9223372036854775807)
     provider: ModelProvider | None = None
@@ -294,6 +295,7 @@ def create_router(
                 model=request.model,
                 reasoning_effort=request.reasoning_effort,
                 expected_revision=request.expected_revision,
+                expected_connection_revision=request.expected_connection_revision,
                 reason=request.reason,
             )
 

@@ -29,7 +29,7 @@ import { read, write } from "./api";
 import type { components } from "./api.generated";
 import { DeploymentLink } from "./deployment";
 import { EmailDelivery } from "./email";
-import { ModelField } from "./modelField";
+import { ModelField, effortOptions, providerOptions } from "./modelField";
 import { Providers } from "./providers";
 import { Freshness, Prose, time } from "./ui";
 
@@ -318,9 +318,10 @@ function SettingsEditor({ data }: { data: Page }) {
       </VStack>
     ));
   }
+  const canSave = dirty && !!draft.model.trim() && !save.isPending;
   function submit(event: FormEvent) {
     event.preventDefault();
-    save.mutate();
+    if (canSave) save.mutate();
   }
   return (
     <>
@@ -364,14 +365,12 @@ function SettingsEditor({ data }: { data: Page }) {
               label="Provider"
               value={draft.model_provider}
               isDisabled={save.isPending}
-              options={[
-                { value: "openai-codex", label: "OpenAI Codex" },
-                { value: "anthropic", label: "Anthropic" },
-              ]}
+              options={providerOptions}
               onChange={(value) =>
                 setDraft({
                   ...draft,
                   model_provider: value as Settings["model_provider"],
+                  model: value === draft.model_provider ? draft.model : "",
                 })
               }
             />
@@ -395,26 +394,7 @@ function SettingsEditor({ data }: { data: Page }) {
               label="Reasoning effort"
               value={draft.reasoning_effort}
               isDisabled={save.isPending}
-              options={(
-                [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max",
-                  "ultra",
-                ] as const
-              ).map((value) => ({
-                value,
-                label:
-                  value === "xhigh"
-                    ? "Extra high"
-                    : value === "max"
-                      ? "Maximum"
-                      : value.charAt(0).toUpperCase() + value.slice(1),
-              }))}
+              options={effortOptions}
               onChange={(value) =>
                 setDraft({
                   ...draft,
@@ -525,7 +505,7 @@ function SettingsEditor({ data }: { data: Page }) {
               type="submit"
               variant="primary"
               label={save.isPending ? "Saving…" : "Save settings"}
-              isDisabled={!dirty}
+              isDisabled={!canSave}
               isLoading={save.isPending}
             />
             <Button

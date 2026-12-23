@@ -1,5 +1,6 @@
 """Authenticated admin transport for quality reports and human decisions."""
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -63,6 +64,8 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
     def report(
         access: Annotated[AccessRequest, Depends(auth.current_scope)],
         days: Annotated[int, Query(ge=1, le=90)] = 30,
+        start: datetime | None = None,
+        end: datetime | None = None,
         repository: OptionalRepository = None,
         purpose: ReviewPurpose = ReviewPurpose.CODE,
     ) -> quality_report.QualityReport:
@@ -73,6 +76,8 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
                 repository=repository,
                 purpose=purpose,
                 days=days,
+                start=start,
+                end=end,
             )
         except ValueError as exc:
             raise _input_error(exc) from exc

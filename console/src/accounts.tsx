@@ -283,10 +283,8 @@ export function Login() {
                     />
                   )}
                   {mutation.isError && (
-                    // Keyed by the attempt so a second rejection shakes again.
                     <Banner
                       key={mutation.submittedAt}
-                      className="t-shake"
                       status="error"
                       title={
                         mode === "login"

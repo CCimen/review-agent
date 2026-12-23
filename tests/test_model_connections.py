@@ -290,6 +290,44 @@ class ModelConnectionTests(unittest.TestCase):
         self.control.quota.side_effect = revoke
         self.assertEqual(self.client.get(path).status_code, 404)
 
+    def test_team_policy_checks_the_selected_connection_before_assignment(self) -> None:
+        managed = self.create_connection()
+        path = f"/api/model-connections/{managed['id']}"
+        enabled = self.client.post(
+            path + "/enabled",
+            json={"enabled": True, "expected_revision": 1, "reason": "Verify"},
+        ).raise_for_status().json()
+        policy_path = f"/api/teams/{self.team['id']}/model-policy"
+        original = self.client.get(policy_path).json()
+        draft = {
+            "connection_id": managed["id"],
+            "expected_revision": original["revision"],
+            "expected_connection_revision": enabled["revision"],
+            "reason": "Assign dedicated account",
+        }
+        updated = self.client.patch(
+            path,
+            json={
+                "name": enabled["name"],
+                "allowed_routes": enabled["allowed_routes"],
+                "max_concurrency": enabled["max_concurrency"] + 1,
+                "expected_revision": enabled["revision"],
+                "reason": "Increase capacity",
+            },
+        ).raise_for_status().json()
+
+        rejected = self.client.put(policy_path, json=draft)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(self.client.get(policy_path).json(), original)
+        self.fixture.authorize_audit()
+        events = self.client.get("/api/audit?action=settings_updated").json()["items"]
+        self.assertEqual(events, [])
+
+        draft["expected_connection_revision"] = updated["revision"]
+        saved = self.client.put(policy_path, json=draft)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["connection_id"], managed["id"])
+
     def test_capacity_changes_require_platform_access_and_keep_omitted_values(
         self,
     ) -> None:

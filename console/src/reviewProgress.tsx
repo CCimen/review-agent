@@ -1,7 +1,9 @@
-import { VStack } from "@astryxdesign/core/Layout";
+import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Text } from "@astryxdesign/core/Text";
 import type { HistoryItem } from "./api";
-import { failureSentence, time } from "./ui";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { ReviewUsageSummary } from "./reviewUsage";
+import { failureSentence, number, time } from "./ui";
 
 const stateLabels: Record<HistoryItem["state"], string> = {
   queued: "Waiting",
@@ -95,14 +97,46 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
       {detail ? <Text type="supporting">{detail}</Text> : null}
       {item.quota_wait_until ? (
         <Text type="supporting">
-          The next quota check is due {time(item.quota_wait_until)}.
-          Work resumes after the provider confirms quota is available.
+          The next quota check is due {time(item.quota_wait_until)}. Work
+          resumes after the provider confirms quota is available.
         </Text>
       ) : null}
-      {item.next_attempt_at && (!item.quota_wait_until ||
-        Date.parse(item.next_attempt_at) > Date.parse(item.quota_wait_until)) ? (
-        <Text type="supporting">Next attempt due: {time(item.next_attempt_at)}</Text>
+      {item.next_attempt_at &&
+      (!item.quota_wait_until ||
+        Date.parse(item.next_attempt_at) >
+          Date.parse(item.quota_wait_until)) ? (
+        <Text type="supporting">
+          Next attempt due: {time(item.next_attempt_at)}
+        </Text>
       ) : null}
+    </VStack>
+  );
+}
+
+export function ReviewResult({ item }: { item: HistoryItem }) {
+  return (
+    <VStack gap={1}>
+      <HStack gap={2} vAlign="center">
+        <StatusDot
+          variant={reviewStateTone(item)}
+          label={reviewStateLabel(item)}
+          aria-hidden="true"
+        />
+        <Text>{reviewStateLabel(item)}</Text>
+      </HStack>
+      {item.posted_at !== null ? (
+        <Text type="supporting">
+          {item.findings_count === null
+            ? "Unknown"
+            : number.format(item.findings_count)}{" "}
+          finding{item.findings_count === 1 ? "" : "s"}
+        </Text>
+      ) : null}
+      <ReviewProgress item={item} />
+      {item.recovered && (
+        <Text type="supporting">Later review published</Text>
+      )}
+      <ReviewUsageSummary usage={item.usage} />
     </VStack>
   );
 }

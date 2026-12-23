@@ -4529,6 +4529,8 @@ export interface components {
             reason: string;
             /** Expected Revision */
             expected_revision: number;
+            /** Expected Connection Revision */
+            expected_connection_revision?: number | null;
             /** Max Concurrency */
             max_concurrency?: number | null;
             /** Connection Id */
@@ -6136,6 +6138,8 @@ export interface operations {
         parameters: {
             query?: {
                 days?: number;
+                start?: string | null;
+                end?: string | null;
                 repository?: string | null;
                 purpose?: components["schemas"]["ReviewPurpose"];
                 team_id?: number | null;

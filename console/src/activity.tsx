@@ -1,12 +1,10 @@
 import { Button } from "@astryxdesign/core/Button";
 import { Code } from "@astryxdesign/core/CodeBlock";
-import { Grid } from "@astryxdesign/core/Grid";
+import { Grid, GridSpan } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { NumberInput } from "@astryxdesign/core/NumberInput";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@astryxdesign/core/SegmentedControl";
+import { Selector } from "@astryxdesign/core/Selector";
+import { List, ListItem } from "@astryxdesign/core/List";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import {
   Table,
@@ -19,17 +17,15 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useQuery } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
-import { useEffect } from "react";
-import { useLocation } from "react-router-dom";
-import type { HistoryItem, HistoryPage, Overview } from "./api";
+import { useEffect, useRef } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
+import { useOverview, useRequestFilters } from "./activityQueries";
+import type { HistoryItem, HistoryPage } from "./api";
 import { read } from "./api";
-import {
-  ReviewPurposeFilter,
-  selectedReviewPurpose,
-  reviewPurposeLabel,
-} from "./reviewPurpose";
+import { ReviewPurposeFilter, reviewPurposeLabel } from "./reviewPurpose";
 import {
   ReviewProgress,
+  ReviewResult,
   reviewStateLabel,
   reviewStateTone,
 } from "./reviewProgress";
@@ -41,16 +37,25 @@ import {
   Loading,
   Period,
   Stat,
-  failureSentence,
   number,
+  repositoryFilter,
   since,
   time,
-  useFilters,
-  useLiveSearch,
 } from "./ui";
+import { useTableLayout } from "./useTableLayout";
 
-export function ActivityTabs() {
+export function ActivityTabs({ repositoryDraft }: { repositoryDraft?: string }) {
   const { pathname } = useLocation();
+  const [params] = useSearchParams();
+  const shared = new URLSearchParams();
+  const current = params.get("repository") ?? "";
+  const repository = repositoryFilter(repositoryDraft ?? current) ?? current;
+  if (repository) shared.set("repository", repository);
+  for (const key of ["pr_number", "status"]) {
+    const value = params.get(key);
+    if (value) shared.set(key, value);
+  }
+  const filters = shared.size ? `?${shared}` : "";
   const value = pathname.startsWith("/history")
     ? "/history"
     : pathname === "/overview"
@@ -64,10 +69,10 @@ export function ActivityTabs() {
       onChange={() => {}}
       hasDivider
     >
-      <Tab value="/" href="/" as={ScopedAnchor} label="Requests" />
+      <Tab value="/" href={`/${filters}`} as={ScopedAnchor} label="Requests" />
       <Tab
         value="/history"
-        href="/history"
+        href={`/history${filters}`}
         as={ScopedAnchor}
         label="Pull requests"
       />
@@ -81,62 +86,158 @@ export function ActivityTabs() {
   );
 }
 
+export function RequestFilters({
+  filters,
+  compact,
+  items,
+}: {
+  filters: ReturnType<typeof useRequestFilters>;
+  compact: boolean;
+  items?: HistoryItem[];
+}) {
+  const { params, purpose, status, period, update, filtered, repository } =
+    filters;
+  const pr = params.get("pr_number");
+  const search = useRef<HTMLInputElement>(null);
+  return (
+    <VStack gap={3}>
+      <Grid
+        columns={{ minWidth: 136, max: compact ? 4 : 5, repeat: "fit" }}
+        gap={3}
+        align="end"
+      >
+        <Period period={period} change={(value) => update({ days: value })} />
+        <ReviewPurposeFilter
+          value={purpose}
+          onChange={(value) => update({ purpose: value })}
+        />
+        <Selector
+          label="Review state"
+          presentation="adaptive"
+          options={[
+            { value: "all", label: "All requests" },
+            { value: "active", label: "Active now" },
+            { value: "published", label: "Published" },
+            { value: "failed", label: "Failed" },
+            { value: "latest_failed", label: "Latest failures" },
+            { value: "superseded", label: "Superseded" },
+          ]}
+          value={status}
+          onChange={(value) => update({ status: value })}
+        />
+        <NumberInput
+          isIntegerOnly
+          label="PR number"
+          min={1}
+          max={2147483647}
+          hasClear
+          width="100%"
+          placeholder="Any"
+          value={pr ? Number(pr) : null}
+          onChange={(value) =>
+            update(
+              { pr_number: value === null ? "" : String(value) },
+              { replace: true },
+            )
+          }
+        />
+        <GridSpan columns={compact ? "full" : 1}>
+          <TextInput
+            label="Repository"
+            ref={search}
+            startIcon="search"
+            hasClear
+            width="100%"
+            placeholder="owner/repository"
+            value={repository.draft}
+            onChange={repository.setDraft}
+            onEnter={repository.flush}
+            {...({
+              maxLength: 200,
+              list: "activity-repository-options",
+            } satisfies InputHTMLAttributes<HTMLInputElement>)}
+          />
+        </GridSpan>
+      </Grid>
+      <datalist id="activity-repository-options">
+        {[...new Set(items?.map((item) => item.repository))].map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+      {repositoryFilter(repository.draft) === null && (
+        <Text type="supporting" role="status">
+          Enter owner/repository to apply the filter or clear the field.
+        </Text>
+      )}
+      {filtered && (
+        <HStack gap={3} wrap="wrap" align="center">
+          <Button
+            label="Clear filters"
+            variant="ghost"
+            onClick={() => {
+              repository.setDraft("");
+              update({
+                status: "",
+                repository: "",
+                pr_number: "",
+                purpose: "",
+              });
+              search.current?.focus();
+            }}
+          />
+          {status === "active" && (
+            <Text type="supporting">
+              Active requests include work started before this period.
+            </Text>
+          )}
+        </HStack>
+      )}
+    </VStack>
+  );
+}
+
+function RequestRow({ item, to }: { item: HistoryItem; to: string }) {
+  const link = useRef<HTMLAnchorElement>(null);
+  return (
+    <ListItem
+      interactiveRef={link}
+      label={
+        <VStack as="span">
+          <Link to={to} ref={link}>
+            <Text wordBreak="break-word">
+              {item.repository} #{item.pr_number}
+            </Text>
+          </Link>
+        </VStack>
+      }
+      description={
+        <VStack gap={1}>
+          <ReviewResult item={item} />
+          <Text type="supporting">
+            {reviewPurposeLabel(item.purpose)} · Request #{item.id} ·{" "}
+            {item.head_sha.slice(0, 8)}
+          </Text>
+          <Text type="supporting">{time(item.started_at)}</Text>
+        </VStack>
+      }
+    />
+  );
+}
+
 export function ActivityPage() {
   const scope = useScope();
-  const { params, days, update } = useFilters();
-  const purpose = selectedReviewPurpose(params.get("purpose"));
-  const status = params.get("status") ?? "all";
-  const {
-    draft: repository,
-    setDraft: setRepository,
-    flush: flushRepository,
-  } = useLiveSearch(params.get("repository") ?? "", (value) =>
-    update({ repository: value }, { replace: true }),
-  );
-  const { draft: pr, setDraft: setPr } = useLiveSearch(
-    params.get("pr_number") ?? "",
-    (value) => update({ pr_number: value }, { replace: true }),
-  );
-  const queryParams = new URLSearchParams({
-    days: String(days),
-    status,
-    limit: "50",
-  });
-  if (purpose) queryParams.set("purpose", purpose);
-  for (const key of ["repository", "pr_number", "before_id"]) {
-    const value = params.get(key);
-    if (value) queryParams.set(key, value);
-  }
+  const filters = useRequestFilters();
+  const { params, period, purpose, queryParams, results } = filters;
+  const { ref, compact } = useTableLayout(1100);
   useEffect(() => {
     document.title = "Review Agent · Activity";
   }, []);
-  const filtered =
-    !!purpose ||
-    status !== "all" ||
-    params.has("repository") ||
-    params.has("pr_number") ||
-    params.has("before_id");
   const query = useQuery({
-    queryKey: ["activity", queryParams.toString(), "scoped", scope.key],
+    queryKey: ["activity", queryParams, "scoped", scope.key],
     queryFn: ({ signal }) =>
       read<HistoryPage>(scope.path(`/api/history?${queryParams}`), signal),
   });
-  const overview = useQuery({
-    queryKey: [
-      "overview",
-      days,
-      ...(purpose ? [purpose] : []),
-      "scoped",
-      scope.key,
-    ],
-    queryFn: ({ signal }) =>
-      read<Overview>(
-        scope.path(
-          `/api/overview?days=${days}${purpose ? `&purpose=${purpose}` : ""}`,
-        ),
-        signal,
-      ),
-  });
+  const overview = useOverview(period, purpose);
   const data = overview.data;
   /* Eight columns share the console body: the reserved widths add up to just
      under it at 1440 so an operator can read the whole row, including when it
@@ -145,7 +246,7 @@ export function ActivityPage() {
     {
       key: "repository",
       header: "Pull request",
-      width: proportional(2, { minWidth: 210 }),
+      width: proportional(2, { minWidth: 198 }),
       renderCell: (item) => (
         <VStack gap={1}>
           <Link to={`/history/${item.id}?${params}`}>
@@ -157,9 +258,6 @@ export function ActivityPage() {
           <Text type="supporting">
             Request #{item.id} · {time(item.started_at)}
           </Text>
-          {item.failure_code ? (
-            <Text type="supporting">{failureSentence(item.failure_code)}</Text>
-          ) : null}
           {item.recovered ? (
             <Text type="supporting">Recovered: a later review published</Text>
           ) : null}
@@ -190,7 +288,7 @@ export function ActivityPage() {
     {
       key: "head_sha",
       header: "Commit",
-      width: pixel(104),
+      width: pixel(96),
       renderCell: (item) => (
         <abbr title={item.head_sha}>
           <Code>{item.head_sha.slice(0, 8)}</Code>
@@ -209,7 +307,7 @@ export function ActivityPage() {
       key: "attempt_count",
       header: "Attempts used",
       align: "end",
-      width: pixel(128),
+      width: pixel(124),
       renderCell: (item) =>
         item.max_attempts === null
           ? "—"
@@ -218,7 +316,7 @@ export function ActivityPage() {
     {
       key: "usage",
       header: "Recorded tokens",
-      width: proportional(1, { minWidth: 150 }),
+      width: proportional(1, { minWidth: 140 }),
       renderCell: (item) => <ReviewUsageSummary usage={item.usage} />,
     },
     {
@@ -236,181 +334,167 @@ export function ActivityPage() {
     },
   ];
   return (
-    <VStack gap={6}>
-      <HStack justify="between" align="end" wrap="wrap" gap={4}>
-        <VStack gap={2}>
-          <Heading level={1}>Activity</Heading>
-          <Text color="secondary">
-            Follow review requests and open their results.
-          </Text>
-        </VStack>
-        <Period days={days} change={(value) => update({ days: value })} />
-      </HStack>
-      <ActivityTabs />
+    <VStack gap={4} ref={ref}>
+      <Heading level={1}>Activity</Heading>
+      <ActivityTabs repositoryDraft={filters.repository.draft} />
       {/* Once the request has failed with nothing cached, a shimmering tile
           promises a figure that is not coming. */}
       {overview.isError && !data ? null : (
-        <Grid gap={4} columns={{ minWidth: 160, max: 6, repeat: "fit" }}>
+        <Grid gap={4} columns={{ minWidth: 134, max: 4, repeat: "fit" }}>
           <Stat
             label="Active requests"
             value={data?.active_requests}
-            hint="Across all reporting periods"
+            hint="All periods"
           />
           <Stat
             label="Published"
             value={data?.window.published_reviews}
-            hint={`Last ${days} days`}
+            hint={
+              "days" in period ? `Last ${period.days} days` : "Selected period"
+            }
           />
           <Stat
             label="Failed"
             value={data?.window.failed_requests}
-            hint="Includes earlier failures followed by a successful review"
+            hint="Includes recovered requests"
             attention={(data?.window.failed_requests ?? 0) > 0}
           />
           {data?.live_review_workers != null ? (
             <Stat
-              label="Review workers online"
+              label="Workers online"
               value={data.live_review_workers}
-              hint={`${data.review_capacity} slots reported by online workers`}
+              hint={`${data.review_capacity} review slots`}
             />
           ) : null}
         </Grid>
       )}
+      {data &&
+        (params.get("repository") ||
+          params.get("pr_number") ||
+          filters.status !== "all") && (
+          <Text type="supporting">
+            Totals cover {scope.team?.name ?? scope.allTeamsLabel.toLowerCase()}{" "}
+            for the selected purpose. Repository, PR number and state filter
+            only the list below.
+          </Text>
+        )}
       <Freshness query={overview} quiet />
       <VStack gap={4}>
-        {/* One filter bar. The state segments already applied on click while
-            the two fields waited for a button, so half the row answered and
-            half did not; they all apply as they are set now. Left aligned,
-            because pushing the groups to opposite edges opened a gap the
-            width of the console between controls that filter one list. */}
-        <HStack gap={4} align="end" wrap="wrap">
-          <ReviewPurposeFilter
-            value={purpose}
-            onChange={(value) => update({ purpose: value })}
-          />
-          <SegmentedControl
-            label="Filter request state"
-            value={status}
-            onChange={(value) => update({ status: value })}
-          >
-            {(
-              [
-                ["all", "All requests"],
-                ["active", "Active"],
-                ["published", "Published"],
-                ["failed", "Failed"],
-              ] as const
-            ).map(([value, label]) => (
-              <SegmentedControlItem key={value} value={value} label={label} />
+        <RequestFilters
+          filters={filters}
+          compact={compact}
+          items={query.data?.items}
+        />
+        <VStack
+          gap={3}
+          tabIndex={-1}
+          ref={results}
+          role="region"
+          aria-label="Request results"
+        >
+          <Freshness query={query} />
+          {query.isPending && (
+            <Loading label="Loading review requests" rows={8} />
+          )}
+          {query.data &&
+            (query.data.items.length ? (
+              <VStack gap={3}>
+                <HStack gap={3} justify="between" wrap="wrap" align="center">
+                  <Heading level={2}>
+                    {params.has("before_id")
+                      ? "Older requests"
+                      : "Review requests"}
+                  </Heading>
+                  <Text type="supporting" role="status">
+                    {number.format(query.data.total)} matching ·{" "}
+                    {query.data.items.length} shown
+                  </Text>
+                </HStack>
+                {compact ? (
+                  <List aria-label="Review requests" hasDividers>
+                    {query.data.items.map((item) => (
+                      <RequestRow
+                        key={item.id}
+                        item={item}
+                        to={`/history/${item.id}?${params}`}
+                      />
+                    ))}
+                  </List>
+                ) : (
+                  <Table
+                    aria-label="Review requests"
+                    data={query.data.items}
+                    columns={columns}
+                    idKey="id"
+                    density="balanced"
+                    dividers="rows"
+                    hasHover
+                    verticalAlign="top"
+                  />
+                )}
+              </VStack>
+            ) : (
+              <RequestEmpty filters={filters} noun="requests" />
             ))}
-          </SegmentedControl>
-          <TextInput
-            label={"Repository"}
-            id="activity-repo"
-            isOptional
-            startIcon="search"
-            hasClear
-            width={260}
-            placeholder="owner/repository"
-            value={repository}
-            onChange={(value) => setRepository(value)}
-            onEnter={flushRepository}
-            {...({
-              maxLength: 200,
-              list: "activity-repository-options",
-            } satisfies InputHTMLAttributes<HTMLInputElement>)}
-          />
-          <datalist id="activity-repository-options">
-            {[...new Set(query.data?.items.map((item) => item.repository))].map(
-              (name) => (
-                <option key={name} value={name} />
-              ),
-            )}
-          </datalist>
-          <NumberInput
-            isIntegerOnly
-            label={"PR number"}
-            id="activity-pr"
-            min={1}
-            hasClear
-            placeholder="Any"
-            value={pr ? Number(pr) : null}
-            onChange={(value) => setPr(value === null ? "" : String(value))}
-          />
-          {filtered ? (
-            <Button
-              label="Clear filters"
-              variant="ghost"
-              onClick={() =>
-                // The state segments are filters too, so the control that
-                // offers to clear filters clears them as well.
-                update({
-                  status: "",
-                  repository: "",
-                  pr_number: "",
-                  purpose: "",
-                })
-              }
+          {query.data && (
+            <RequestPagination
+              filters={filters}
+              next={query.data.next_cursor}
+              noun="requests"
             />
-          ) : null}
-        </HStack>
-        <Freshness query={query} />
-        {query.isPending && (
-          <Loading label="Loading review requests" rows={8} />
-        )}
-        {query.data &&
-          (query.data.items.length ? (
-            <VStack gap={3}>
-              <HStack gap={3} justify="between" wrap="wrap" align="center">
-                <Heading level={2}>Review requests</Heading>
-                <Text type="supporting">
-                  {number.format(query.data.total)} matching ·{" "}
-                  {query.data.items.length} shown
-                </Text>
-              </HStack>
-              <Table
-                aria-label="Review requests"
-                data={query.data.items}
-                columns={columns}
-                idKey="id"
-                density="balanced"
-                dividers="rows"
-                hasHover
-                verticalAlign="top"
-              />
-              <Text type="supporting">
-                Open a request to read its review and execution record. An em
-                dash means a value is not recorded.
-              </Text>
-            </VStack>
-          ) : (
-            <Empty
-              title={filtered ? "No matching requests" : "No requests yet"}
-            >
-              {filtered
-                ? "Change the state, reporting period, or repository filter."
-                : "Requests appear here once a review is asked for on GitHub."}
-            </Empty>
-          ))}
-        {query.data &&
-        (params.has("before_id") || query.data.next_cursor !== null) ? (
-          <HStack gap={3} justify="between" wrap="wrap" align="center">
-            <Button
-              label="Newest"
-              isDisabled={!params.has("before_id")}
-              onClick={() => update({ before_id: "" })}
-            />
-            <Text type="supporting">Up to 50 requests per page</Text>
-            <Button
-              label="Older requests"
-              isDisabled={query.data.next_cursor === null}
-              onClick={() =>
-                update({ before_id: String(query.data?.next_cursor) })
-              }
-            />
-          </HStack>
-        ) : null}
+          )}
+        </VStack>
       </VStack>
     </VStack>
+  );
+}
+
+type RequestListProps = {
+  filters: ReturnType<typeof useRequestFilters>;
+  noun: "requests" | "pull requests";
+};
+
+export function RequestEmpty({ filters, noun }: RequestListProps) {
+  const older = filters.params.has("before_id");
+  return (
+    <Empty
+      title={
+        older
+          ? `No older ${noun}`
+          : filters.filtered
+            ? `No matching ${noun}`
+            : `No ${noun} in this period`
+      }
+    >
+      {older
+        ? "Return to the newest results to see recent reviews."
+        : filters.filtered
+          ? "Try a different reporting period or clear the filters above."
+          : "Select a different reporting period above."}
+    </Empty>
+  );
+}
+
+export function RequestPagination({
+  filters,
+  next,
+  noun,
+}: RequestListProps & { next: number | null }) {
+  const older = filters.params.has("before_id");
+  if (!older && next === null) return null;
+  return (
+    <HStack gap={3} justify="between" wrap="wrap" align="center">
+      <Button
+        label={`Newest ${noun}`}
+        isDisabled={!older}
+        onClick={() => filters.showPage(null)}
+      />
+      <Text type="supporting">Up to 50 per page</Text>
+      <Button
+        label={`Older ${noun}`}
+        isDisabled={next === null}
+        onClick={() => filters.showPage(next)}
+      />
+    </HStack>
   );
 }

@@ -10,7 +10,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
 import { createContext, useContext, useEffect, useState } from "react";
-import type { LinkProps, To } from "react-router-dom";
+import type { To } from "react-router-dom";
 import {
   Link,
   createPath,
@@ -33,6 +33,7 @@ export const isAdmin = (role: Account["role"]) =>
 
 interface Scope {
   current: Account;
+  allTeamsLabel: string;
   teamId: string | null;
   team: Team | undefined;
   teamQuery: UseQueryResult<Team>;
@@ -54,16 +55,23 @@ export function contextualTo(to: To, search: string): To {
   const target = typeof to === "string" ? parsePath(to) : to;
   const params = new URLSearchParams(target.search);
   const current = new URLSearchParams(search);
-  for (const name of ["team_id", "days", "start", "end", "purpose"]) {
+  const inheritPeriod = !["days", "start", "end"].some((key) =>
+    params.has(key),
+  );
+  const period =
+    current.has("start") || current.has("end") ? ["start", "end"] : ["days"];
+  for (const name of ["team_id", ...(inheritPeriod ? period : []), "purpose"]) {
     const value = current.get(name);
     if (value && !params.has(name)) params.set(name, value);
   }
+  // An explicitly empty purpose means all reviews, even from a filtered view.
+  if (params.get("purpose") === "") params.delete("purpose");
   return { ...target, search: params.size ? `?${params}` : "" };
 }
 export function ScopedLink({
   to,
   ...props
-}: Omit<LinkProps, "color" | "type">) {
+}: Omit<ComponentProps<typeof Link>, "color" | "type">) {
   const { children, ...linkProps } = props;
   return (
     <AstryxLink
@@ -161,6 +169,7 @@ export function ScopeProvider({
     <ScopeContext
       value={{
         current,
+        allTeamsLabel: current.role === "member" ? "All my teams" : "All teams",
         teamId,
         team: selected.data,
         teamQuery: selected,
@@ -233,13 +242,11 @@ export function ScopeSelector() {
   const page = term || after ? matches.data : teams;
   const label = teamId
     ? (team?.name ?? "Team unavailable")
-    : current.role === "member"
-      ? "All my teams"
-      : "All teams";
+    : scope.allTeamsLabel;
   const select = (id: string) => {
     const params = new URLSearchParams();
     const currentParams = new URLSearchParams(search);
-    for (const name of ["days", "start", "end"]) {
+    for (const name of ["days", "start", "end", "purpose"]) {
       const value = currentParams.get(name);
       if (value) params.set(name, value);
     }
@@ -257,7 +264,8 @@ export function ScopeSelector() {
   }
   return (
     <ComplexSelector
-      label="Switch team"
+      label={`Switch team · ${label}`}
+      isLabelHidden
       value={teamId ?? ""}
       triggerLabel={label}
       width="100%"
@@ -296,7 +304,7 @@ export function ScopeSelector() {
           ) : null}
           <List aria-label="Available teams" density="compact">
             <ListItem
-              label={current.role === "member" ? "All my teams" : "All teams"}
+              label={scope.allTeamsLabel}
               description={
                 current.role === "member"
                   ? "Combined team activity"

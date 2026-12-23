@@ -205,6 +205,7 @@ class ReviewRendererTests(unittest.TestCase):
         self.assertNotIn("Scope:", visible)
         self.assertIn("No current findings confirmed", visible)
         self.assertIn("F1 resolved", visible)
+        self.assertIn("1 unavailable", visible.split("No current findings confirmed")[0])
         self.assertIn("Partial coverage", visible)
         self.assertIn("2 of 3 changed files", visible)
         self.assertEqual(rendered.count("Findings may be missing."), 1)
@@ -217,6 +218,32 @@ class ReviewRendererTests(unittest.TestCase):
         self.assertNotIn("Repository decisions: not configured", rendered)
         self.assertIn("decision_status=not_configured", rendered)
         self.assertNotIn("Restore the missing review context", rendered)
+
+    def test_inventory_gaps_precede_the_result_even_when_all_known_diffs_were_read(self) -> None:
+        for reported, warning in (
+            (3001, "1 missing from the file inventory"),
+            (3000, "File inventory not confirmed"),
+            (None, "Coverage unknown"),
+        ):
+            with self.subTest(reported=reported):
+                rendered = publication_renderer.render_review(
+                    repository="example/repository", pr_number=12, head_sha="a" * 40,
+                    findings=[], closed=[], still_present=[], partially_resolved=[],
+                    new_refs=[], not_checked_refs=[],
+                    coverage=self.coverage(
+                        state="unknown" if reported is None else "incomplete",
+                        changed_paths=3000, changed_paths_with_diff=3000,
+                        changed_files_reported=reported, changed_file_registration_complete=False,
+                    ),
+                ).markdown
+                before, after = rendered.split("No current findings confirmed.")
+                self.assertIn(warning, before)
+                self.assertIn(
+                    "3000 of 3000 registered files" if reported is None
+                    else f"3000 of {reported} changed files", before,
+                )
+                self.assertNotIn("0 not fetched", rendered)
+                self.assertNotIn("Post `/review` again", after)
 
     def coverage(self, **overrides):
         value = {

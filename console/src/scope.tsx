@@ -186,7 +186,7 @@ export function ScopeProvider({
         path,
       }}
     >
-      {denied && !globalPage ? (
+      {denied && (routeTeamId || !globalPage) ? (
         <main>
           <Center minHeight="100dvh" padding={6}>
             <Empty title="Team access is unavailable">

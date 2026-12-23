@@ -116,10 +116,11 @@ Application integrations share Settings navigation with users and roles. State
 the platform scope, distinguish aggregate and published-content grants, and show
 expiry and revocation without an editable permission matrix.
 
-Keep model policy drafts isolated to the team and the current access context.
-Compare original, saved and draft values when a refresh detects a conflict.
-Require a separate save after resolving it. Confirm before leaving with unsaved
-changes. State capacity in parallel jobs because one review can use several jobs.
+Keep team details and model policy drafts isolated to the team and current access
+context. Compare original, saved and draft values when a refresh detects a
+conflict. Apply only edited fields to the latest team details and require a
+separate save. Use one confirmation for leaving with either or both drafts.
+State capacity in parallel jobs because one review can use several jobs.
 Keep account credentials out of the model picker. A provider change clears the
 model name and requires a new selection or an exact name.
 

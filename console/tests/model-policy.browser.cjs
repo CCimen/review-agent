@@ -15,7 +15,7 @@ async function verify(browser, width) {
   await page.addInitScript(theme => localStorage.setItem("review-agent.theme", theme), touch ? "dark" : "light");
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  const team = { id: 1, name: "Platform", role: "maintainer", revision: 1, repository_count: 1 };
+  const team = { id: 1, name: "Platform", description: "API", role: "maintainer", revision: 1, repository_count: 1 };
   const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
     revision: 2, max_concurrency: 4, allowed_routes: [] };
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
@@ -48,6 +48,11 @@ async function verify(browser, width) {
     if (!api.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
     if (api === "/api/auth/logout" && req.method() === "POST") logouts++;
     if (api === "/api/me" && logouts) return route.fulfill({ status: 401, json: {} });
+    if (api === "/api/teams/1" && req.method() === "PATCH") {
+      const patch = req.postDataJSON();
+      writes.push(patch);
+      Object.assign(team, { name: patch.name, description: patch.description, revision: team.revision + 1 });
+    }
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
       if (puts.length === 1) {
@@ -353,6 +358,29 @@ async function verify(browser, width) {
   else await limit.focus();
   await limit.fill("9");
   await limit.press("Tab");
+  await click(btn("Edit details"));
+  const description = page.getByRole("textbox", { name: "Description", exact: true });
+  await description.fill("Edited description");
+  team.name = "Renamed";
+  team.revision++;
+  await page.clock.fastForward(10_001);
+  await page.getByRole("heading", { name: team.name, exact: true }).waitFor();
+  assert.equal(await description.inputValue(), "Edited description");
+  assert(await description.evaluate(el => document.activeElement === el));
+  assert(await btn("Save team").isDisabled());
+  await click(btn("Sign out"));
+  await btn("Keep editing").waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  assert(await page.getByRole("dialog", { name: /team details and model policy/ }).isVisible());
+  await click(btn("Keep editing"));
+  await click(btn("Keep my team edits"));
+  assert.equal(writes.length, 0);
+  await click(btn("Save team"));
+  await btn("Edit details").waitFor();
+  if (!touch) assert(await btn("Edit details").evaluate(el => document.activeElement === el));
+  assert.deepEqual(writes, [{ name: "Renamed", description: "Edited description",
+    expected_revision: 2, reason: "Team updated" }]);
+  assert.equal(await limit.inputValue(), "9");
   const dialog = page.getByRole("dialog", { name: "Discard model policy changes?" });
   await click(btn("Sign out"));
   await dialog.or(btn("Sign in")).first().waitFor();

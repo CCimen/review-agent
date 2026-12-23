@@ -139,7 +139,30 @@ const usage = {
   }],
 };
 
+test("custom usage dates replace a rolling period and include the last UTC day", async () => {
+  const { calendarFilter } = await server.ssrLoadModule("/src/ui.tsx");
+  let period = { days: "7" };
+  const dates = calendarFilter(period, (next) => { period = next; });
+  dates.onChange({ start: "2026-03-31", end: "2026-04-01" });
+  assert.deepEqual(period, {
+    start: "2026-03-31T00:00:00.000Z",
+    end: "2026-04-02T00:00:00.000Z",
+  });
+  const range = new URLSearchParams(period);
+  const query = `${range}&dimension=repository&sort=requests&search=&offset=0&limit=25`;
+  const report = { ...usage, window_start: period.start, window_end: period.end };
+  const html = renderConsolePage(createElement(UsagePage), [
+    [scopedKey(["usage", query], "owner"), report],
+  ], `/usage?${range}`);
+  assert.match(html, /example\/api/);
+});
+
 test("admin usage keeps totals across pages, unknown tokens and repository drilldown", () => {
+  const href = (anchor) => {
+    assert.ok(anchor, "Expected a usage drilldown link");
+    const url = anchor.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&");
+    return new URL(url, "https://console.invalid");
+  };
   const params = "days=7&dimension=repository&sort=requests&search=&offset=25&limit=25";
   for (const role of ["owner", "admin"]) {
     const html = renderConsolePage(createElement(UsagePage), [
@@ -153,10 +176,18 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
     assert.match(html, /aria-rowcount="26"/);
     assert.match(html, /aria-rowindex="26"/);
     const drill = elements(html, "a").find((a) => textContent(a) === "example/api");
-    const link = new URL(drill.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&"), "https://console.invalid");
+    const link = href(drill);
     assert.equal(link.pathname, "/usage");
     assert.deepEqual(Object.fromEntries(link.searchParams), {
       dimension: "requester", repository: "example/api", days: "7",
+    });
+    const query = "days=7&dimension=requester&sort=requests&search=&offset=0&limit=25&repository=example%2Fapi";
+    const report = renderConsolePage(createElement(UsagePage), [
+      [scopedKey(["usage", query], role), { ...usage, dimension: "requester" }],
+    ], link.pathname + link.search, role);
+    const history = href(elements(report, "a").find((a) => a.includes('href="/history?')));
+    assert.deepEqual(Object.fromEntries(history.searchParams), {
+      repository: "example/api", start: usage.window_start, end: usage.window_end,
     });
     assert.match(html, /role="tablist"/);
     assert.match(html, /aria-controls="usage-panel-requester"/);

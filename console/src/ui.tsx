@@ -418,9 +418,9 @@ export function Section({
 
 // Calendar dates include the last day. The API excludes the end instant.
 // Links with more precise timestamps remain exact until a date is picked.
-export const dayMs = 86_400_000;
+const dayMs = 86_400_000;
 
-export function calendarDates(period: ReportPeriod): DateRange | null {
+function calendarDates(period: ReportPeriod): DateRange | null {
   if ("days" in period) return null;
   const start = Date.parse(period.start);
   const end = Date.parse(period.end);
@@ -428,6 +428,22 @@ export function calendarDates(period: ReportPeriod): DateRange | null {
   return {
     start: new Date(start).toISOString().slice(0, 10) as DateRange["start"],
     end: new Date(end - dayMs).toISOString().slice(0, 10) as DateRange["end"],
+  };
+}
+
+export function calendarFilter(
+  period: ReportPeriod,
+  update: (period: ReportPeriod) => void,
+) {
+  return {
+    value: calendarDates(period),
+    onChange(range: DateRange | null) {
+      if (!range) return update({ days: "30" });
+      update({
+        start: new Date(range.start).toISOString(),
+        end: new Date(Date.parse(range.end) + dayMs).toISOString(),
+      });
+    },
   };
 }
 

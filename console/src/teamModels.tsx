@@ -9,7 +9,6 @@ import {
   MetadataList,
   MetadataListItem,
 } from "@astryxdesign/core/MetadataList";
-import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import {
@@ -18,18 +17,12 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import {
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type InputHTMLAttributes,
-} from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { useBeforeUnload, useBlocker } from "react-router-dom";
 import { APIError, read, write, type Team } from "./api";
 import type { components } from "./api.generated";
 import { SignOutGuard } from "./console";
-import { effortLabel, providerNames } from "./modelField";
+import { effortLabel, JobLimitInput, providerNames } from "./modelField";
 import { isAdmin, ScopedLink as Link, useScope } from "./scope";
 import { Form, Freshness, Saved } from "./ui";
 
@@ -42,8 +35,6 @@ type Fields = {
   effort: string;
   limit: number | null;
 };
-
-const maxJobs = 2_147_483_647;
 
 function modelKey(route: Model | null) {
   return route ? `${route.provider}:${route.model}` : "inherit";
@@ -525,44 +516,13 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
         </Text>
       )}
       {admin && (
-        <NumberInput
+        <JobLimitInput
           size={size}
           label="Maximum parallel jobs for this team"
           description="One review can use several jobs. Lower limits apply as running jobs finish."
-          isIntegerOnly
-          isRequired
           isDisabled={save.isPending}
-          isWheelEnabled={false}
-          min={1}
-          max={maxJobs}
           value={draft.limit}
-          onChange={(limit) => {
-            // Keep keyboard steps, but never submit a value clamped on blur or Enter.
-            if (draft.limit !== null) change({ limit });
-          }}
-          status={
-            draft.limit === null
-              ? {
-                  type: "error",
-                  message: `Enter a whole number from 1 to ${maxJobs}.`,
-                }
-              : undefined
-          }
-          statusVariant="detached"
-          {...({
-            required: true,
-            // NumberInput otherwise commits on blur. Protect a typed draft when a refresh arrives first.
-            onInput: (event) => {
-              const text = event.currentTarget.value;
-              const limit = Number(text);
-              change({
-                limit:
-                  /^\d+$/.test(text) && limit >= 1 && limit <= maxJobs
-                    ? limit
-                    : null,
-              });
-            },
-          } satisfies InputHTMLAttributes<HTMLInputElement>)}
+          onChange={(limit) => change({ limit })}
         />
       )}
       <Text as="p" color="secondary">

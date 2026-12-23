@@ -103,7 +103,9 @@ def record_review_findings(args: dict[str, Any], **context: Any) -> str:
             ),
             expected_head_sha=head_sha,
         )
-        files = load_changed_files(source)
+        # An empty batch still goes through snapshot, part and recording checks.
+        # Only findings need file context for path, hash and suggestion validation.
+        files = load_changed_files(source) if findings else []
         # Honest-partial recording: when GitHub reports more changed files than were
         # enumerated (e.g. a PR beyond the files-API ceiling), record findings for the
         # files that WERE enumerated rather than hard-refusing the whole review.

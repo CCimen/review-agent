@@ -234,13 +234,15 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
-    def run_reaching(self, phase: ReviewPhase) -> tuple[ReviewRunId, dict[str, object], SimpleNamespace]:
+    def run_reaching(
+        self, phase: ReviewPhase, *, file_count: int = 1
+    ) -> tuple[ReviewRunId, dict[str, object], SimpleNamespace]:
         run_id = self.start_run()
         support.register_changed_files(
             self.runtime,
             run_id=run_id,
-            files=(self.changed_file("src/a.py"),),
-            changed_files_reported=1,
+            files=tuple(self.changed_file(f"src/{i}.py") for i in range(file_count)),
+            changed_files_reported=file_count,
             registration_complete=True,
         )
         with self.runtime.transaction() as connection:
@@ -252,7 +254,7 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             "state": "open",
             "base": {"sha": "b" * 40},
             "head": {"sha": "a" * 40},
-            "changed_files": 1,
+            "changed_files": file_count,
         }
         client = Mock()
         client.get_review_pull.return_value = SimpleNamespace(
@@ -264,12 +266,14 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         return run_id, pull, source
 
     def test_recording_reaches_reviewing_and_a_push_supersedes_the_run(self) -> None:
-        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF)
+        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=30)
+        inventory = review_runs.summarize_coverage(self.runtime, run_id)
+        self.assertTrue(inventory.registration_complete)
+        self.assertEqual(inventory.changed_files_registered, 30)
         with (
             patch.object(finding_tools, "gateway_source_session", return_value=source),
             patch.object(finding_tools, "postgres_runtime", return_value=self.runtime),
             patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
-            patch.object(finding_tools, "load_changed_files", return_value=[]),
         ):
             # A session that read only diffs records from collecting_diff.
             recorded = json.loads(
@@ -277,10 +281,12 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             )
             with self.runtime.transaction() as connection:
                 reviewing = postgres_review_runs.get_run(connection, run_id)
+            self.assertEqual(review_runs.summarize_coverage(self.runtime, run_id), inventory)
             pull["head"] = {"sha": "c" * 40}
             pushed = json.loads(
                 finding_tools.record_review_findings.__wrapped__({"run_id": run_id, "findings": []})
             )
+        source.client.get_changed_files_page.assert_not_called()
         self.assertEqual(recorded["recorded"], [])
         self.assertEqual(reviewing.phase, ReviewPhase.REVIEWING)
         self.assertEqual(pushed["status"], "superseded")

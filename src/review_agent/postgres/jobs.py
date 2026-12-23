@@ -537,17 +537,36 @@ def claim_next_job(
                 SELECT admission_team_id, count(*) AS active FROM occupancy
                 WHERE admission_team_id IS NOT NULL GROUP BY admission_team_id
             ),
-            candidate AS MATERIALIZED (
-                SELECT job.id, subject.admission_team_id
+            ready_jobs AS MATERIALIZED (
+                SELECT job.id, job.review_run_id, job.priority, job.available_at,
+                       pull_request.repository_id, run.review_subject_id
                 FROM review_agent.review_jobs AS job
-                JOIN review_agent.review_runs AS run
-                  ON run.id = job.review_run_id
+                -- Resolve the unique run by ID before filtering its status. Otherwise
+                -- stale statistics can cause a scan of all active runs for each job.
+                JOIN LATERAL (
+                    SELECT status, pull_request_id, review_subject_id
+                    FROM review_agent.review_runs
+                    WHERE id = job.review_run_id
+                    LIMIT 1
+                ) AS run ON run.status = 'running'
                 JOIN review_agent.pull_requests AS pull_request
                   ON pull_request.id = run.pull_request_id
+                WHERE job.status = 'queued'
+                  AND job.available_at <= statement_timestamp()
+                  AND job.attempt_count < job.max_attempts
+                  -- The main job continues only after every part has reported.
+                  AND (job.part > 0 OR NOT EXISTS (
+                        SELECT 1 FROM review_agent.review_jobs AS part_job
+                        WHERE part_job.review_run_id = job.review_run_id
+                          AND part_job.part > 0 AND part_job.status <> 'succeeded'))
+            ),
+            candidate AS MATERIALIZED (
+                SELECT job.id, subject.admission_team_id
+                FROM ready_jobs AS job
                 JOIN review_agent.repositories AS repository
-                  ON repository.id = pull_request.repository_id
+                  ON repository.id = job.repository_id
                 JOIN review_agent.review_subjects AS subject
-                  ON subject.id = run.review_subject_id
+                  ON subject.id = job.review_subject_id
                 JOIN review_agent.model_connections AS model_connection
                   ON model_connection.id = subject.model_connection_id
                 LEFT JOIN review_agent.model_accounts AS model_account
@@ -557,23 +576,14 @@ def claim_next_job(
                 LEFT JOIN team_usage ON team_usage.admission_team_id = subject.admission_team_id
                 LEFT JOIN review_agent.team_model_policies policy ON policy.team_id = subject.admission_team_id
                 LEFT JOIN review_agent.review_dispatch_turns turn ON turn.team_id = subject.admission_team_id
-                WHERE job.status = 'queued'
-                  AND job.available_at <= statement_timestamp()
-                  AND job.attempt_count < job.max_attempts
-                  AND run.status = 'running'
-                  -- A recovered lease stays unclaimable until its model execution ends.
-                  AND NOT EXISTS (SELECT 1 FROM occupancy WHERE occupancy.job_id = job.id)
+                -- A recovered lease stays unclaimable until its model execution ends.
+                WHERE NOT EXISTS (SELECT 1 FROM occupancy WHERE occupancy.job_id = job.id)
                   -- One review per repository; the jobs of that review may overlap.
                   AND NOT EXISTS (SELECT 1 FROM occupancy WHERE occupancy.repository_id = repository.id
-                                  AND occupancy.review_run_id <> run.id)
+                                  AND occupancy.review_run_id <> job.review_run_id)
                   -- The jobs of one review leave a connection slot to other reviews.
-                  AND (SELECT count(*) FROM occupancy WHERE occupancy.review_run_id = run.id)
+                  AND (SELECT count(*) FROM occupancy WHERE occupancy.review_run_id = job.review_run_id)
                       < LEAST(%s, GREATEST(1, model_connection.max_concurrency - 1))
-                  -- The main job continues only after every part has reported.
-                  AND (job.part > 0 OR NOT EXISTS (
-                        SELECT 1 FROM review_agent.review_jobs AS part_job
-                        WHERE part_job.review_run_id = job.review_run_id
-                          AND part_job.part > 0 AND part_job.status <> 'succeeded'))
                   AND model_connection.runtime_key = %s
                   AND model_connection.state = 'enabled'
                   AND (model_account.quota_wait_until IS NULL

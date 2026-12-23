@@ -405,7 +405,9 @@ function ConnectionEditor({
         Teams may inherit the deployment model or choose one of these models and
         reasoning levels.
       </Text>
-      <VStack gap={4} ref={choiceList}>
+      {/* In a flex column, WebKit can shrink a fieldset by its legend height
+          on blur and move the Remove button between touch and click. */}
+      <Grid columns={1} gap={4} ref={choiceList}>
         {choices.map((choice, index) => (
           <fieldset
             key={index}
@@ -469,12 +471,19 @@ function ConnectionEditor({
                     onChange={(value, event) => {
                       // WebKit can toggle without focusing the row.
                       event.currentTarget.focus({ preventScroll: true });
+                      const efforts = value
+                        ? [...choice.reasoning_efforts, effort]
+                        : choice.reasoning_efforts.filter((item) => item !== effort);
+                      // The first level is the default. Undoing a toggle must
+                      // restore this model's original order, even during a conflict.
+                      const original = (edit?.base ?? saved).allowed_routes.find(
+                        (item) => item.provider === choice.provider && item.model === choice.model,
+                      )?.reasoning_efforts;
+                      const restored =
+                        original?.length === efforts.length &&
+                        original.every((item) => efforts.includes(item));
                       updateChoice(index, {
-                        reasoning_efforts: value
-                          ? [...choice.reasoning_efforts, effort]
-                          : choice.reasoning_efforts.filter(
-                              (value) => value !== effort,
-                            ),
+                        reasoning_efforts: restored ? original : efforts,
                       });
                     }}
                   />
@@ -496,7 +505,7 @@ function ConnectionEditor({
             </VStack>
           </fieldset>
         ))}
-      </VStack>
+      </Grid>
       <Button
         ref={addChoice}
         size={size}

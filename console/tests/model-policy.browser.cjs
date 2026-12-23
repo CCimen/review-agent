@@ -208,19 +208,33 @@ async function verify(browser, width) {
 
       // Returning a focused checkbox to its initial value still pins its row.
       await name.fill("Backup");
-      const low = page.getByRole("checkbox", { name: "Low", exact: true });
-      const toggle = () => touch ? low.tap() : low.press("Space");
+      const high = page.getByRole("checkbox", { name: "High", exact: true });
+      const toggle = () => touch ? high.tap() : high.press("Space");
       await toggle();
       await toggle();
       assert(await submit.isDisabled());
       connection.revision++;
-      connection.allowed_routes = allowed_routes;
+      const savedRoutes = [...allowed_routes, choice];
+      connection.allowed_routes = savedRoutes;
       await page.clock.fastForward(10_001);
       await keep.waitFor();
       await toggle();
       assert(await btn("example").isVisible());
       assert(await submit.isDisabled());
+      await toggle();
+      assert(await keep.isDisabled());
+
+      // Reverting High must not turn a rename into a replacement model list.
+      await name.fill("Renamed");
+      await click(keep);
+      await keep.waitFor({ state: "hidden" });
       assert.equal(writes.length, 0);
+      const revision = connection.revision;
+      await click(submit);
+      await page.getByText("Connection saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [
+        { name: "Renamed", allowed_routes: savedRoutes, expected_revision: revision, max_concurrency: 6 },
+      ]);
     }
   }
   const limit = page.getByRole("spinbutton");

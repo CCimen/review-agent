@@ -40,6 +40,7 @@ from review_agent.github.gateway_client import (  # noqa: E402
 )
 from review_agent.github.publication import GitHubIssueCommentGateway  # noqa: E402
 from review_agent.postgres import (  # noqa: E402
+    feedback as postgres_feedback,
     github_app,
     deployment_settings,
     review_runs as postgres_review_runs,
@@ -1002,6 +1003,60 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         )
         self.assertEqual(len(self.feedback_github.comments), 1)
 
+    def register_feedback(self) -> int:
+        self.enable_repository()
+        payload = self.review_payload()
+        comment = payload["comment"]
+        assert isinstance(comment, dict)
+        comment["body"] = "/review false-positive F2 because Already checked."
+        return self.register("issue_comment", payload)
+
+    def assert_feedback_rolled_back(self) -> None:
+        late = self.processor().process_next(lease_owner="worker")
+        self.assertEqual(late.reason if late else None, "delivery_lease_lost")
+        with self.runtime.transaction() as connection:
+            recorded = connection.execute("SELECT outcome FROM review_agent.processed_feedback_events")
+            self.assertIsNone(recorded.fetchone())
+        self.assertFalse(self.feedback_github.comments or self.feedback_github.reactions)
+
+    def test_feedback_expiring_after_recording_rolls_back_before_acknowledgement(self) -> None:
+        delivery_id = self.register_feedback()
+        complete = postgres_feedback.complete_event
+
+        def expire_after_write(connection: psycopg.Connection, **values: Any) -> None:
+            complete(connection, **values)
+            connection.execute(
+                "UPDATE review_agent.github_webhook_deliveries "
+                "SET lease_expires_at = clock_timestamp() WHERE id = %s", (delivery_id,)
+            )
+
+        with patch.object(postgres_feedback, "complete_event", expire_after_write):
+            self.assert_feedback_rolled_back()
+
+    def test_reclaimed_feedback_rejects_late_authorization_before_recording(self) -> None:
+        delivery_id = self.register_feedback()
+        authorize = ReviewGitHubGateway.authorize_feedback_delivery
+
+        def delayed_feedback(gateway: ReviewGitHubGateway, **lease: Any) -> object:
+            authorized = authorize(gateway, **lease)
+            # Even the same worker name cannot reuse the previous generation.
+            with self.runtime.transaction() as connection:
+                connection.execute(
+                    "UPDATE review_agent.github_webhook_deliveries "
+                    "SET lease_expires_at = last_heartbeat_at WHERE id = %s", (delivery_id,)
+                )
+                next_lease = webhook_deliveries.claim_next_delivery(
+                    connection, lease_owner="worker", lease_duration=timedelta(minutes=5)
+                )
+                assert next_lease is not None and next_lease.id == delivery_id
+            return authorized
+
+        with patch.object(ReviewGitHubGateway, "authorize_feedback_delivery", delayed_feedback):
+            self.assert_feedback_rolled_back()
+        with self.runtime.transaction() as connection:
+            live = webhook_deliveries.get_delivery(connection, delivery_id)
+        self.assertEqual((live.status, live.lease_generation), ("processing", 2))
+
     def test_invalid_feedback_gets_confused_without_opening_feedback_state(self) -> None:
         self.enable_repository()
         payload = self.review_payload()
@@ -1285,7 +1340,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 selected = postgres_review_runs.find_request_config(connection, "github:issue-comment:6002")
             self.assertEqual(review_contract.queued_contract(selected).model, "next-model")
 
-    def test_expired_review_yields_before_the_sweep_but_not_during_renewal(self) -> None:
+    def test_expired_review_yields_before_the_sweep_but_not_during_recovery(self) -> None:
         self.enable_repository()
         first = self.register("issue_comment", self.review_payload())
         payload = self.review_payload()
@@ -1306,14 +1361,12 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                     "UPDATE review_agent.github_webhook_deliveries "
                     "SET lease_expires_at = last_heartbeat_at WHERE id = %s", (first,)
                 )
-            # Model the two versions visible during an uncommitted heartbeat.
-            # Only the writer sees the extended lease. It then rolls back.
+            # A concurrent sweep owns the row but has not committed the recovery.
             with psycopg.connect(DSN) as writer, writer.transaction(force_rollback=True):
-                writer.execute(
-                    "UPDATE review_agent.github_webhook_deliveries "
-                    "SET lease_expires_at = statement_timestamp() + interval '5 minutes' "
-                    "WHERE id = %s", (first,)
+                recovered = webhook_deliveries.recover_expired_deliveries(
+                    writer, limit=1, actor="sweep"
                 )
+                self.assertEqual([item.id for item in recovered], [first])
                 self.assertIsNone(other.process_next(lease_owner="other"))
             admitted = other.process_next(lease_owner="other")
             assert admitted is not None

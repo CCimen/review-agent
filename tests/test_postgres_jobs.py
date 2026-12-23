@@ -89,45 +89,77 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.runtime.open()
         self.addCleanup(self.runtime.close)
 
+    def documentation_worker(self, number: int):
+        pull = self.pull_request(provider_id=935, number=number)
+        subject = self.subject(pull, head_character="a", purpose=ReviewPurpose.DOCUMENTATION)
+        self.accept_job(pull, subject, request_key=f"docs:preflight:{number}")
+        source = Mock()
+        client = Mock(spec=HermesChatClient)
+        stop = threading.Event()
+        worker = ReviewWorker(
+            self.runtime, client, WorkerPolicy(
+                lease_duration=timedelta(seconds=30), heartbeat_interval=timedelta(seconds=5),
+                retry_delay=timedelta(seconds=1), poll_interval=timedelta(milliseconds=10),
+                request_timeout=timedelta(seconds=10), recovery_interval=timedelta(seconds=30),
+                recovery_batch_size=10, priority_aging_interval=PRIORITY_AGING_INTERVAL,
+            ), lease_owner="docs-preflight", stop_event=stop, source_client=source,
+        )
+        claimed = worker._claim()
+        self.assertIsNotNone(claimed)
+        return worker, claimed, source.for_review_source.return_value, client, stop
+
+    def test_overlong_documentation_path_fails_only_its_job(self) -> None:
+        worker, claimed, source, client, stop = self.documentation_worker(1)
+        source.get_review_pull.return_value = SimpleNamespace(
+            repository=claimed.repository, pr_number=claimed.pr_number,
+            payload={"state": "open", "base": {"sha": "b" * 40}, "head": {"sha": "a" * 40},
+                     "changed_files": 1},
+        )
+        path = ("d" * 199 + "/") * 2 + "x" * 101
+        source.get_changed_files_page.return_value = ReviewSourceBytes(
+            state="ok", truncated=False, headers={},
+            body=json.dumps([{"filename": path, "status": "modified"}]).encode(),
+        )
+        pull = self.pull_request(provider_id=935, number=2)
+        following, _ = self.accept_job(
+            pull, self.subject(pull, head_character="a"), request_key="code:next"
+        )
+        with (
+            patch.object(review_contract, "load_installed_contract", return_value=TEST_REVIEW_CONTRACT),
+            patch.object(github_app, "authorize_documentation_review"),
+        ):
+            worker._execute(claimed)
+        source.get_changed_files_page.assert_called_once()
+        client.review.assert_not_called()
+        self.assertFalse(stop.is_set())
+        with self.runtime.transaction() as connection:
+            job = jobs.get_job(connection, claimed.job.id)
+            self.assertEqual(job.status, jobs.ReviewJobStatus.FAILED)
+            diagnostics = reporting.run_diagnostics(connection, run_id=job.review_run_id)
+            self.assertEqual(diagnostics.run.status, "failed")
+            self.assertEqual(diagnostics.attempts[0].failure_code, "preflight_rejected")
+        next_claim = worker._claim()
+        self.assertIsNotNone(next_claim)
+        self.assertEqual(next_claim.job.review_run_id, following.run.id)
+
     def test_documentation_cancel_during_preflight_preserves_worker_and_terminal_state(self) -> None:
         for number, status in enumerate((ReviewStatus.FAILED, ReviewStatus.SUPERSEDED), start=1):
             with self.subTest(status=status):
-                pull = self.pull_request(provider_id=935, number=number)
-                definition = resolve_review_subject(
-                    base_sha="b" * 40, head_sha="a" * 40, policy_revision="profile@1",
-                    resolved_config_schema_version=2,
-                    resolved_config=review_contract.resolved_config(TEST_REVIEW_CONTRACT),
-                    purpose=ReviewPurpose.DOCUMENTATION,
-                )
-                with self.runtime.transaction() as connection:
-                    subject = registry.create_or_get_subject(connection, pull.id, definition)
-                run, _ = self.accept_job(pull, subject, request_key=f"docs:cancel:{number}")
-                source = Mock()
-                client = Mock(spec=HermesChatClient)
-                stop = threading.Event()
-                worker = ReviewWorker(
-                    self.runtime, client, WorkerPolicy(
-                        lease_duration=timedelta(seconds=30), heartbeat_interval=timedelta(seconds=5),
-                        retry_delay=timedelta(seconds=1), poll_interval=timedelta(milliseconds=10),
-                        request_timeout=timedelta(seconds=10), recovery_interval=timedelta(seconds=30),
-                        recovery_batch_size=10, priority_aging_interval=PRIORITY_AGING_INTERVAL,
-                    ), lease_owner="docs-cancellation", stop_event=stop, source_client=source,
-                )
-                claimed = worker._claim()
-                self.assertIsNotNone(claimed)
+                worker, claimed, source, client, stop = self.documentation_worker(number)
+                run_id = claimed.job.review_run_id
 
                 def cancel_during_source(**_kwargs: object) -> SimpleNamespace:
                     with self.runtime.transaction() as connection:
                         if status is ReviewStatus.SUPERSEDED:
-                            terminal = postgres_review_runs.mark_superseded(connection, run.run.id)
+                            terminal = postgres_review_runs.mark_superseded(connection, run_id)
                         else:
-                            terminal = postgres_review_runs.fail_run(connection, run.run.id,
+                            terminal = postgres_review_runs.fail_run(connection, run_id,
                                 failure_code=failure_codes.DOCUMENTATION_DISABLED)
-                        jobs.reconcile_run_jobs(connection, run_ids=(run.run.id,), status=terminal.status)
+                        jobs.reconcile_run_jobs(connection, run_ids=(run_id,), status=terminal.status)
                     return SimpleNamespace(repository="team/service-935", pr_number=number,
                         payload={"state": "open"})
 
-                read_pull = source.for_review_source.return_value.get_review_pull
+                read_pull = source.get_review_pull
                 read_pull.side_effect = cancel_during_source
                 with (
                     patch.object(review_contract, "load_installed_contract", return_value=TEST_REVIEW_CONTRACT),
@@ -138,7 +170,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 self.assertFalse(stop.is_set())
                 client.review.assert_not_called()
                 with self.runtime.transaction() as connection:
-                    self.assertEqual(postgres_review_runs.get_run(connection, run.run.id).status, status)
+                    self.assertEqual(postgres_review_runs.get_run(connection, run_id).status, status)
                     self.assertEqual(jobs.get_job(connection, claimed.job.id).status,
                                      jobs.ReviewJobStatus.FAILED if status is ReviewStatus.FAILED
                                      else jobs.ReviewJobStatus.SUPERSEDED)
@@ -241,6 +273,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         pull_request: registry.PullRequest,
         *,
         head_character: str,
+        purpose: ReviewPurpose = ReviewPurpose.CODE,
     ) -> registry.ReviewSubject:
         definition = resolve_review_subject(
             base_sha="b" * 40,
@@ -248,6 +281,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             policy_revision="profile@1",
             resolved_config_schema_version=2,
             resolved_config=review_contract.resolved_config(TEST_REVIEW_CONTRACT),
+            purpose=purpose,
         )
         with self.runtime.transaction() as connection:
             return registry.create_or_get_subject(

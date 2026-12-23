@@ -249,6 +249,13 @@ requests for that PR. Execution details list the base commit, attempts,
 timestamps, failure codes and diff inventory. A later success marks an earlier
 failure as recovered. Publication does not mean the PR is approved.
 
+For a waiting review split into parts, the next attempt reflects the earliest
+queued part and any recorded quota wait. It does not guarantee a start time.
+If the model connection assigned when the request was accepted is paused, owners
+and administrators see the pause in place of retry times. The history field
+`model_connection_paused` is null for other readers, including integrations,
+and when the request is no longer waiting.
+
 The reader shows the stored original publication only after every part was
 delivered, with links to the GitHub review comments and any suggested changes.
 Later GitHub edits are not reflected. The body is bounded at 200,000 characters
@@ -308,6 +315,12 @@ report. The feedback inbox is separate from that period.
   and failed counts reflect the current outcome; tokens include every reported
   attempt, even if reported after the period. Statistics, by contrast, count
   publications and tokens at their event time.
+- Job attempts count worker assignments, including retries and review parts.
+  A worker can stop before it reaches a model. Model starts count registered
+  sessions, including active ones. Only a token report for the same job and
+  attempt counts toward model coverage. Older reports without a recorded
+  start still contribute tokens. These counts cannot establish how many calls
+  the provider received or billed.
 - Totals cover all matching groups before pagination. Repository and user counts
   are distinct within the scope, so do not sum them across groups. Requests
   without a saved login form an explicit unknown group.

@@ -279,6 +279,70 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         )
         self.assertEqual(expired.item.state, "stalled")
 
+    def test_waiting_review_reports_the_earliest_part_and_restricts_connection_status(self) -> None:
+        from review_agent.console import application as console_application
+        from review_agent.postgres import jobs
+        from review_agent.review import contract as review_contract
+        from tests.test_postgres_jobs import TEST_REVIEW_CONTRACT
+
+        run = self.start(
+            pr_number=95, request_suffix="waiting-parts",
+            resolved_config=review_contract.resolved_config(
+                TEST_REVIEW_CONTRACT, model_route=review_contract.ModelRoute(None, 1, 1, 1),
+            ),
+        )
+        with self.runtime.transaction() as connection:
+            main = jobs.enqueue_run(connection, review_run_id=run.run.id, priority=0,
+                                    max_attempts=3, active_job_limit=10)
+            jobs.enqueue_part_jobs(connection, main=main.job, parts=2)
+            connection.execute(
+                "UPDATE review_agent.review_jobs SET available_at = created_at + interval '1 hour' WHERE part = 1"
+            )
+
+        def waiting():
+            return console_application.history(self.runtime, access=self.admin_access).items[0]
+
+        self.assertIsNone(waiting().next_attempt_at)  # Part 2 is ready now.
+        with self.runtime.transaction() as connection:
+            earliest = connection.execute(
+                "UPDATE review_agent.review_jobs SET available_at = created_at + interval '5 minutes' "
+                "WHERE part = 2 RETURNING available_at"
+            ).fetchone()[0]
+        self.assertEqual(waiting().next_attempt_at, earliest)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                """UPDATE review_agent.review_jobs SET status = 'dead_letter', attempt_count = max_attempts,
+                       completed_at = statement_timestamp(), failure_code = 'review_failed' WHERE part = 1"""
+            )
+            connection.execute("UPDATE review_agent.model_connections SET state = 'disabled' WHERE id = 1")
+        item = waiting()
+        self.assertEqual(item.next_attempt_at, earliest)
+        self.assertTrue(item.model_connection_paused)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.admin_users SET is_platform_owner = false WHERE id = %s",
+                (self.admin_access.user_id,),
+            )
+        self.assertTrue(waiting().model_connection_paused)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.admin_users SET is_superuser = false, is_global_viewer = true WHERE id = %s",
+                (self.admin_access.user_id,),
+            )
+        self.assertIsNone(waiting().model_connection_paused)
+
+    @staticmethod
+    def record_model_start(
+        connection: psycopg.Connection, job_id: int, generation: int, *, finished: bool
+    ) -> None:
+        connection.execute(
+            "INSERT INTO review_agent.model_executions "
+            "(job_id, lease_generation, connection_id, provider, account_revision, "
+            "runtime_instance, finished_at) VALUES "
+            "(%s, %s, 1, 'openai-codex', 1, %s, CASE WHEN %s THEN statement_timestamp() END)",
+            (job_id, generation, uuid4(), finished),
+        )
+
     def test_a_review_split_into_parts_stays_one_request_with_its_activity_and_usage(
         self,
     ) -> None:
@@ -287,14 +351,10 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         from review_agent.postgres import jobs
         from tests.test_postgres_jobs import TEST_REVIEW_CONTRACT
 
-        run = self.start(
-            pr_number=95,
-            request_suffix="split-review",
-            resolved_config=review_contract.resolved_config(
-                TEST_REVIEW_CONTRACT,
-                model_route=review_contract.ModelRoute(None, 1, 1, 1),
-            ),
+        shared_config = review_contract.resolved_config(
+            TEST_REVIEW_CONTRACT, model_route=review_contract.ModelRoute(None, 1, 1, 1),
         )
+        run = self.start(pr_number=95, request_suffix="split-review", resolved_config=shared_config)
 
         def claim(connection: object, owner: str) -> jobs.ReviewJob:
             job = jobs.claim_next_job(
@@ -315,14 +375,31 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             )
             part = claim(connection, "part")
             self.assertEqual(part.part, 1)
-            for job_id, tokens in ((main.id, 10), (part.id, 30)):
+            for job in (main, part):
+                self.record_model_start(connection, job.id, 1, finished=True)
+
+        def report_tokens(job: jobs.ReviewJob, tokens: int) -> None:
+            with self.runtime.transaction() as connection:
                 connection.execute(
                     "INSERT INTO review_agent.review_attempt_usage "
                     "(job_id, lease_generation, prompt_tokens, completion_tokens, total_tokens) "
                     "VALUES (%s, 1, %s, 0, %s)",
-                    (job_id, tokens, tokens),
+                    (job.id, tokens, tokens),
                 )
 
+        now = datetime.now(timezone.utc)
+
+        def usage():
+            return console_application.usage(
+                self.runtime, access=self.admin_access, start=now - timedelta(days=1),
+                end=now + timedelta(days=1), dimension="repository",
+            ).totals
+
+        report_tokens(main, 10)
+        # One report cannot cover another job with the same lease generation.
+        partial = usage()
+        self.assertEqual((partial.model_starts, partial.reported_model_starts), (2, 1))
+        report_tokens(part, 30)
         history = console_application.history(self.runtime, access=self.admin_access)
         self.assertEqual([item.id for item in history.items], [run.run.id])
         item = history.items[0]
@@ -332,15 +409,12 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             (item.usage.started_attempts, item.usage.reported_attempts, item.usage.total_tokens),
             (2, 2, 40),
         )
-        now = datetime.now(timezone.utc)
-        totals = console_application.usage(
-            self.runtime, access=self.admin_access, start=now - timedelta(days=1),
-            end=now + timedelta(days=1), dimension="repository",
-        ).totals
+        totals = usage()
         self.assertEqual(
             (totals.requests, totals.started_attempts, totals.reported_attempts, totals.total_tokens),
             (1, 2, 2, 40),
         )
+        self.assertEqual((totals.model_starts, totals.reported_model_starts), (2, 2))
         with self.runtime.transaction() as connection:
             other_id = connection.execute(
                 """INSERT INTO review_agent.model_connections (runtime_key, name, state)
@@ -358,14 +432,18 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 model_route=review_contract.ModelRoute(None, other_id, 1, 1),
             ),
         )
+        shared = self.start(pr_number=97, request_suffix="shared-connection", resolved_config=shared_config)
         with self.runtime.transaction() as connection:
-            jobs.enqueue_run(connection, review_run_id=other.run.id, priority=0,
-                             max_attempts=3, active_job_limit=10)
+            for queued in (other, shared):
+                jobs.enqueue_run(connection, review_run_id=queued.run.id, priority=0,
+                                 max_attempts=3, active_job_limit=10)
 
-        # Two parts and the independent review are due. The waiting planner is not.
-        for connection_id, state, paused_due in (
-            (other_id, "disabled", 1), (1, "disabled", 3),
-            (other_id, "enabled", 2), (1, "enabled", 0),
+        # Two parts and two independent reviews are due. The waiting planner is not.
+        for connection_id, state, paused_due, shared_paused, other_paused in (
+            (other_id, "disabled", 1, False, True),
+            (1, "disabled", 4, True, True),
+            (other_id, "enabled", 3, True, False),
+            (1, "enabled", 0, False, False),
         ):
             with self.runtime.transaction() as connection:
                 connection.execute(
@@ -374,7 +452,12 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 )
             queues = {queue.kind: queue for queue in inspection.queue_health(self.runtime).progress}
             review = queues["review"]
-            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (3, 1, 3, paused_due))
+            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (4, 1, 4, paused_due))
+            history = console_application.history(self.runtime, access=self.admin_access)
+            self.assertEqual(
+                {item.id: item.model_connection_paused for item in history.items},
+                {run.run.id: None, shared.run.id: shared_paused, other.run.id: other_paused},
+            )
 
     def test_review_history_keeps_publication_retry_and_recovery_in_delivery(self) -> None:
         from review_agent.console import application as console_application
@@ -1035,11 +1118,13 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 "SELECT id, %s, %s FROM review_agent.repositories WHERE full_name = %s",
                 (team.id, self.admin_access.user_id, first_repository),
             )
-            for run, requester, attempts, token_pairs in (
-                (alice, "Alice", 3, ((12, 3), (20, 5))),
-                (failed, "ALICE", 0, ()),
-                (bob, "bob", 1, ((160, 40),)),
-                (unknown, None, 1, ()),
+            # For Alice only generation 2 has both a start and a token report.
+            # Bob has historical usage without a corresponding start record.
+            for run, requester, attempts, starts, token_pairs in (
+                (alice, "Alice", 3, (2, 3), ((12, 3), (20, 5))),
+                (failed, "ALICE", 0, (), ()),
+                (bob, "bob", 1, (), ((160, 40),)),
+                (unknown, None, 2, (2,), ()),
             ):
                 connection.execute(
                     "UPDATE review_agent.review_runs SET trigger_user = %s, started_at = %s WHERE id = %s",
@@ -1058,6 +1143,8 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                     "UPDATE review_agent.review_jobs SET lease_generation = %s WHERE id = %s",
                     (attempts, job.id),
                 )
+                for generation in starts:
+                    self.record_model_start(connection, job.id, generation, finished=run is not unknown)
                 for generation, (prompt, completion) in enumerate(token_pairs, start=1):
                     connection.execute(
                         "INSERT INTO review_agent.review_attempt_usage "
@@ -1108,11 +1195,13 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 (
                     totals.started_attempts,
                     totals.reported_attempts,
+                    totals.model_starts,
+                    totals.reported_model_starts,
                     totals.prompt_tokens,
                     totals.completion_tokens,
                     totals.total_tokens,
                 ),
-                (5, 3, 192, 48, 240),
+                (6, 3, 3, 1, 192, 48, 240),
             )
             self.assertEqual(sum(item.requests for item in report.items), 4)
             self.assertEqual(sum(item.total_tokens or 0 for item in report.items), 240)
@@ -1145,7 +1234,11 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             offset=2,
         )
         self.assertIsNone(last.items[0].requester)
+        self.assertEqual((last.items[0].started_attempts, last.items[0].reported_attempts), (2, 0))
         self.assertIsNone(last.items[0].total_tokens)
+        self.assertEqual(
+            (last.items[0].model_starts, last.items[0].reported_model_starts), (1, 0)
+        )
         self.assertFalse(last.has_more)
         scoped = console_application.usage(
             self.runtime,
@@ -1156,6 +1249,9 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         )
         self.assertEqual(
             [(item.requester, item.requests) for item in scoped.items], [("alice", 2)]
+        )
+        self.assertEqual(
+            (scoped.items[0].model_starts, scoped.items[0].reported_model_starts), (2, 1)
         )
         filtered = console_application.usage(
             self.runtime,
@@ -1171,8 +1267,10 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 filtered.totals.groups,
                 filtered.totals.requests,
                 filtered.items[0].total_tokens,
+                filtered.items[0].model_starts,
+                filtered.items[0].reported_model_starts,
             ),
-            (1, 1, 200),
+            (1, 1, 200, 0, 0),
         )
         # One person's follow-up: every grouping narrows to what they asked for,
         # whatever case the login was recorded in.
@@ -2012,6 +2110,48 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         self.assertIn("False-positive decisions", outputs["markdown"])
         for forbidden in ("accuracy", "precision", "recall"):
             self.assertNotIn(forbidden, outputs["markdown"].casefold())
+
+    def test_quality_report_keeps_rule_counts_consistent_during_a_decision(self) -> None:
+        from unittest.mock import patch
+
+        run = self.start(pr_number=71, request_suffix="quality-snapshot")
+        finding = self.finding()
+        item = self.record_finding(run, findings=(finding,)).items[0]
+        with psycopg.connect(DSN) as writer, self.runtime.transaction() as reader:
+            reader.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            now = writer.execute("SELECT statement_timestamp()").fetchone()[0]
+            review_decisions.decide_finding_in_transaction(
+                writer,
+                review_decisions.DecisionRequest(
+                    repository=self.repository, fingerprint=item.fingerprint,
+                    occurrence_id=int(item.occurrence_id), decision="false_positive",
+                    reason="The caller checks the flag.", actor="operator",
+                ),
+                now=now,
+            )
+
+            def report() -> quality_report.QualityReport:
+                return quality_report.build_report(
+                    reader, repository=self.repository, window_days=1,
+                    window_started_at=now, window_ended_at=now + timedelta(days=1),
+                )
+
+            execute = reader.execute
+
+            def commit_after_totals(*args, **kwargs):
+                cursor = execute(*args, **kwargs)
+                if writer.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS:
+                    writer.commit()
+                return cursor
+
+            with patch.object(reader, "execute", commit_after_totals):
+                during = report()
+            after = report()
+
+        self.assertEqual(during.false_positive_signals.count, 0)
+        self.assertEqual(during.noisy_rule_ids, ())
+        self.assertEqual(after.false_positive_signals.count, 1)
+        self.assertEqual(after.noisy_rule_ids, (quality_report.RankedCount(finding.rule_id, 1),))
 
     def test_quality_report_uses_explicit_signals_and_stable_cohorts(self) -> None:
         with self.runtime.transaction() as connection:

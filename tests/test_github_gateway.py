@@ -355,6 +355,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             (101, 1, 101, large, 6), (135, 1, 135, large, 8), (136, 1, 136, large, 8),
             (200, 1, 200, "x" * 25_000, 10), (100, 26, 50, "界" * 40_000, 10),
             (501, 101, 200, "x" * 25_000, 10),
+            (501, 201, 300, "x" * 25_000, 10),
         )
         for total, start, end, body, requests in cases:
             items = [
@@ -1109,6 +1110,32 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     body = failure_status_body(19, "a" * 40, code, purpose=purpose)
                     self.assertTrue(body.startswith(f"## {title} — "))
                     self.assertIn(f"post `{command}`", body)
+
+    def test_failure_recovery_verifies_the_listed_notice_before_acknowledging_it(self) -> None:
+        failure = Mock(run_id=20, head_sha="a" * 40, failure_code="review_deliver_error")
+        scope = publication_gateway_module._PublicationScope(1, "org/repo", 2, failure=failure)
+        body = failure_status_body(20, failure.head_sha, failure.failure_code)
+        notice = IssueComment(102, body, "review-agent[bot]")
+        tokens, provider = Mock(), Mock()
+        tokens.app_bot_login.return_value = notice.author_login
+        provider.list_issue_comments.return_value = [notice]
+        service = ReviewPublicationGateway(postgres=Mock(), tokens=tokens, profile="repo", github_factory=lambda _: provider)
+        create = PublicationGatewayRequest("failure_status", 20, "publisher", 2, "create_issue_comment", body=body)
+        update = replace(create, operation="update_issue_comment", comment_id=notice.comment_id)
+        with patch.object(service, "_require_authority", return_value=scope):
+            for request in (create, update):
+                for changed in (
+                    GitHubPublicationError("missing", status=404), replace(notice, body="edited"),
+                    replace(notice, author_login="contributor"),
+                ):
+                    provider.issue_comment_on_pull.side_effect = [changed]
+                    with self.assertRaisesRegex(GitHubGatewayRetryable, "github_comment_recovery_unconfirmed"):
+                        service.execute(request)
+                provider.issue_comment_on_pull.side_effect = [notice]
+                self.assertEqual(service.execute(request), notice)
+                provider.issue_comment_on_pull.assert_called_with("org/repo", 2, 102)
+        provider.create_issue_comment.assert_not_called()
+        provider.update_issue_comment.assert_not_called()
 
     def test_failure_cleanup_binds_author_purpose_run_and_closing_marker(self) -> None:
         failure = Mock(run_id=20, head_sha="a" * 40, failure_code="review_deliver_error")

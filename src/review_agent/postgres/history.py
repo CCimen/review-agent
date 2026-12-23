@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, LiteralString
 
 import psycopg
 from psycopg import sql
@@ -114,6 +114,7 @@ class HistoryRow:
     publication_superseded: bool
     is_latest: bool
     recovered: bool
+    model_connection_paused: bool | None
     quota_wait_until: datetime | None
     next_attempt_at: datetime | None
     publication_failure_code: str | None
@@ -310,6 +311,11 @@ _HISTORY_SELECT = """
                     WHERE newer.pull_request_id = pr.id AND newer.purpose = run.purpose AND newer.review_run_id > run.id
                       AND newer.posted_at IS NOT NULL
                 )) AS recovered,
+                CASE WHEN {show_pause} AND run.status = 'running' AND job.status = 'queued'
+                          AND pub.id IS NULL
+                     THEN (SELECT state = 'disabled' FROM review_agent.model_connections
+                           WHERE id = subject.model_connection_id)
+                END AS model_connection_paused,
                 CASE WHEN job.status = 'queued' AND run.status = 'running'
                           AND account.quota_wait_until > statement_timestamp()
                      THEN account.quota_wait_until END AS quota_wait_until,
@@ -329,7 +335,7 @@ _HISTORY_SELECT = """
             JOIN review_agent.review_subjects AS subject ON subject.id = run.review_subject_id
             -- A review split into parts owns several jobs. Report the one that
             -- shows what the review is doing: a live lease, an expired lease,
-            -- a waiting part, the job that exhausted its attempts, then the main job.
+            -- the earliest waiting part, an exhausted job, then the main job.
             LEFT JOIN LATERAL (
                 SELECT candidate.* FROM review_agent.review_jobs AS candidate
                 WHERE candidate.review_run_id = run.id
@@ -338,6 +344,8 @@ _HISTORY_SELECT = """
                          (candidate.status = 'leased') DESC,
                          (candidate.status = 'queued' AND candidate.part > 0) DESC,
                          (candidate.status = 'dead_letter') DESC,
+                         CASE WHEN candidate.status = 'queued' AND candidate.part > 0
+                              THEN candidate.available_at END,
                          candidate.part
                 LIMIT 1
             ) AS job ON TRUE
@@ -368,6 +376,14 @@ _HISTORY_QUERY = (
 )
 
 
+def _history_query(template: LiteralString, scope: ReadScope | None) -> sql.Composed:
+    # Access to a repository can outlive access to its original model connection.
+    return sql.SQL(template).format(
+        repositories=repository_source(scope),
+        show_pause=sql.Literal(scope is not None and scope.is_admin),
+    )
+
+
 def history(
     connection: psycopg.Connection[TupleRow],
     *,
@@ -384,7 +400,7 @@ def history(
     watermark_id: int | None = None,
     purpose: ReviewPurpose | None = None,
 ) -> HistoryPage:
-    query = sql.SQL(_HISTORY_QUERY).format(repositories=repository_source(scope))
+    query = _history_query(_HISTORY_QUERY, scope)
     parameters = {
         "repository": repository,
         "purpose": purpose.value if purpose is not None else None,
@@ -473,6 +489,7 @@ def _history_items(
             publication_superseded=row.publication_superseded,
             is_latest=row.is_latest,
             recovered=row.recovered,
+            model_connection_paused=row.model_connection_paused,
             quota_wait_until=row.quota_wait_until,
             next_attempt_at=row.next_attempt_at,
             publication_failure_code=row.publication_failure_code,
@@ -527,20 +544,19 @@ def review_detail(
 ) -> ReviewDetail | None:
     with connection.cursor(row_factory=class_row(HistoryRow)) as cursor:
         selected = cursor.execute(
-            sql.SQL(_HISTORY_SELECT + " WHERE run.id = %s").format(
-                repositories=repository_source(scope)
-            ),
+            _history_query(_HISTORY_SELECT + " WHERE run.id = %s", scope),
             (run_id,),
         ).fetchone()
         if selected is None:
             return None
         rows = cursor.execute(
-            sql.SQL(
+            _history_query(
                 _HISTORY_SELECT
                 + " WHERE run.pull_request_id = %s AND (%s::bigint IS NULL OR run.id < %s)"
                 " AND (%s::text IS NULL OR run.purpose = %s)"
-                " ORDER BY run.id DESC LIMIT 21"
-            ).format(repositories=repository_source(scope)),
+                " ORDER BY run.id DESC LIMIT 21",
+                scope,
+            ),
             (
                 selected.pull_request_id,
                 before_id,
@@ -675,14 +691,15 @@ def pull_requests(
         "before": before_id,
         "limit": limit + 1,
     }
-    grouped = sql.SQL(
+    grouped = _history_query(
         "WITH matching AS ("
         + _HISTORY_QUERY
         + """), grouped AS (
         SELECT pull_request_id, count(*) AS matching_requests, max(id) AS latest_id
         FROM matching GROUP BY pull_request_id
-    ) """
-    ).format(repositories=repository_source(scope))
+    ) """,
+        scope,
+    )
     total = connection.execute(
         grouped + sql.SQL("SELECT count(*) FROM grouped"), parameters
     ).fetchone()
@@ -703,9 +720,7 @@ def pull_requests(
     selected = groups[:limit]
     with connection.cursor(row_factory=class_row(HistoryRow)) as cursor:
         rows = cursor.execute(
-            sql.SQL(_HISTORY_QUERY + " AND run.id = ANY(%(ids)s)").format(
-                repositories=repository_source(scope)
-            ),
+            _history_query(_HISTORY_QUERY + " AND run.id = ANY(%(ids)s)", scope),
             {**parameters, "ids": [group.latest_id for group in selected]},
         ).fetchall()
     details = {item.id: item for item in _history_items(connection, rows)}

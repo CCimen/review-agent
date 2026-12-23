@@ -927,7 +927,7 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                     (canonical.finding_id, canonical.local_reference),
                 )
         quality = review_feedback.record_feedback(
-            self.runtime,
+            self.runtime.transaction(),
             event_id="reconciled-quality-feedback",
             repository="team/service",
             pr_number=41,
@@ -3512,7 +3512,7 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         from review_agent.domain.feedback import FeedbackStatus
         for reference, expected in (("F1", FeedbackStatus.NOT_CURRENT), ("F2", FeedbackStatus.RECORDED)):
             decision = record_feedback(
-                self.runtime, event_id=f"docs-feedback:{reference}", repository="team/service", pr_number=41,
+                self.runtime.transaction(), event_id=f"docs-feedback:{reference}", repository="team/service", pr_number=41,
                 command=FindingFeedbackCommand(kind="finding", local_reference=reference, decision="false_positive", reason="The documented behavior remains correct."),
                 actor_user_id=77, authorization_version="sha256:" + "a" * 64,
                 source_comment_id=90 if reference == "F1" else 91, purpose=ReviewPurpose.DOCUMENTATION,

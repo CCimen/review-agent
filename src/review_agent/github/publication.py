@@ -537,7 +537,7 @@ class GitHubIssueCommentGateway:
             raise GitHubPublicationError("invalid_comment_scan_bound")
         remaining = max_pages
         page_size = 100
-        smaller = {100: 25, 25: 5, 5: 1}
+        smaller = {100: 25, 50: 25, 25: 5, 5: 1}
         chunks_per_page = page_size // smaller[page_size]
         seen_through = 0
 
@@ -597,7 +597,12 @@ class GitHubIssueCommentGateway:
         def split(number: int, size: int, last: int, reserved: int) -> list[IssueComment]:
             # Each smaller size divides the original window exactly. Read the
             # newest chunk first so a deletion causes overlap instead of a gap.
+            available = remaining - reserved
             small = smaller[size]
+            # A full window needs all its chunks. If quarters cannot fit
+            # alongside the older pages and boundary recheck, try halves.
+            if newest_first and number < last and size == page_size and 2 <= available < chunks_per_page:
+                small = size // 2
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
@@ -607,7 +612,6 @@ class GitHubIssueCommentGateway:
                 # When every read counts, start at the last affordable chunk.
                 # Otherwise probe chunk two, so short windows that need
                 # further splitting don't spend an extra read past the end.
-                available = remaining - reserved
                 probe_number = first + (available - 1 if 2 <= available <= count else 1)
                 probe, end = fetch(probe_number, small)
                 if end < first or end > tail:

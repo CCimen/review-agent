@@ -586,9 +586,8 @@ def claim_next_delivery(
                )
         """
     ).fetchone()
-    # Fence expired workers before admitting the next request. A heartbeat
-    # may still be committing, so a timestamp alone cannot clear the barrier.
-    # SKIP LOCKED leaves those rows busy until a later claim or sweep.
+    # An expired delivery still blocks its target until recovery commits.
+    # SKIP LOCKED leaves busy rows for the next claim or sweep.
     if claim is not None and claim[1]:
         recover_expired_deliveries(connection, limit=8, actor=owner, return_deliveries=False)
     with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
@@ -656,41 +655,6 @@ def claim_next_delivery(
             (owner, lease_duration),
         ).fetchone()
     return _delivery(row) if row is not None else None
-
-
-def heartbeat_delivery(
-    connection: psycopg.Connection[TupleRow],
-    *,
-    delivery_id: int,
-    lease_owner: str,
-    lease_generation: int,
-    lease_duration: timedelta,
-) -> WebhookDelivery:
-    """Extend one exact unexpired processing lease."""
-    _require_transaction(connection)
-    resolved_id = _integer(delivery_id, field="delivery_id", minimum=1)
-    owner = _actor(lease_owner, field="lease_owner")
-    generation = _integer(lease_generation, field="lease_generation", minimum=1)
-    if lease_duration <= timedelta(0):
-        raise WebhookDeliveryError("lease_duration must be positive")
-    with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
-        row = cursor.execute(
-            f"""
-            UPDATE review_agent.github_webhook_deliveries
-            SET lease_expires_at = statement_timestamp() + %s,
-                last_heartbeat_at = statement_timestamp()
-            WHERE id = %s
-              AND status = 'processing'
-              AND lease_owner = %s
-              AND lease_generation = %s
-              AND lease_expires_at > statement_timestamp()
-            RETURNING {_DELIVERY_COLUMNS}
-            """,
-            (lease_duration, resolved_id, owner, generation),
-        ).fetchone()
-    if row is None:
-        raise DeliveryLeaseLost(get_delivery(connection, resolved_id))
-    return _delivery(row)
 
 
 def finish_delivery(

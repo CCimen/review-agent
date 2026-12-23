@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
@@ -63,7 +64,7 @@ class WebhookDeliveryConfig:
     job_max_attempts: int
     active_job_limit: int
     contract_environment: Mapping[str, str] = field(repr=False, compare=False)
-    # Provider authorization and snapshot reads fit inside this lease.
+    # A stalled gateway must not keep an overlapping request blocked indefinitely.
     lease_duration: timedelta = timedelta(minutes=5)
     retry_delay: timedelta = timedelta(seconds=30)
     capacity_retry_delay: timedelta = timedelta(minutes=5)
@@ -585,6 +586,21 @@ class WebhookDeliveryProcessor:
             job_id=admitted.job.job.id,
         )
 
+    @contextmanager
+    def _feedback_transaction(
+        self, delivery: webhook_deliveries.WebhookDelivery, lease_owner: str
+    ) -> Iterator[psycopg.Connection[TupleRow]]:
+        with self._postgres.transaction() as connection:
+            yield connection
+            # Roll back even a replayable outcome if this attempt lost its lease
+            # while waiting for authorization or a publication lock.
+            webhook_deliveries.require_live_delivery(
+                connection,
+                delivery_id=delivery.id,
+                lease_owner=lease_owner,
+                lease_generation=delivery.lease_generation,
+            )
+
     def _process_feedback(
         self,
         delivery: webhook_deliveries.WebhookDelivery,
@@ -615,7 +631,7 @@ class WebhookDeliveryProcessor:
             try:
                 command = restore_review_feedback_command(payload.get("command"))
                 result = review_feedback.record_feedback(
-                    self._postgres,
+                    self._feedback_transaction(delivery, lease_owner),
                     event_id=f"github:issue-comment:{authorized.comment_id}",
                     repository=authorized.repository,
                     pr_number=authorized.pr_number,

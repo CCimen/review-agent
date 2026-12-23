@@ -136,19 +136,62 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan.unassigned, ("c/migration.sql", "c/reader.py"))
 
-    def test_a_small_migration_fits_in_a_gap_a_larger_one_cannot_use(self) -> None:
-        files = [
-            ("a.py", 20_000), ("b.py", 10_000), ("c.py", 5_000),
-            ("d.py", 20_000), ("e.py", 2_000),
+    def test_a_shorter_migration_first_plan_must_catch_up_after_filling_gaps(self) -> None:
+        tail = [
+            ("b.py", 10_000), ("c.py", 5_000), ("d.py", 20_000), ("e.py", 2_000),
             ("migrations/1.sql", 20_000), ("migrations/2.sql", 2_000),
         ]
 
+        def plan(*first: tuple[str, int]) -> review_domain.ReviewPartPlan:
+            return review_domain.plan_review_parts(
+                reversed([*first, *tail]), part_target=15_000, part_limit=20_000, max_parts=2
+            )
+
+        # Both plans fit four files after filling gaps. Keep both migrations.
+        equal = plan(("a.py", 20_000))
+        self.assertEqual(
+            equal.parts, (("migrations/1.sql",), ("migrations/2.sql", "b.py", "c.py"))
+        )
+        self.assertEqual(equal.unassigned, ("a.py", "d.py", "e.py"))
+
+        # At the same size, two smaller files make path order cover five.
+        shorter = plan(("a.py", 10_000), ("aa.py", 10_000))
+        self.assertEqual(
+            shorter.parts, (("a.py", "aa.py"), ("b.py", "c.py", "migrations/2.sql"))
+        )
+        self.assertEqual(shorter.unassigned, ("d.py", "e.py", "migrations/1.sql"))
+
+    def test_a_priority_tie_before_filling_can_still_gain_a_migration(self) -> None:
         plan = review_domain.plan_review_parts(
-            reversed(files), part_target=15_000, part_limit=20_000, max_parts=2
+            [("a.py", 5_000), ("migrations/1.sql", 10_000),
+             ("migrations/2.sql", 11_000), ("migrations/3.sql", 6_000)],
+            part_target=15_000, part_limit=20_000, max_parts=1,
+        )
+        self.assertEqual(plan.parts, (("migrations/1.sql", "migrations/3.sql"),))
+
+    def test_catching_up_cannot_trade_away_a_migration_that_fit_a_gap(self) -> None:
+        files = [
+            ("a.py", 12_000), ("ab.py", 100), ("ac.py", 100),
+            ("b.py", 14_000), ("bb.py", 100),
+            ("migrations/1.sql", 10_000), ("migrations/2.sql", 6_500),
+            ("migrations/3.sql", 10_000), ("migrations/4.sql", 6_500),
+            ("migrations/5.sql", 4_000),
+        ]
+
+        plan = review_domain.plan_review_parts(
+            files, part_target=15_000, part_limit=20_000, max_parts=2
         )
 
-        self.assertEqual(plan.parts, (("a.py",), ("b.py", "c.py", "migrations/2.sql")))
-        self.assertEqual(plan.unassigned, ("d.py", "e.py", "migrations/1.sql"))
+        # The alternative fits seven files, but loses the fifth migration.
+        self.assertEqual(
+            plan.parts, (("a.py", "ab.py", "ac.py", "migrations/5.sql"), ("b.py", "bb.py"))
+        )
+
+        # Without the fifth migration, the seven-file plan is a strict gain.
+        more = review_domain.plan_review_parts(
+            files[:-1], part_target=15_000, part_limit=20_000, max_parts=2
+        )
+        self.assertEqual(more.unassigned, ("a.py", "b.py"))
 
     def test_gap_filling_reserves_room_for_path_metadata(self) -> None:
         long_path = "d/" + "x" * 495 + ".py"

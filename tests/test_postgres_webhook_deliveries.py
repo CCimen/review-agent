@@ -117,13 +117,6 @@ class PostgreSQLWebhookDeliveryTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(claimed)
                 assert claimed is not None
-                heartbeat = webhook_deliveries.heartbeat_delivery(
-                    connection,
-                    delivery_id=claimed.id,
-                    lease_owner="webhook-worker-1",
-                    lease_generation=claimed.lease_generation,
-                    lease_duration=timedelta(minutes=2),
-                )
                 live = webhook_deliveries.require_live_delivery(
                     connection,
                     delivery_id=claimed.id,
@@ -155,20 +148,15 @@ class PostgreSQLWebhookDeliveryTests(unittest.TestCase):
                     actor="processor:webhook-worker-1",
                 )
                 with self.assertRaises(webhook_deliveries.DeliveryLeaseLost):
-                    webhook_deliveries.heartbeat_delivery(
+                    webhook_deliveries.require_live_delivery(
                         connection,
                         delivery_id=claimed.id,
                         lease_owner="webhook-worker-1",
                         lease_generation=claimed.lease_generation,
-                        lease_duration=timedelta(minutes=1),
                     )
 
-        self.assertIsNotNone(heartbeat.lease_expires_at)
-        self.assertEqual(live.id, claimed.id)
+        self.assertEqual(live, claimed)
         self.assertIsNotNone(claimed.lease_expires_at)
-        assert heartbeat.lease_expires_at is not None
-        assert claimed.lease_expires_at is not None
-        self.assertGreater(heartbeat.lease_expires_at, claimed.lease_expires_at)
         self.assertEqual(finished.status, webhook_deliveries.DeliveryStatus.ACCEPTED)
         self.assertIsNone(finished.normalized_payload)
         self.assertEqual(finished.completed_by, "processor:webhook-worker-1")

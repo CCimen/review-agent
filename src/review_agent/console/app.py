@@ -343,7 +343,9 @@ def create_app(
         The team grouping uses current ownership. The admission_team grouping uses
         the team ID recorded at admission and its current name, with an unknown
         group for missing IDs. Null token totals mean no usage was reported.
-        Reported and started attempts show coverage.
+        Job attempts count worker leases. Model starts count registered sessions.
+        A reported model start has a token report for the same job and lease.
+        Older reports may lack a recorded start.
         """
         try:
             return console_application.usage(

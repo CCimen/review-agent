@@ -557,7 +557,9 @@ export interface paths {
          *     The team grouping uses current ownership. The admission_team grouping uses
          *     the team ID recorded at admission and its current name, with an unknown
          *     group for missing IDs. Null token totals mean no usage was reported.
-         *     Reported and started attempts show coverage.
+         *     Job attempts count worker leases. Model starts count registered sessions.
+         *     A reported model start has a token report for the same job and lease.
+         *     Older reports may lack a recorded start.
          */
         get: operations["usage_api_usage_get"];
         put?: never;
@@ -2760,6 +2762,8 @@ export interface components {
             is_latest: boolean;
             /** Recovered */
             recovered: boolean;
+            /** Model Connection Paused */
+            model_connection_paused: boolean | null;
             /** Quota Wait Until */
             quota_wait_until: string | null;
             /** Next Attempt At */
@@ -4667,6 +4671,10 @@ export interface components {
             requester_count: number;
             /** Unknown Requester Requests */
             unknown_requester_requests: number;
+            /** Model Starts */
+            model_starts: number;
+            /** Reported Model Starts */
+            reported_model_starts: number;
             /** Key */
             key: string;
             /** Label */
@@ -4702,6 +4710,10 @@ export interface components {
             requester_count: number;
             /** Unknown Requester Requests */
             unknown_requester_requests: number;
+            /** Model Starts */
+            model_starts: number;
+            /** Reported Model Starts */
+            reported_model_starts: number;
             /** Groups */
             groups: number;
         };

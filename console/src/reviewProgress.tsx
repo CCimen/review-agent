@@ -131,10 +131,11 @@ export function ReviewResult({ item }: { item: HistoryItem }) {
             : number.format(item.findings_count)}{" "}
           finding{item.findings_count === 1 ? "" : "s"}
         </Text>
-      ) : item.recovered ? (
-        <Text type="supporting">Later review published</Text>
       ) : null}
-      {!item.recovered && <ReviewProgress item={item} />}
+      <ReviewProgress item={item} />
+      {item.recovered && (
+        <Text type="supporting">Later review published</Text>
+      )}
       <ReviewUsageSummary usage={item.usage} />
     </VStack>
   );

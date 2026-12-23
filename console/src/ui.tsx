@@ -16,7 +16,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Check, Copy as CopyIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, type SetURLSearchParams } from "react-router-dom";
 import { APIError } from "./api";
 
 export function dateTimeValue(date: Date): ISODateTimeString {
@@ -92,8 +92,19 @@ export function useLiveSearch(
 
 export type ReportPeriod = { days: string } | { start: string; end: string };
 
+// Both lists require an exact owner/name. Empty clears the filter, null keeps it.
+export function repositoryFilter(draft: string) {
+  const value = draft.trim();
+  return !value || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)
+    ? value
+    : null;
+}
+
 export function useFilters() {
-  const [params, setParams] = useSearchParams();
+  return reportFilters(...useSearchParams());
+}
+
+export function reportFilters(params: URLSearchParams, setParams: SetURLSearchParams) {
   const days = [7, 30, 90].includes(Number(params.get("days")))
     ? Number(params.get("days"))
     : 30;
@@ -114,8 +125,11 @@ export function useFilters() {
       next.delete("end");
     }
     if (values.start || values.end) next.delete("days");
-    for (const [key, value] of Object.entries(values))
+    for (const [key, draft] of Object.entries(values)) {
+      const value = key === "repository" ? repositoryFilter(draft) : draft;
+      if (value === null) return;
       value ? next.set(key, value) : next.delete(key);
+    }
     setParams(next, { preventScrollReset: true, ...options });
   };
   return { params, period, update };

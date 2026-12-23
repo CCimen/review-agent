@@ -40,6 +40,7 @@ from review_agent.github.gateway_client import (  # noqa: E402
 )
 from review_agent.github.publication import GitHubIssueCommentGateway  # noqa: E402
 from review_agent.postgres import (  # noqa: E402
+    feedback as postgres_feedback,
     github_app,
     deployment_settings,
     review_runs as postgres_review_runs,
@@ -1002,13 +1003,38 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         )
         self.assertEqual(len(self.feedback_github.comments), 1)
 
-    def test_reclaimed_feedback_rejects_late_authorization_before_recording(self) -> None:
+    def register_feedback(self) -> int:
         self.enable_repository()
         payload = self.review_payload()
         comment = payload["comment"]
         assert isinstance(comment, dict)
         comment["body"] = "/review false-positive F2 because Already checked."
-        delivery_id = self.register("issue_comment", payload)
+        return self.register("issue_comment", payload)
+
+    def assert_feedback_rolled_back(self) -> None:
+        late = self.processor().process_next(lease_owner="worker")
+        self.assertEqual(late.reason if late else None, "delivery_lease_lost")
+        with self.runtime.transaction() as connection:
+            recorded = connection.execute("SELECT outcome FROM review_agent.processed_feedback_events")
+            self.assertIsNone(recorded.fetchone())
+        self.assertFalse(self.feedback_github.comments or self.feedback_github.reactions)
+
+    def test_feedback_expiring_after_recording_rolls_back_before_acknowledgement(self) -> None:
+        delivery_id = self.register_feedback()
+        complete = postgres_feedback.complete_event
+
+        def expire_after_write(connection: psycopg.Connection, **values: Any) -> None:
+            complete(connection, **values)
+            connection.execute(
+                "UPDATE review_agent.github_webhook_deliveries "
+                "SET lease_expires_at = clock_timestamp() WHERE id = %s", (delivery_id,)
+            )
+
+        with patch.object(postgres_feedback, "complete_event", expire_after_write):
+            self.assert_feedback_rolled_back()
+
+    def test_reclaimed_feedback_rejects_late_authorization_before_recording(self) -> None:
+        delivery_id = self.register_feedback()
         authorize = ReviewGitHubGateway.authorize_feedback_delivery
 
         def delayed_feedback(gateway: ReviewGitHubGateway, **lease: Any) -> object:
@@ -1026,14 +1052,10 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             return authorized
 
         with patch.object(ReviewGitHubGateway, "authorize_feedback_delivery", delayed_feedback):
-            late = self.processor().process_next(lease_owner="worker")
-        self.assertEqual(late.reason if late else None, "delivery_lease_lost")
+            self.assert_feedback_rolled_back()
         with self.runtime.transaction() as connection:
-            recorded = connection.execute("SELECT outcome FROM review_agent.processed_feedback_events")
-            self.assertIsNone(recorded.fetchone())
             live = webhook_deliveries.get_delivery(connection, delivery_id)
         self.assertEqual((live.status, live.lease_generation), ("processing", 2))
-        self.assertFalse(self.feedback_github.comments or self.feedback_github.reactions)
 
     def test_invalid_feedback_gets_confused_without_opening_feedback_state(self) -> None:
         self.enable_repository()

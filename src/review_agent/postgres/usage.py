@@ -165,6 +165,8 @@ def usage(
         "offset": offset,
         "limit": limit + 1,
     }
+    # A generic plan can underestimate the filtered cohort and choose a costly
+    # nested loop. Plan both queries for the current filters on every call.
     with connection.cursor(row_factory=class_row(UsageTotals)) as cursor:
         totals = cursor.execute(
             requests
@@ -173,6 +175,7 @@ def usage(
             )
             + matching,
             parameters,
+            prepare=False,
         ).fetchone()
     assert totals is not None
     with connection.cursor(row_factory=class_row(UsageRow)) as cursor:
@@ -196,6 +199,7 @@ def usage(
                 LIMIT %(limit)s OFFSET %(offset)s
             """).format(sort=sql.Identifier(sort)),
             parameters,
+            prepare=False,
         ).fetchall()
     return UsageReport(
         now, start, end, dimension, sort, totals, tuple(rows[:limit]), len(rows) > limit

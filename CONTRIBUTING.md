@@ -42,6 +42,11 @@ then builds the frontend. After an intentional API change, regenerate them with
 `npm --prefix console run generate`. Authentication tests use the disposable
 PostgreSQL environment in `check_postgres_schema.sh`.
 
+After building the admin console, run the browser checks against local Chrome
+with `CHROME="$(command -v google-chrome)" npm --prefix console run test:browser`.
+Set `CHROME` to the browser executable on other platforms. The checks use the
+built client and simulated API responses. No running server or key is needed.
+
 Repository rulesets should require the stable `CI / required` check. That check
 passes only after four jobs succeed: `Python fast`, `PostgreSQL contract`,
 `Image smoke` and `Dependency vulnerabilities`.

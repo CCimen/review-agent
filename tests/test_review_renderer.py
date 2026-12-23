@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -605,8 +606,6 @@ class ReviewRendererTests(unittest.TestCase):
         )
 
     def test_long_locations_split_copyable_briefs_between_whole_findings(self) -> None:
-        from urllib.parse import quote
-
         from review_agent.publication.partition import (
             publication_content_budget,
             split_publication_body,
@@ -617,7 +616,7 @@ class ReviewRendererTests(unittest.TestCase):
         findings = [
             self.finding(
                 local_reference=f"F{i}", fingerprint=f"{i:064x}",
-                path=path, evidence="界" * 900,
+                path=path, evidence="界" * 900, impact="界" * 700,
             )
             for i, path in enumerate(paths, 1)
         ]
@@ -637,9 +636,12 @@ class ReviewRendererTests(unittest.TestCase):
         joined = "\n".join(part.body for part in parts)
         self.assertEqual(joined.count("**Next:**"), 1)
         self.assertGreater(joined.count("Copyable fix brief for a coding agent"), 1)
-        for path in paths:
-            location = f"Location (percent-encoded path): {quote(path, safe='/')}:12\n"
-            self.assertEqual(joined.count(location), 1)
+        prefix = "Location (percent-encoded path): "
+        locations = [
+            unquote(line.removeprefix(prefix)) for line in joined.splitlines()
+            if line.startswith(prefix)
+        ]
+        self.assertEqual(locations, [f"{path}:12" for path in paths])
         for part in parts:
             self.assertLessEqual(len(part.body.encode()), DEFAULT_PUBLISH_MAX_BYTES)
             self.assertEqual(part.body.count("<details>"), part.body.count("</details>"))
@@ -904,6 +906,9 @@ class ReviewRendererTests(unittest.TestCase):
             "a.py%20": "a.py%2520",
             "a\u200b.py": "a%E2%80%8B.py",
             "a  b.py": "a%20%20b.py",
+            "  läs mer/例  ": "%20%20läs mer/例%20%20",
+            "🙂\t[\u200b%]\u202e.py": "🙂%09%5B%E2%80%8B%25%5D%E2%80%AE.py",
+            "a\n```<&>.py": "a%0A%60%60%60%3C%26%3E.py",
         }
         for path, label in paths.items():
             with self.subTest(path=path):
@@ -912,8 +917,8 @@ class ReviewRendererTests(unittest.TestCase):
                     findings=[self.finding(path=path, line=7)], closed=[], still_present=[],
                     partially_resolved=[], new_refs=[], not_checked_refs=[], coverage=self.coverage(),
                 ).markdown
-                self.assertIn(f"`{label}:7`", rendered)
-                self.assertIn(f"/{label}#L7", rendered)
+                url = f"https://github.com/org/repo/blob/{'a' * 40}/{quote(path, safe='/')}#L7"
+                self.assertIn(f"[`{label}:7`]({url})", rendered)
                 prefix = "Location" if label == path else "Location (percent-encoded path)"
                 self.assertIn(f"{prefix}: {label}:7\n", rendered)
 

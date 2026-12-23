@@ -242,10 +242,19 @@ def inline_code(value: Any, *, maximum: int = 800) -> str:
 
 
 def _display_path(path: str) -> str:
-    """Keep Markdown and the copied location reversible, including literal percent signs."""
-    if not path.isprintable() or path != " ".join(path.split()):
-        return urllib.parse.quote(path, safe="/")
-    return re.sub(r"[%&<>`\[\]]", lambda match: urllib.parse.quote(match[0]), path)
+    """Keep readable text intact and escape each unsafe character exactly once."""
+    reserved = "%&<>`[]"
+    if not path.isprintable() or any(char in path for char in reserved):
+        escapes = {
+            ord(char): urllib.parse.quote(char)
+            for char in set(path)
+            if char in reserved or not char.isprintable()
+        }
+        path = path.translate(escapes)
+    # Markdown can collapse runs of spaces or strip them at either end.
+    if " " in path:
+        return re.sub(r" {2,}|^ | \Z", lambda match: urllib.parse.quote(match[0]), path)
+    return path
 
 
 def source_link(

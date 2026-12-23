@@ -533,11 +533,13 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Migrations 040 and 041
+#### Migrations 040 through 043
 
 Drain review and publication work and stop all application writers, including
-the GitHub App workers. Apply both migrations in order and upgrade all
-services to the same revision before resuming work.
+the GitHub App workers. Apply migrations 040 through 043 in order. Upgrade all
+services to the same revision before resuming work. Start the new GitHub gateway
+before the workers and publisher. An older gateway cannot restore a cancelled
+check after an interrupted GitHub response.
 
 Migration 040 links each retained run to its original request and recovers
 unambiguous promotions of automatic documentation reviews. Older shared
@@ -545,6 +547,11 @@ comments without a stored link cannot be recovered. Redelivering one under
 a new delivery ID can start a review of a later commit. Migration 041 indexes
 unresolved reruns. Follow the [rollback boundary](#rollback-boundary) after
 the request migration.
+
+Migration 042 gives each new job claim its own source credentials. If a
+lease expires, the worker can reclaim the job through normal recovery.
+With migration 043, the publisher obtains a grant for each pending historical
+comment rewrite on its first attempt. A successful rewrite retires the grant.
 
 #### 0.5.0-rc.1 to 0.5.0-rc.2
 

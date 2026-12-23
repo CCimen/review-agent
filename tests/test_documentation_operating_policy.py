@@ -334,6 +334,52 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             with self.assertRaises(team_access.ResourceNotFound):
                 pending.result(timeout=3)
 
+    def test_assignment_requires_a_fresh_preview_after_either_name_changes(self) -> None:
+        repository_id = self.repositories[2]
+        url = f"/api/repository-ownership/{repository_id}"
+
+        def preview():
+            return self.client.get(
+                url + "/preview", params={"destination_team_id": self.other}
+            ).json()
+
+        def assign(revision: str):
+            return self.client.put(
+                url,
+                json={
+                    "team_id": self.other,
+                    "expected_team_id": None,
+                    "expected_documentation_revision": revision,
+                    "reason": "Assign",
+                },
+            )
+
+        original = preview()
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            registry.ensure_repository(
+                connection,
+                registry.RepositoryDefinition(
+                    provider="github", provider_repository_id=932, full_name="example/new"
+                ),
+            )
+        self.assertEqual(assign(original["revision"]).status_code, 409)
+        renamed = preview()
+        self.assertEqual(renamed["repository"], "example/new")
+        team_url = f"/api/teams/{self.other}"
+        response = self.client.patch(
+            team_url,
+            json={
+                "name": "Billing",
+                "expected_revision": self.client.get(team_url).json()["revision"],
+                "reason": "Rename team",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(assign(renamed["revision"]).status_code, 409)
+        current = preview()
+        self.assertEqual(current["destination_team_name"], "Billing")
+        self.assertEqual(assign(current["revision"]).status_code, 204)
+
     def test_material_ownership_change_requires_current_mode_preview(self) -> None:
         repository_id = self.repositories[0]
         self.save_team("automatic", team_id=self.other)

@@ -70,6 +70,7 @@ class TeamDocumentationPolicy:
 @dataclass(frozen=True, slots=True)
 class OwnershipDocumentationPreview:
     repository_id: int
+    repository: str
     previous_team_id: int | None
     destination_team_id: int | None
     destination_team_name: str | None
@@ -420,6 +421,7 @@ def ownership_preview(
     default_route = (1, None, None, None, None)
     return OwnershipDocumentationPreview(
         repository_id=repository_id,
+        repository=before.repository,
         previous_team_id=before.team_id,
         destination_team_id=destination_team_id,
         destination_team_name=target_name,
@@ -446,7 +448,12 @@ def ownership_preview(
             else default_route
         ),
         revision=_revision(
-            before.revision, destination_team_id, target_revision, accounts
+            before.revision,
+            before.repository,
+            destination_team_id,
+            target_name,
+            target_revision,
+            accounts,
         ),
     )
 

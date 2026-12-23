@@ -241,10 +241,8 @@ function Repositories({ current }: { current: Account }) {
               <Link to={`/teams/${repo.team_id}?team_id=${repo.team_id}`}>
                 {repo.team_name}
               </Link>
-            ) : isAdmin(current.role) ? (
-              <Link
-                to={`/teams?${new URLSearchParams({ assign_repository: String(repo.repository_id), repository_name: repo.repository })}`}
-              >
+            ) : isAdmin(current.role) && Number.isSafeInteger(repo.repository_id) ? (
+              <Link to={`/teams?assign_repository=${repo.repository_id}`}>
                 Assign to a team
               </Link>
             ) : (

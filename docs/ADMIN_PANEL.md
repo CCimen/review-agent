@@ -195,10 +195,14 @@ If a repository was renamed while its request was pending, withdraw the request
 and submit the current name. Owned repositories keep their identity through the
 GitHub repository ID.
 
-Owners and admins use **Repositories → Assign team** for unassigned repositories,
-and can transfer a repository to another team or remove it from a team. A
-transfer moves access to its retained reviews to the new team. Removal disables
-reviews and detaches ownership; history stays available to platform roles.
+Owners and admins use **Repositories → Assign to a team** for unassigned
+repositories. Check the repository and destination team in the confirmation.
+Both names come from the server. If either changes before you confirm, refresh
+the preview and check the new names. Reload open console tabs after upgrading.
+
+Transferring ownership moves access to retained reviews to the new team.
+Removing a repository from a team disables reviews and detaches ownership.
+History stays available to platform roles.
 
 ### Who can request reviews
 

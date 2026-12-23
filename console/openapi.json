@@ -12512,6 +12512,10 @@
             "type": "integer",
             "title": "Repository Id"
           },
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
           "previous_team_id": {
             "anyOf": [
               {
@@ -12571,6 +12575,7 @@
         "type": "object",
         "required": [
           "repository_id",
+          "repository",
           "previous_team_id",
           "destination_team_id",
           "destination_team_name",

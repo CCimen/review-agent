@@ -903,24 +903,21 @@ function RepositoryDocumentationEditor({
   );
 }
 
-export function OwnershipDocumentationAction({
-  repositoryId,
-  destinationTeamId,
-  expectedTeamId,
-  label,
-  description,
-  done,
-  width,
-}: {
+type OwnershipAction = {
   repositoryId: number;
   destinationTeamId: number;
   expectedTeamId: number | null;
   label: string;
-  description: string;
-  done?: () => void;
+  done: (confirmed: OwnershipPreview) => void;
   width?: string;
-}) {
+};
+
+export function OwnershipDocumentationAction(props: OwnershipAction) {
+  const { repositoryId, destinationTeamId, expectedTeamId, label, width } = props;
   const [open, setOpen] = useState(false);
+  if ([repositoryId, destinationTeamId, expectedTeamId].some(
+    (id) => id !== null && (!Number.isSafeInteger(id) || id < 1),
+  )) return <Text>Cannot verify the repository or team ID.</Text>;
   return (
     <VStack gap={3}>
       <HStack gap={3}>
@@ -934,14 +931,10 @@ export function OwnershipDocumentationAction({
       {open && (
         <OwnershipDocumentationConfirmation
           key={`${repositoryId}:${destinationTeamId}`}
-          repositoryId={repositoryId}
-          destinationTeamId={destinationTeamId}
-          expectedTeamId={expectedTeamId}
-          label={label}
-          description={description}
-          done={() => {
+          {...props}
+          done={(confirmed) => {
             setOpen(false);
-            done?.();
+            props.done(confirmed);
           }}
           cancel={() => setOpen(false)}
         />
@@ -955,18 +948,9 @@ function OwnershipDocumentationConfirmation({
   destinationTeamId,
   expectedTeamId,
   label,
-  description,
   done,
   cancel,
-}: {
-  repositoryId: number;
-  destinationTeamId: number;
-  expectedTeamId: number | null;
-  label: string;
-  description: string;
-  done: () => void;
-  cancel: () => void;
-}) {
+}: OwnershipAction & { cancel: () => void }) {
   const scope = useScope();
   const refresh = usePolicyRefresh();
   const [stale, setStale] = useState(false);
@@ -985,37 +969,44 @@ function OwnershipDocumentationConfirmation({
         ),
         signal,
       ),
+    refetchInterval: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const save = useMutation({
-    mutationFn: () =>
+    networkMode: "always",
+    mutationFn: (confirmed: OwnershipPreview) =>
       write(scope.path(`/api/repository-ownership/${repositoryId}`), "PUT", {
         team_id: destinationTeamId,
         expected_team_id: expectedTeamId,
-        expected_documentation_revision: query.data!.revision,
+        expected_documentation_revision: confirmed.revision,
         reason: label,
       } satisfies components["schemas"]["RepositoryAssignment"]),
-    onSuccess: async () => {
-      await refresh();
-      done();
-    },
+    onSuccess: () => void refresh(),
     onError: (error) => {
       if (error instanceof APIError && error.status === 409) setStale(true);
     },
   });
-  const ownershipChanged =
-    query.data !== undefined && query.data.previous_team_id !== expectedTeamId;
+  const preview = save.isPending ? save.variables : query.data;
+  const verified = preview?.repository_id === repositoryId &&
+    preview.destination_team_id === destinationTeamId &&
+    Boolean(preview.repository?.trim() && preview.destination_team_name?.trim() && preview.revision);
+  const ownershipChanged = preview && preview.previous_team_id !== expectedTeamId;
+  const canSave = verified && !ownershipChanged && !stale &&
+    !query.isError && !query.isFetching && !save.isPending;
   return (
     <Form
       onSubmit={(event) => {
         event.preventDefault();
-        if (query.data && !stale && !ownershipChanged && !query.isFetching)
-          save.mutate();
+        // A late response must not close a different assignment after navigation.
+        if (canSave) save.mutate(preview, { onSuccess: (_, confirmed) => done(confirmed) });
       }}
     >
       <VStack gap={3}>
-        <Text as="p">{description}</Text>
         <Freshness query={query} interval={false} />
+        {preview && !verified && (
+          <Text role="alert">Cannot verify the repository or destination team. Reload before assigning.</Text>
+        )}
         {ownershipChanged && (
           <Banner
             status="warning"
@@ -1023,18 +1014,22 @@ function OwnershipDocumentationConfirmation({
             description="Close this preview and reopen the repository from its current owning team before moving it again."
           />
         )}
-        {query.data && (
+        {verified && (
           <>
+            <Text as="p" wordBreak="break-word">
+              Move {preview.repository} and its history to {preview.destination_team_name}.
+              {expectedTeamId !== null && " The current team will lose access."}
+            </Text>
             <MetadataList columns="single" label={{ position: "top" }}>
               <MetadataListItem label="Documentation reviews now">
-                <EffectiveMode mode={query.data.before} />
+                <EffectiveMode mode={preview.before} />
               </MetadataListItem>
               <MetadataListItem label="After assignment">
-                <EffectiveMode mode={query.data.after} />
+                <EffectiveMode mode={preview.after} />
               </MetadataListItem>
             </MetadataList>
             <Text as="p">
-              {query.data.account_policy_changed
+              {preview.account_policy_changed
                 ? "The destination team's model and account policy will apply to new requests."
                 : "The model and account policy stays the same."}
             </Text>
@@ -1069,14 +1064,7 @@ function OwnershipDocumentationConfirmation({
             label={label}
             type="submit"
             variant="primary"
-            isDisabled={
-              !query.data ||
-              query.isFetching ||
-              query.isError ||
-              stale ||
-              ownershipChanged ||
-              save.isPending
-            }
+            isDisabled={!canSave}
             isLoading={save.isPending}
           />
           <Button label="Cancel" isDisabled={save.isPending} onClick={cancel} />

@@ -264,17 +264,11 @@ export function TeamsPage() {
   const requestedRepository = params.get("assign_repository") ?? "";
   const assignRepository =
     isAdmin(scope.current.role) &&
-    /^[1-9]\d{0,18}$/.test(requestedRepository)
-      ? requestedRepository
+    /^[1-9]\d{0,18}$/.test(requestedRepository) &&
+    Number.isSafeInteger(Number(requestedRepository))
+      ? Number(requestedRepository)
       : null;
-  const repositoryName =
-    params.get("repository_name") ?? `Repository #${assignRepository}`;
-  // Confirming an assignment cleared the mode and left the page looking as
-  // it did before, with a count in the table as the only evidence it worked.
-  const [assigned, setAssigned] = useState<{
-    repository: string;
-    team: string;
-  } | null>(null);
+  const [assigned, setAssigned] = useState<string | null>(null);
   function clearAssignment() {
     const next = new URLSearchParams(params);
     next.delete("assign_repository");
@@ -290,16 +284,13 @@ export function TeamsPage() {
     if (!assignRepository) return null;
     return (
       <OwnershipDocumentationAction
+        key={assignRepository}
         label="Assign to this team"
-        repositoryId={Number(assignRepository)}
+        repositoryId={assignRepository}
         destinationTeamId={team.id}
         expectedTeamId={null}
-        // The banner above already says what assignment moves, and
-        // this confirmation opens inside a table cell, so it names
-        // the pair being joined rather than restating the rule.
-        description={`Move ${repositoryName} to ${team.name}.`}
-        done={() => {
-          setAssigned({ repository: repositoryName, team: team.name });
+        done={(confirmed) => {
+          setAssigned(`${confirmed.repository} now belongs to ${confirmed.destination_team_name}`);
           clearAssignment();
         }}
       />
@@ -426,10 +417,10 @@ export function TeamsPage() {
           label="Repository requests"
         />
       </TabList>
-      {assigned ? (
+      {assigned && !assignRepository ? (
         <Banner
           status="success"
-          title={`${assigned.repository} now belongs to ${assigned.team}`}
+          title={assigned}
           description="Its retained review history moved with it."
           collapsible={false}
           isDismissable
@@ -439,7 +430,7 @@ export function TeamsPage() {
       {assignRepository ? (
         <Banner
           status="info"
-          title={`Assigning ${repositoryName}`}
+          title={`Assigning repository #${assignRepository}`}
           description="Pick its owning team below. This moves the retained review history; GitHub grants and review activation stay as they are."
           collapsible={false}
         >
@@ -895,7 +886,6 @@ function TeamRepositories({
                     repositoryId={repo.repository_id}
                     destinationTeamId={Number(destination)}
                     expectedTeamId={team.id}
-                    description={`Move ${repo.repository} and its history to ${destinations.data?.items.find((item) => String(item.id) === destination)?.name ?? "the selected team"}. ${team.name} will lose access.`}
                     width="100%"
                     done={() => {
                       setMoving(null);

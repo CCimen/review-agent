@@ -217,8 +217,10 @@ def assign(
     require_admin(scope)
     deployment_settings.lock(connection)
     require_team(connection, scope, team_id)
+    # Registry renames do not take the console's access lock.
     repository = connection.execute(
-        "SELECT id FROM review_agent.repositories WHERE id = %s", (repository_id,)
+        "SELECT id FROM review_agent.repositories WHERE id = %s FOR NO KEY UPDATE",
+        (repository_id,),
     ).fetchone()
     if repository is None:
         raise ResourceNotFound()
@@ -235,7 +237,7 @@ def assign(
         and preview.revision != expected_documentation_revision
     ):
         raise TeamConflict(
-            "Documentation policy or account routing changed. Refresh the ownership preview."
+            "The repository, destination team or review policy changed. Refresh the ownership preview."
         )
     if previous_team == team_id:
         return

@@ -1,0 +1,187 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { chromium } = require("playwright-core");
+const dist = path.resolve(__dirname, "../dist");
+const { properties } = require("../openapi.json").components.schemas.DeploymentSettings;
+const defaults = Object.fromEntries(Object.entries(properties).map(([k, v]) => [k, v.default]));
+
+async function verify(browser, width) {
+  const touch = width < 768;
+  const page = await browser.newPage({
+    viewport: { width, height: 850 }, hasTouch: touch, isMobile: touch,
+    reducedMotion: "reduce", baseURL: "http://console.test",
+  });
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(theme => localStorage.setItem("review-agent.theme", theme), touch ? "dark" : "light");
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  const team = { id: 1, name: "Platform", role: "maintainer", revision: 1, repository_count: 1 };
+  const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
+    revision: 2, max_concurrency: 4, allowed_routes: [] };
+  const assigned = { ...shared, revision: 3, max_concurrency: 1 };
+  let dedicated = { ...shared, id: 2, name: "Dedicated", team_id: 1, runtime_key: "dedicated", revision: 7 };
+  let policy = { team_id: 1, connection: shared, connection_id: null, revision: 5, max_concurrency: 4,
+    provider: null, model: null, reasoning_effort: null, effective_provider: "openai-codex",
+    effective_model: "example", effective_reasoning_effort: "high" };
+  const puts = [];
+  let logouts = 0;
+  const settings = { ...defaults, model_provider: "openai-codex", model: "original" };
+  const connection = { ...shared, accounts: [], can_configure: true,
+    allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
+  const models = [
+    { provider: "openai-codex", model: "original" },
+    { provider: "anthropic", model: "replacement" },
+  ];
+  const writes = [];
+  await page.route("**/*", route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== "http://console.test") return route.abort();
+    const api = url.pathname;
+    if (api.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, api) });
+    if (!api.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
+    if (api === "/api/auth/logout" && req.method() === "POST") logouts++;
+    if (api === "/api/me" && logouts) return route.fulfill({ status: 401, json: {} });
+    if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
+      puts.push(req.postDataJSON());
+      if (puts.length === 1) {
+        dedicated = { ...dedicated, revision: 8, max_concurrency: 2 };
+        return route.fulfill({ status: 409, json: { detail: "Connection changed" } });
+      }
+      policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6 };
+    }
+    if (api === "/api/settings" && req.method() === "PUT") {
+      Object.assign(settings, req.postDataJSON().settings);
+      writes.push([settings.model_provider, settings.model]);
+      return route.fulfill({ json: { id: 2, settings } });
+    }
+    if (api === "/api/model-connections/1" && req.method() === "PATCH") {
+      connection.allowed_routes = req.postDataJSON().allowed_routes;
+      writes.push(connection.allowed_routes);
+    }
+    const data = {
+      "/api/settings": { settings, revision: 1, startup_loads: [], history: [] },
+      "/api/providers/models": { capability: { configured: true }, items: models },
+      "/api/model-connections/1": connection,
+      "/api/model-connections/1/models": models,
+      "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
+      "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
+      "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
+      "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
+    };
+    return route.fulfill({ json: data[api] || {} });
+  });
+
+  const btn = name => page.getByRole("button", { name, exact: true });
+  const click = el => touch ? el.tap() : el.press("Enter");
+  async function selectLast(field, name) {
+    await click(field);
+    const option = page.getByRole("option", { name });
+    await option.waitFor();
+    if (touch) await option.tap();
+    else {
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+    }
+    await option.waitFor({ state: "hidden" });
+  }
+
+  for (const [url, label, endpoint] of [
+    ["/settings", "Save settings", "/api/settings"],
+    ["/model-connections/1", "Save connection", "/api/model-connections/1"],
+  ]) {
+    await page.goto(url);
+    if (url !== "/settings")
+      await click(page.getByRole("button", { name: /Edit name, capacity/ }));
+    const provider = page.getByRole("combobox", { name: "Provider", exact: true });
+    const model = page.getByRole("combobox", { name: /^Model\b/ });
+    const submit = btn(label);
+    await btn("original").waitFor();
+    await selectLast(provider, /^Anthropic$/);
+    assert.equal(await model.inputValue(), "");
+    assert.equal(await btn("original").count(), 0);
+    assert(await submit.isDisabled());
+    if (touch) await model.tap();
+    else await model.focus();
+    const replacement = page.getByRole("option", { name: /replacement/ });
+    await replacement.waitFor();
+    assert.equal(await page.getByRole("option", { name: /original/ }).count(), 0);
+    if (touch) await replacement.tap();
+    else await model.press("Enter");
+    const result = page.waitForResponse(r =>
+      new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.request().method()));
+    await click(submit);
+    await result;
+    const expected = url === "/settings"
+      ? ["anthropic", "replacement"]
+      : [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
+    assert.deepEqual(writes.splice(0), [expected]);
+  }
+  const limit = page.getByRole("spinbutton");
+  const capacity = page.getByText("1 parallel job shared by its teams", { exact: true });
+  const save = btn("Save model policy");
+  const selected = page.getByRole("combobox", { name: "Assigned connection", exact: true });
+  await page.goto("/teams/1?team_id=1&tab=models");
+  await capacity.waitFor();
+  await click(page.getByRole("button", { name: /Change the team's model policy/ }));
+  await selectLast(selected, /Dedicated/);
+  if (touch) await limit.tap();
+  else await limit.focus();
+  await limit.fill("6");
+  await limit.press("Tab");
+  assert.match(await selected.innerText(), /Dedicated/);
+  assert(await capacity.isVisible());
+  await click(save);
+  await btn("Keep my changes").waitFor();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].connection_id, 2);
+  assert.equal(puts[0].expected_revision, 5);
+  assert.equal(puts[0].expected_connection_revision, 7);
+  assert.equal(puts[0].max_concurrency, 6);
+  assert(await save.isDisabled());
+  assert.equal(await limit.inputValue(), "6");
+  assert(await capacity.isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await click(btn("Keep my changes"));
+  await btn("Discard changes").waitFor();
+  assert.equal(puts.length, 1);
+  assert(await save.isEnabled());
+  assert.equal(await limit.inputValue(), "6");
+  assert.match(await selected.innerText(), /Dedicated/);
+  assert(await capacity.isVisible());
+  await click(save);
+  await page.getByText("Team model policy saved.").waitFor();
+  await page.getByText("2 parallel jobs shared by its teams", { exact: true }).waitFor();
+  assert.deepEqual(puts, [puts[0], { ...puts[0], expected_connection_revision: 8 }]);
+
+  if (touch) await limit.tap();
+  else await limit.focus();
+  await limit.fill("9");
+  await limit.press("Tab");
+  const dialog = page.getByRole("dialog", { name: "Discard model policy changes?" });
+  await click(btn("Sign out"));
+  await dialog.or(btn("Sign in")).first().waitFor();
+  assert.equal(logouts, 0);
+  assert(await dialog.isVisible());
+  await click(btn("Keep editing"));
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(logouts, 0);
+  assert.equal(await limit.inputValue(), "9");
+  await click(btn("Sign out"));
+  await click(dialog.getByRole("button", { name: "Sign out", exact: true }));
+  await btn("Sign in").waitFor();
+  assert.equal(logouts, 1);
+  assert.equal(puts.length, 2);
+  assert.deepEqual(errors, []);
+  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, capacity, 409 and explicit retry, guarded logout");
+  await page.close();
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    for (const width of [390, 1440]) await verify(browser, width);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

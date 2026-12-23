@@ -58,6 +58,8 @@ jobs:
 
       - name: Validate admin frontend and generated API contract
         run: sh ./scripts/check_admin.sh
+      - name: Exercise model settings in Chrome
+        run: CHROME="$(command -v google-chrome)" npm --prefix console run test:browser
 
   postgres-contract:
     name: PostgreSQL contract

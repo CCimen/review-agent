@@ -605,10 +605,17 @@ test("teams follow requests to their outcome while the platform queue starts wit
 });
 
 test("settings expose saved operational defaults and distinguish older startup observations", () => {
+  const settings = { ...settingsDefaults, model: "gpt-demo", job_retry_seconds: 47 };
   const data = {
-    settings: { ...settingsDefaults, model: "gpt-demo", job_retry_seconds: 47 },
+    settings,
     revision: 2,
-    history: [],
+    history: [{
+      id: 2,
+      actor: "owner",
+      reason: "Updated retry delay",
+      created_at: "2026-09-08T09:00:00Z",
+      settings,
+    }],
     next_before_id: null,
     startup_loads: [
       {
@@ -621,7 +628,6 @@ test("settings expose saved operational defaults and distinguish older startup o
   };
   const html = renderConsolePage(createElement(SettingsPage), [
     [["deployment-settings"], data],
-    [["deployment-settings-history", null], data],
     [
       ["provider-models"],
       {
@@ -639,6 +645,7 @@ test("settings expose saved operational defaults and distinguish older startup o
   assert.match(html, /gpt-demo/);
   assert.match(html, /Suggestions are the models Hermes lists/);
   assert.match(html, /Older settings loaded/);
+  assert.match(html, /Updated retry delay/);
   assert.match(html, /No unsaved changes/);
 });
 
@@ -650,10 +657,7 @@ test("settings keep the saved model visible while Hermes lists no models", () =>
     next_before_id: null,
     startup_loads: [],
   };
-  const pages = [
-    [["deployment-settings"], data],
-    [["deployment-settings-history", null], data],
-  ];
+  const pages = [[["deployment-settings"], data]];
   const loading = renderConsolePage(createElement(SettingsPage), pages);
   assert.match(loading, /retired-model/);
   assert.match(loading, /Loading the models Hermes lists/);

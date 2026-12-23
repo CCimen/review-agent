@@ -201,11 +201,13 @@ async function verify(browser, width) {
   const payment = page.getByText("Payments", { exact: true });
   await payment.waitFor();
   await page.route("**/pause-impact", r => r.fulfill({
-    json: { revision: 2, team_names: ["Orders"], has_more: false },
+    json: { revision: 2, has_more: true,
+      team_names: ["Accounts", "Apps", "Billing", "Catalog", "Data", "Design", "Identity", "Messaging", "Orders", "Search"] },
   }), { times: 1 });
   await click(btn("Refresh list"));
   const orders = page.getByText("Orders", { exact: true });
   await orders.waitFor();
+  await page.getByText("Only the first 10 teams are shown.", { exact: true }).waitFor();
   assert.equal(await payment.count(), 0);
   assert.equal(writes.length, 0);
 
@@ -372,6 +374,17 @@ async function verify(browser, width) {
   assert.deepEqual(writes.splice(0), [
     { profile: "corrected", expected_revision: "c".repeat(64), reason: "Enable reviews" },
   ]);
+
+  // Success must release the original action without a manual close or refresh.
+  await page.route("**/7/disable", r => {
+    writes.push(r.request().postDataJSON());
+    Object.assign(repository, { enabled: false, revision: "e".repeat(64) });
+    return r.fulfill({ json: repository });
+  }, { times: 1 });
+  await click(disable);
+  await click(disable.nth(1).and(page.locator(":enabled")));
+  await btn("Enable reviews").waitFor();
+  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "d".repeat(64) }]);
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [

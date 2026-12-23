@@ -117,11 +117,27 @@ async function verify(browser, width) {
     if (url === "/settings") {
       const one = page.getByRole("radio", { name: "One at a time (default)", exact: true });
       assert(await one.isChecked());
+      const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
+      await jobs.fill("");
+      await click(btn("Sign out"));
+      const stay = btn("Keep editing");
+      await stay.waitFor();
+      assert.equal(logouts, 0);
+      await click(stay);
+      assert(await submit.isDisabled());
+      await jobs.fill(String(defaults.active_job_limit));
       if (touch) await twoPerRepository.tap();
       else await one.press("ArrowDown");
       assert(await twoPerRepository.isChecked());
     }
     await selectLast(provider, /^Anthropic$/);
+    // An incomplete draft must not disappear on sign-out.
+    await click(btn("Sign out"));
+    const guard = page.getByRole("dialog", { name: /^Discard/ });
+    await guard.or(btn("Sign in")).first().waitFor();
+    assert.equal(logouts, 0);
+    await click(guard.getByRole("button", { name: "Keep editing" }));
+    await guard.waitFor({ state: "hidden" });
     assert.equal(await model.inputValue(), "");
     assert.equal(await btn("original").count(), 0);
     assert(await submit.isDisabled());

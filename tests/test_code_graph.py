@@ -179,9 +179,12 @@ class GraphContractTests(unittest.TestCase):
 
 class GraphCacheTests(unittest.TestCase):
     def setUp(self) -> None:
-        # The fixture indexer writes kilobytes. Reserve space for two test
-        # indexes and the real snapshot limit without requiring 4 GiB locally.
-        self.enterContext(patch("review_agent.code_graph.service.GRAPH_MAX_BYTES", 1024 * 1024))
+        # Both the archive and index fixtures are only a few kilobytes.
+        self.enterContext(patch.multiple(
+            "review_agent.code_graph.service",
+            GRAPH_MAX_BYTES=1024 * 1024,
+            SNAPSHOT_MAX_BYTES=1024 * 1024,
+        ))
 
     def test_busy_preparations_are_bounded_and_reauthorized_when_their_turn_starts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

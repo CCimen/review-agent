@@ -139,7 +139,7 @@ class PostgreSQLSuggestionDecisionTests(unittest.TestCase):
         )
         return replace(finding, **overrides)
 
-    def start(self) -> postgres_review_runs.ReviewRunId:
+    def start(self, path: str = "src/flags.py") -> postgres_review_runs.ReviewRunId:
         result = support.start_review(
             self.runtime,
             review_runs.RunRequest(
@@ -161,7 +161,7 @@ class PostgreSQLSuggestionDecisionTests(unittest.TestCase):
             run_id=result.run.id,
             files=(
                 review_runs.RunChangedFile(
-                    path="src/flags.py",
+                    path=path,
                     change_status="modified",
                 ),
             ),
@@ -220,6 +220,23 @@ class PostgreSQLSuggestionDecisionTests(unittest.TestCase):
                 "SELECT replacement_text FROM review_agent.finding_suggestions"
             ).fetchone()
         self.assertEqual(row, ("",))
+
+    def test_padded_path_keeps_the_finding_without_an_unpublishable_suggestion(self) -> None:
+        path = "src/flags.py "
+        result = review_findings.record_run_findings_with_suggestions(
+            self.runtime,
+            run_id=self.start(path),
+            head_sha=self.head_sha,
+            findings=(self.finding(path=path),),
+            changed_files=(replace(self.changed_file(), path=path),),
+            suggestions=(self.suggestion(),),
+            head_file_loader=None,
+        )
+        self.assertEqual(len(result.batch.items), 1)
+        self.assertEqual(result.suggestion_statuses, ("suggestion_validation_failed",))
+        with self.runtime.transaction() as connection:
+            row = connection.execute("SELECT path FROM review_agent.finding_identities").fetchone()
+        self.assertEqual(row, (path,))
 
     def test_suggestion_storage_failure_does_not_rollback_findings(self) -> None:
         run_id = self.start()

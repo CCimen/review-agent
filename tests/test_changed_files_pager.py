@@ -158,11 +158,30 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         self.assertEqual(files[0]["context_hash_source"], "blob")
         self.assertEqual(files[0]["context_hash"], f"{0:040x}")
 
+    def test_limit_applies_to_whole_git_names_before_selecting_patches(self):
+        prefix = ("d" * 199 + "/") * 2 + "x" * 99 + " "
+        renamed = {
+            "filename": prefix,
+            "previous_filename": "a" + prefix[1:],
+            "status": "renamed",
+        }
+        [entry] = source_tools.load_changed_files(self._source([renamed]))
+        self.assertEqual(entry["path"], prefix)
+        self.assertEqual(entry["previous_path"], renamed["previous_filename"])
+
+        for field in ("filename", "previous_filename"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "500"):
+                source_tools.load_changed_files(
+                    self._source([{**renamed, field: renamed[field] + "a"}]),
+                    patch_paths={prefix},
+                )
+
     def test_selective_patches_preserve_every_path_and_context_hash_across_pages(self):
         master = _files(102)
         master[0]["sha"] = ""  # Hash this patch even though the body will be discarded.
         master[100]["filename"] = "src/file_0001.py"
         master[100]["patch"] = "@@ -1 +1 @@\n-x\n+y"
+        master[99]["filename"] = "src/file_0001.py "
         master[101]["filename"] = "src\\file_0101.py"
         full = source_tools.load_changed_files(self._source(master))
         selected = source_tools.load_changed_files(
@@ -170,7 +189,7 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(
             selected,
-            [entry if i in (1, 100, 101) else {**entry, "patch": None}
+            [entry if i in (1, 100) else {**entry, "patch": None}
              for i, entry in enumerate(full)],
         )
 

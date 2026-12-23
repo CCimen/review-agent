@@ -1304,10 +1304,11 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_cached_file_reads_still_check_authority_and_tokens(self) -> None:
         github = Mock()
-        github.request_json.return_value = {
-            "type": "file", "encoding": "base64", "size": 6,
-            "content": base64.b64encode(b"first\n").decode("ascii"),
-        }
+        github.request_json.side_effect = [
+            {"type": "file", "encoding": "base64", "size": len(body),
+             "content": base64.b64encode(body).decode("ascii")}
+            for body in (b"first\n", b"second\n")
+        ]
         tokens = Mock()
         tokens.token_for.return_value = SimpleNamespace(value="installation-token")
         service = ReviewGitHubGateway(
@@ -1315,23 +1316,27 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             github_factory=Mock(return_value=github),
         )
         scope = self._scope()
-        request = ReviewSourceRequest.from_mapping({
+        fields = {
             "operation": "file", "run_id": 51, "job_id": 61, "lease_generation": 7,
             "path": "a.py", "side": "head", "start_line": 1, "max_lines": 1, "max_chars": 1000,
-        })
+        }
+        request = ReviewSourceRequest.from_mapping(fields)
+        sibling = ReviewSourceRequest.from_mapping({**fields, "path": "a.py "})
         with patch.object(
             ReviewGitHubGateway, "_require_source_authority",
-            side_effect=(scope, scope, scope, GitHubGatewayRejected("review_job_lease_lost"),
+            side_effect=(scope, scope, scope, scope, scope, GitHubGatewayRejected("review_job_lease_lost"),
                          GitHubGatewayRejected("repository_not_authorized")),
         ) as authority:
-            service.read_review_source(request)
+            self.assertEqual(service.read_review_source(request).content, "1: first")
+            self.assertEqual(service.read_review_source(sibling).content, "1: second")
             with self.assertRaises(GitHubGatewayRejected):
                 service.read_review_source(request)
             with self.assertRaises(GitHubGatewayRejected):
                 service.read_review_source(request)
-        self.assertEqual(authority.call_count, 5)
-        self.assertEqual(tokens.token_for.call_count, 2)
-        self.assertEqual(github.request_json.call_count, 1)
+        self.assertEqual(authority.call_count, 7)
+        self.assertEqual(tokens.token_for.call_count, 3)
+        self.assertEqual(github.request_json.call_count, 2)
+        self.assertIn("/contents/a.py%20?ref=", github.request_json.call_args.args[0])
 
     def test_added_file_patch_is_built_from_the_runs_exact_head_blob(self) -> None:
         raw = b"first\nsecond\n"

@@ -395,6 +395,37 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(register.call_args.kwargs["changed_files_reported"], 2)
         graph.assert_not_called()
 
+    def test_begin_reports_changed_file_length_limit_without_disclosing_the_name(self) -> None:
+        source = SimpleNamespace(
+            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
+        )
+        pull = {"changed_files": 1}
+        source.client.get_review_pull.return_value = SimpleNamespace(
+            repository=self.repository, pr_number=1, payload=pull
+        )
+        name = "private/" + "dir/" * 122 + "a.py "
+        source.client.get_changed_files_page.return_value = ReviewSourceBytes(
+            state="ok", truncated=False, headers={}, body=json.dumps([{"filename": name}]).encode(),
+        )
+        state = self._live_state()
+        incomplete = replace(state.file_index, registration_complete=False, changed_files_registered=0)
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self._runtime()),
+            patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
+            patch.object(review_runs, "load_live_run_state", return_value=replace(
+                state, phase="fetching_pr", file_index=incomplete,
+            )),
+            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(source_tools, "mark_run_failed") as failed,
+        ):
+            result = json.loads(
+                source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW)
+            )
+        for message in (result["error"], failed.call_args.kwargs["failure_detail"]):
+            self.assertIn("1 to 500 characters", message)
+            self.assertNotIn("private", message)
+
     def test_shared_initialization_rejects_contract_drift_before_collecting_sources(self) -> None:
         client = Mock()
         client.get_review_pull.return_value = SimpleNamespace(
@@ -866,7 +897,9 @@ class ToolContractTests(unittest.TestCase):
             ) as load_page,
         ):
             result = json.loads(
-                source_tools.pr_files.__wrapped__({"run_id": 41})
+                source_tools.pr_files.__wrapped__(
+                    {"run_id": 41, "changed_only": False, "cursor": "a.py "}
+                )
             )
             rejected = json.loads(
                 source_tools.pr_files.__wrapped__(
@@ -878,6 +911,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["path"], "src/app.py")
         self.assertIn("diff_state must be", rejected["error"])
         self.assertEqual(load_page.call_count, 1)
+        self.assertEqual(load_page.call_args.kwargs["cursor"], "a.py ")
 
     def test_pr_diff_falls_back_when_the_whole_diff_is_unavailable(self) -> None:
         pull = {

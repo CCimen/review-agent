@@ -347,21 +347,39 @@ def plan_review_parts(
             if _migration_path(path) or _infrastructure_path(path)
         }
 
-        def assigned_priority(groups: list[tuple[str, ...]]) -> int:
-            return sum(path in priority for group in groups[:max_parts] for path in group)
+        def filled(groups: list[tuple[str, ...]]) -> ReviewPartPlan:
+            return _fill_part_gaps(groups, ordered, priority, part_limit)
 
+        def assigned_priority(groups: list[tuple[str, ...]]) -> int:
+            return sum(path in priority for group in groups for path in group)
+
+        parts = parts[:max_parts]
         assigned = assigned_priority(parts)
-        if assigned < len(priority):
-            # Stable within each tier. Keep neighbours together on a tie:
-            # moving large files first can displace small files between them.
-            readable.sort(key=lambda item: item[0] not in priority)
-            candidate = _pack_in_order(readable, part_limit)
-            if (
-                sum(map(len, candidate[:max_parts])) >= sum(map(len, parts[:max_parts]))
-                and assigned_priority(candidate) > assigned
-            ):
-                parts = candidate
-        return _fill_part_gaps(parts[:max_parts], ordered, priority, part_limit)
+        if assigned == len(priority):
+            return filled(parts)
+
+        # Stable within each tier. Keep neighbours together on a tie.
+        readable.sort(key=lambda item: item[0] not in priority)
+        candidate = _pack_in_order(readable, part_limit)[:max_parts]
+        if (
+            assigned_priority(candidate) > assigned
+            and sum(map(len, candidate)) >= sum(map(len, parts))
+        ):
+            return filled(candidate)
+
+        # A shorter or tied prefix can catch up. Only switch if it keeps every
+        # priority file the filled path-order plan would have covered.
+        original = filled(parts)
+        missing = priority.intersection(original.unassigned)
+        if not missing or candidate == parts:
+            return original
+        alternative = filled(candidate)
+        if (
+            len(alternative.unassigned) <= len(original.unassigned)
+            and priority.intersection(alternative.unassigned) < missing
+        ):
+            return alternative
+        return original
     return ReviewPartPlan(parts=tuple(parts), unassigned=oversized)
 
 

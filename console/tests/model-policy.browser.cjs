@@ -135,15 +135,46 @@ async function verify(browser, width) {
   await page.getByText("Reload the connection.", { exact: true }).waitFor();
   assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
 
-  // A conflict invalidates the open preview even before a newer detail arrives.
+  // A failed preview must stay blocked while access is being rechecked.
   await page.goto("/model-connections/1");
-  await click(pause);
+  await pause.waitFor();
+  const access = Promise.withResolvers();
+  await page.route("**/api/model-connections/1", async route => {
+    await access.promise;
+    await route.fallback();
+  }, { times: 1 });
+  await page.route("**/pause-impact", r => r.fulfill({ status: 403 }), { times: 1 });
+  await Promise.all([
+    page.waitForRequest("**/api/model-connections/1", { timeout: 5000 }),
+    click(pause),
+  ]);
+  await page.getByText("Cannot verify access").waitFor();
+  await click(btn("Cancel"));
+  await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });
+  await click(pause.first());
+  await btn("Retry").waitFor();
+  assert(await pause.nth(1).isDisabled());
+  assert.equal(writes.length, 0);
+  access.resolve();
+  await click(btn("Retry"));
+
+  // Team assignments can change without a new connection revision.
   const payment = page.getByText("Payments", { exact: true });
   await payment.waitFor();
+  await page.route("**/pause-impact", r => r.fulfill({
+    json: { revision: 2, team_names: ["Orders"], has_more: false },
+  }), { times: 1 });
+  await click(btn("Refresh list"));
+  const orders = page.getByText("Orders", { exact: true });
+  await orders.waitFor();
+  assert.equal(await payment.count(), 0);
+  assert.equal(writes.length, 0);
+
+  // A conflict invalidates the open preview even before a newer detail arrives.
   await click(pause.nth(1));
   await page.getByText("Reload the connection.", { exact: true }).waitFor();
   assert(await pause.nth(1).isDisabled());
-  assert.equal(await payment.count(), 0);
+  assert.equal(await orders.count(), 0);
   assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
   await click(btn("Cancel"));
   await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });

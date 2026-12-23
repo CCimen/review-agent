@@ -7,6 +7,7 @@ import hmac
 import http.client
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 import unittest
@@ -417,28 +418,53 @@ class AdmissionHttpBoundaryTests(unittest.TestCase):
                 self.assertIn(type(failure).__name__, diagnostics)
 
     def test_health_probe_shares_admission_connection_limit(self) -> None:
-        occupied = threading.Barrier(3, timeout=2)
-        release = threading.Event()
+        started = threading.Barrier(3, timeout=2)
+        finished = threading.Barrier(3, timeout=2)
+        handle = self.server.process_request_thread
 
-        def wait_for_release(**_input: object) -> admission.WebhookReceiptResponse:
-            occupied.wait()
-            release.wait(timeout=2)
-            return admission.WebhookReceiptResponse("ignored")
-
-        with (
-            patch.object(admission, "receive_github_app_delivery", side_effect=wait_for_release),
-            ThreadPoolExecutor(max_workers=2) as pool,
-        ):
-            requests = [pool.submit(self._post_app) for _ in range(2)]
+        def observe(request: socket.socket, address: tuple[str, int]) -> None:
+            started.wait()
             try:
-                occupied.wait()
+                handle(request, address)
+            finally:
+                finished.wait()
+
+        # Leave both clients idle before a handler can read any HTTP headers.
+        address = ("127.0.0.1", self.server.server_port)
+        with patch.object(self.server, "process_request_thread", side_effect=observe) as handlers:
+            with socket.create_connection(address, timeout=2), socket.create_connection(address, timeout=2):
+                started.wait()
                 status, headers, body = self._get("/health")
                 self.assertEqual((status, json.loads(body)), (503, {"status": "busy"}))
                 self.assertEqual(headers["Retry-After"], "5")
+                self.assertEqual(handlers.call_count, 2)
+            finished.wait()
+        self.assertEqual(self._get("/health")[0], 200)
+
+    def test_expired_readiness_is_not_served_during_refresh(self) -> None:
+        probing = threading.Event()
+        release = threading.Event()
+
+        def probe() -> None:
+            probing.set()
+            release.wait(timeout=2)
+            raise PostgreSQLUnavailable("database unavailable")
+
+        with patch.object(admission, "monotonic", return_value=10) as clock, ThreadPoolExecutor(1) as pool:
+            self.assertEqual(self._get("/ready")[0], 200)
+            clock.return_value = 15
+            self.runtime.readiness.side_effect = probe
+            refresh = pool.submit(self._get, "/ready")
+            try:
+                self.assertTrue(probing.wait(timeout=2))
+                self.assertEqual(self._get("/ready")[0], 503)
+                self.assertEqual(self.runtime.readiness.call_count, 2)
             finally:
                 release.set()
-            self.assertEqual([req.result()[0] for req in requests], [202, 202])
-        self.assertEqual(self._get("/health")[0], 200)
+            self.assertEqual(refresh.result()[0], 503)
+            self.runtime.readiness.side_effect = None
+            clock.return_value = 20
+            self.assertEqual(self._get("/ready")[0], 200)
 
     def test_readiness_reuses_probe_and_recovers_after_database_failure(self) -> None:
         self.runtime.readiness.side_effect = [RuntimeError("unavailable"), None]

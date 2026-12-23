@@ -376,7 +376,7 @@ class AdmissionServer(ThreadingHTTPServer):
             return False
         # A probe shares one result for five seconds, including database failures.
         if not self._readiness_lock.acquire(blocking=False):
-            return self._ready
+            return monotonic() < self._next_probe and self._ready
         try:
             if monotonic() >= self._next_probe:
                 try:

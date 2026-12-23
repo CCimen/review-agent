@@ -34,8 +34,7 @@ import {
   Freshness,
   Loading,
   Period,
-  dayMs,
-  calendarDates,
+  calendarFilter,
   rangeLabel,
   Prose,
   Stat,
@@ -65,6 +64,13 @@ const percent = new Intl.NumberFormat(undefined, {
   style: "percent",
   maximumFractionDigits: 1,
 });
+export const usageReset = {
+  purpose: "",
+  repository: "",
+  requester: "",
+  search: "",
+  days: "30",
+} as const;
 const pageSize = 25;
 const maxOffset = 10000;
 
@@ -102,7 +108,7 @@ function UsageContent() {
   const scope = useScope();
   const { params, period, update } = useFilters();
   const { ref, compact } = useTableLayout(840);
-  const dates = calendarDates(period);
+  const dates = calendarFilter(period, update);
   const searchField = useRef<HTMLInputElement>(null);
   const purpose = selectedReviewPurpose(params.get("purpose"));
   const grouping =
@@ -168,13 +174,7 @@ function UsageContent() {
 
   function reset() {
     setDraft("");
-    clear({
-      purpose: "",
-      repository: "",
-      requester: "",
-      search: "",
-      days: "30",
-    });
+    clear(usageReset);
   }
 
   function goToPage(next: number) {
@@ -201,7 +201,7 @@ function UsageContent() {
       <Grid columns={compact ? 2 : 4} maxWidth={840} gap={3} align="end">
         <Period
           period={period}
-          showDates={!dates}
+          showDates={!dates.value}
           change={(value) => update({ days: value })}
         />
         <ReviewPurposeFilter
@@ -215,19 +215,7 @@ function UsageContent() {
             width="100%"
             numberOfMonths={compact ? 1 : 2}
             maxRangeSpan={366}
-            value={dates}
-            onChange={(range) =>
-              update(
-                range
-                  ? {
-                      start: new Date(range.start).toISOString(),
-                      end: new Date(
-                        Date.parse(range.end) + dayMs,
-                      ).toISOString(),
-                    }
-                  : { days: "30" },
-              )
-            }
+            {...dates}
           />
         </GridSpan>
       </Grid>

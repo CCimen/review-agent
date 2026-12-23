@@ -103,7 +103,13 @@ const renderConsolePage = (component, cache, entry = "/", role = "owner") => {
       key[0] === "quality" ? scopedKey(key, "owner") : key,
       value,
     );
-  const html = renderToStaticMarkup(
+  const html = renderRoute(client, component, entry, role);
+  client.clear();
+  return html;
+};
+
+const renderRoute = (client, component, entry, role) =>
+  renderToStaticMarkup(
     createElement(
       QueryClientProvider,
       { client },
@@ -114,9 +120,6 @@ const renderConsolePage = (component, cache, entry = "/", role = "owner") => {
       ),
     ),
   );
-  client.clear();
-  return html;
-};
 
 const usage = {
   generated_at: "2026-09-10T10:00:00Z",
@@ -139,24 +142,68 @@ const usage = {
   }],
 };
 
-test("admin usage keeps totals across pages, unknown tokens and repository drilldown", () => {
-  const params = "days=7&dimension=repository&sort=requests&search=&offset=25&limit=25";
+test("custom usage dates replace a rolling period and include the last UTC day", async () => {
+  const { calendarFilter } = await server.ssrLoadModule("/src/ui.tsx");
+  let period = { days: "7" };
+  const dates = calendarFilter(period, (next) => { period = next; });
+  dates.onChange({ start: "2026-03-31", end: "2026-04-01" });
+  assert.deepEqual(period, {
+    start: "2026-03-31T00:00:00.000Z",
+    end: "2026-04-02T00:00:00.000Z",
+  });
+  const range = new URLSearchParams(period);
+  const query = `${range}&dimension=repository&sort=requests&search=&offset=0&limit=25`;
+  const report = { ...usage, window_start: period.start, window_end: period.end };
+  const html = renderConsolePage(createElement(UsagePage), [
+    [scopedKey(["usage", query], "owner"), report],
+  ], `/usage?${range}`);
+  assert.match(html, /example\/api/);
+  assert.match(html, /2 requests have no recorded user/);
+});
+
+test("admin usage keeps totals across pages, unknown tokens and repository drilldown", (t) => {
+  const href = (anchor) => {
+    assert.ok(anchor, "Expected a usage drilldown link");
+    const url = anchor.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&");
+    return new URL(url, "https://console.invalid");
+  };
+  const params = "days=7&dimension=repository&sort=total_tokens&search=&offset=25&limit=25&requester=alice";
+  const known = { requester_count: 1, unknown_requester_requests: 0 };
+  const row = { ...usage.items[0], ...known };
+  const ranked = { ...usage, sort: "total_tokens", totals: { ...usage.totals, ...known }, items: [row] };
   for (const role of ["owner", "admin"]) {
-    const html = renderConsolePage(createElement(UsagePage), [
-      [scopedKey(["usage", params], role), usage],
-    ], "/usage?days=7&offset=25", role);
+    const client = new QueryClient();
+    t.after(() => client.clear());
+    const key = scopedKey(["usage", params], role);
+    client.setQueryData(key, ranked);
+    const html = renderRoute(client, createElement(UsagePage),
+      "/usage?days=7&offset=25&requester=alice&sort=total_tokens", role);
+    const reports = client.getQueryCache().findAll({ queryKey: ["usage"] });
+    assert.deepEqual(reports.map((report) => report.queryKey), [key]);
     assert.match(html, /Tokens reported for 100 of 150 started attempts/);
-    assert.match(html, /2 requests have no recorded user/);
     assert.match(html, /Not recorded/);
     assert.match(html, /0 of 1 attempts/);
     assert.match(html, /26–26 of 26 repositories/);
     assert.match(html, /aria-rowcount="26"/);
     assert.match(html, /aria-rowindex="26"/);
     const drill = elements(html, "a").find((a) => textContent(a) === "example/api");
-    const link = new URL(drill.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&"), "https://console.invalid");
+    const link = href(drill);
     assert.equal(link.pathname, "/usage");
     assert.deepEqual(Object.fromEntries(link.searchParams), {
       dimension: "requester", repository: "example/api", days: "7",
+      requester: "alice", sort: "total_tokens",
+    });
+    const query = "days=7&dimension=requester&sort=total_tokens&search=&offset=0&limit=25&repository=example%2Fapi&requester=alice";
+    const report = renderConsolePage(createElement(UsagePage), [
+      [scopedKey(["usage", query], role), {
+        ...ranked, dimension: "requester", totals: { ...row, groups: 1 },
+        items: [{ ...row, key: "user:alice", label: "alice", repository: null, requester: "alice" }],
+      }],
+    ], link.pathname + link.search, role);
+    const history = href(elements(report, "a").find((a) => textContent(a).includes("all requesters")));
+    assert.equal(history.pathname, "/history");
+    assert.deepEqual(Object.fromEntries(history.searchParams), {
+      repository: "example/api", start: usage.window_start, end: usage.window_end,
     });
     assert.match(html, /role="tablist"/);
     assert.match(html, /aria-controls="usage-panel-requester"/);
@@ -165,8 +212,9 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
   }
 });
 
-test("usage hides cached private data from global viewers and distinguishes loading from empty", () => {
-  const params = "days=30&dimension=repository&sort=requests&search=&offset=0&limit=25";
+test("usage hides cached private data from global viewers and distinguishes loading from empty", async (t) => {
+  const page = { dimension: "repository", sort: "requests", search: "", offset: "0", limit: "25" };
+  const params = new URLSearchParams({ days: "30", ...page }).toString();
   const denied = renderConsolePage(createElement(UsagePage), [
     [scopedKey(["usage", params], "viewer"), usage],
   ], "/usage", "viewer");
@@ -188,12 +236,27 @@ test("usage hides cached private data from global viewers and distinguishes load
   assert.match(empty, /Nothing recorded yet/);
   assert.equal(button(empty, "Reset filters"), "");
   assert.doesNotMatch(empty, /Tokens reported for/);
-  const filteredParams = params.replace("search=&", "search=missing&");
+
+  const { reportFilters } = await server.ssrLoadModule("/src/ui.tsx");
+  const { usageReset } = await server.ssrLoadModule("/src/usage.tsx");
+  const team = [["team", "12", "test-account:owner:0"], { id: 12, role: "maintainer" }];
+  const range = { start: usage.window_start, end: usage.window_end };
+  const filters = { search: "missing", purpose: "documentation", repository: "example/api", requester: "alice" };
+  const current = new URLSearchParams({ team_id: "12", ...range, ...filters });
+  const query = new URLSearchParams({ ...range, ...page, ...filters });
   const filtered = renderConsolePage(createElement(UsagePage), [
-    [scopedKey(["usage", filteredParams], "owner"), emptyReport],
-  ], "/usage?search=missing");
+    team, [["usage", query.toString(), "scoped", "test-account:owner:0:12:maintainer"], emptyReport],
+  ], `/usage?${current}`);
   assert.match(filtered, /No matching usage/);
   assert.ok(button(filtered, "Reset filters"));
+  const navigate = t.mock.fn();
+  reportFilters(current, navigate).update(usageReset);
+  const [next] = navigate.mock.calls[0].arguments;
+  assert.deepEqual(Object.fromEntries(next), { team_id: "12", days: "30" });
+  const url = await listRequest(t, UsagePage, `/usage?${next}`, "usage", [team]);
+  assert.equal(url.pathname, "/api/usage");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { team_id: "12", days: "30", ...page });
+
   const stalePage = renderConsolePage(createElement(UsagePage), [
     [scopedKey(["usage", params.replace("offset=0", "offset=100")], "owner"), { ...usage, items: [] }],
   ], "/usage?offset=100");
@@ -989,12 +1052,30 @@ test("navigation keeps team and reporting period while leaving page filters loca
   );
 });
 
-test("daily statistics label the UTC date of the published reviews", async () => {
-  const { day } = await server.ssrLoadModule("/src/ui.tsx");
-  const date = new Date("2026-09-03T00:00:00Z");
-  assert.equal(day("2026-09-03"), date.toLocaleDateString(undefined, {
-    month: "short", day: "numeric", timeZone: "UTC",
-  }));
+test("daily statistics label UTC publication days and exclude the ending midnight", async () => {
+  const { OverviewPage } = await server.ssrLoadModule("/src/overview.tsx");
+  const counts = {
+    requests: 1, published_reviews: 1, reviewed_prs: 1, failed_requests: 0,
+    median_publication_seconds: 1, p95_publication_seconds: 1, total_tokens: null,
+  };
+  for (const [start, end, expected] of [
+    ["2026-09-03T00:00:00Z", "2026-09-04T00:00:00Z", "1 of 1 days"],
+    ["2026-09-04T00:00:00Z", "2026-09-05T12:00:00Z", "1 of 2 days"],
+  ]) {
+    const params = new URLSearchParams({ start, end }).toString();
+    const html = renderConsolePage(createElement(OverviewPage), [
+      [scopedKey(["overview", params], "owner"), {
+        window_start: start, window_end: end, retained_since: "2026-09-01T00:00:00Z",
+        window: counts, lifetime: counts, recent_failure_reasons: [],
+        daily_publications: [{ date: start.slice(0, 10), published_reviews: 1 }],
+      }],
+    ], `/overview?${params}`);
+    const label = new Date(start).toLocaleDateString(undefined, {
+      month: "short", day: "numeric", timeZone: "UTC",
+    });
+    assert.equal(textContent(html).match(/\d+ of \d+ days/)?.[0], expected);
+    assert.ok(elements(html, "li").some((item) => textContent(item).includes(label)), label);
+  }
 });
 
 test("a membership revision cannot reuse the previous scope's cached review", async () => {
@@ -1062,23 +1143,29 @@ test("members with one team need no selector; multiple teams and platform admins
 
 test("activity keeps request metadata and does not report unpublished findings", async () => {
   const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
+  const { ReviewResult } = await server.ssrLoadModule("/src/reviewProgress.tsx");
+  const recovered = {
+    ...request,
+    id: 25,
+    state: "failed",
+    phase: "failed",
+    posted_at: null,
+    findings_count: 99,
+    max_attempts: null,
+    failure_code: "job_retry_exhausted",
+    recovered: true,
+  };
+  const compact = renderToStaticMarkup(createElement(ReviewResult, { item: recovered }));
+  assert.match(compact, /The review worker used all its retry attempts/);
+  assert.match(compact, /Later review published/);
+  assert.doesNotMatch(compact, /99 findings/);
   const html = renderConsolePage(createElement(ActivityPage), [
     [
       scopedKey(["activity", "days=30&status=all&limit=50"], "owner"),
       {
         items: [
           { ...request, findings_count: 7 },
-          {
-            ...request,
-            id: 25,
-            state: "failed",
-            phase: "failed",
-            posted_at: null,
-            findings_count: 99,
-            max_attempts: null,
-            failure_code: "job_retry_exhausted",
-            recovered: true,
-          },
+          recovered,
         ],
         total: 2,
         next_cursor: 24,
@@ -1289,6 +1376,94 @@ test("SMTP setup exposes owner controls and never fills a saved password", async
   assert.match(button(unavailable, "Send test to me"), /disabled=""/);
 });
 
+function activityTabParams(html, path) {
+  const target = elements(html, "a").find((a) => a.includes(`href="${path}?`));
+  assert(target, `Missing link to ${path}`);
+  const href = target.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&");
+  return Object.fromEntries(new URL(href, "https://console.invalid").searchParams);
+}
+
+// SSR registers the page's actual query but does not run it automatically.
+async function listRequest(t, page, entry, key, cache = []) {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  for (const [queryKey, data] of cache) client.setQueryData(queryKey, data);
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ items: [], total: 0, next_cursor: null }),
+  );
+  renderRoute(client, createElement(page), entry, "owner");
+  await client.getQueryCache().find({ queryKey: [key], exact: false }).fetch();
+  return new URL(fetch.mock.calls[0].arguments[0], "https://console.invalid");
+}
+
+test("repository edits keep the prior route until an exact name can be queried", async (t) => {
+  const { reportFilters } = await server.ssrLoadModule("/src/ui.tsx");
+  const { History } = await server.ssrLoadModule("/src/history.tsx");
+  const params = new URLSearchParams({ repository: "old/api", before_id: "99" });
+  const navigate = t.mock.fn();
+  const { update } = reportFilters(params, navigate);
+  update({ repository: "example/" });
+  assert.equal(navigate.mock.callCount(), 0);
+  assert.equal(params.get("repository"), "old/api");
+  update({ repository: "example/api" });
+  const [next] = navigate.mock.calls[0].arguments;
+  assert.deepEqual(Object.fromEntries(next), { repository: "example/api" });
+  const url = await listRequest(t, History, `/history?${next}`, "pull-requests");
+  assert.equal(url.pathname, "/api/pull-requests");
+  assert.equal(url.searchParams.get("repository"), "example/api");
+  assert.equal(url.searchParams.has("before_id"), false);
+});
+
+test("a rolling activity period replaces both date bounds and resets pagination", async (t) => {
+  const { reportFilters } = await server.ssrLoadModule("/src/ui.tsx");
+  const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
+  const filters = { status: "failed", purpose: "code", repository: "example/api", pr_number: "24" };
+  const params = new URLSearchParams({
+    ...filters, start: usage.window_start, end: usage.window_end, before_id: "99",
+  });
+  const navigate = t.mock.fn();
+  reportFilters(params, navigate).update({ days: "7" });
+  const [next] = navigate.mock.calls[0].arguments;
+  const expected = { ...filters, days: "7" };
+  assert.deepEqual(Object.fromEntries(next), expected);
+  const url = await listRequest(t, ActivityPage, `/?${next}`, "activity");
+  assert.equal(url.pathname, "/api/history");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { ...expected, limit: "50" });
+});
+
+test("activity tabs apply complete or cleared repository edits and ignore partial names", async () => {
+  const { ActivityTabs } = await server.ssrLoadModule("/src/activity.tsx");
+  for (const [repositoryDraft, repository] of [
+    ["example/", "old/api"],
+    ["example/api/extra", "old/api"],
+    ["  example/api  ", "example/api"],
+    ["", null],
+  ]) {
+    const html = renderConsolePage(
+      createElement(ActivityTabs, { repositoryDraft }),
+      [],
+      "/history?repository=old%2Fapi&status=failed&before_id=99",
+    );
+    const expected = { status: "failed" };
+    if (repository) expected.repository = repository;
+    for (const path of ["/", "/history"])
+      assert.deepEqual(activityTabParams(html, path), expected);
+  }
+});
+
+test("filtered activity describes a member's combined team totals", async () => {
+  const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
+  const html = renderConsolePage(createElement(ActivityPage), [
+    [["teams", "selector", "test-account:member:0"], {
+      total: 2, items: [{ id: 1, name: "API" }, { id: 2, name: "Web" }],
+    }],
+    [scopedKey(["overview", "days=30"], "member"), {
+      active_requests: 1, window: { published_reviews: 5, failed_requests: 2 },
+    }],
+  ], "/?status=failed", "member");
+  assert.match(html, /Totals cover all my teams/);
+});
+
 test("both activity views keep the exact usage window and list filters across tabs", async () => {
   const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
   const { History } = await server.ssrLoadModule("/src/history.tsx");
@@ -1327,14 +1502,15 @@ test("both activity views keep the exact usage window and list filters across ta
       `${path}?${entry}`,
     );
     assert.match(html, /No older/);
-    const target = elements(html, "a").find((a) =>
-      a.includes(`href="${other}?`),
-    );
-    const link = new URL(
-      target.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&"),
-      "https://console.invalid",
-    );
-    assert.deepEqual(Object.fromEntries(link.searchParams), filters);
+    assert.deepEqual(activityTabParams(html, other), filters);
+
+    const period = new URLSearchParams({ start, end });
+    const empty = renderConsolePage(createElement(page), [[
+      scopedKey([key, `${period}&status=all&limit=50`], "owner"),
+      { items: [], total: 0, next_cursor: null },
+    ]], `${path}?${period}`);
+    assert.match(empty, /Select a different reporting period/);
+    assert.doesNotMatch(empty, /Clear filters|requests yet|Request another review/);
   }
 });
 

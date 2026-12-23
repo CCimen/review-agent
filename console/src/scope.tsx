@@ -33,6 +33,7 @@ export const isAdmin = (role: Account["role"]) =>
 
 interface Scope {
   current: Account;
+  allTeamsLabel: string;
   teamId: string | null;
   team: Team | undefined;
   teamQuery: UseQueryResult<Team>;
@@ -168,6 +169,7 @@ export function ScopeProvider({
     <ScopeContext
       value={{
         current,
+        allTeamsLabel: current.role === "member" ? "All my teams" : "All teams",
         teamId,
         team: selected.data,
         teamQuery: selected,
@@ -240,9 +242,7 @@ export function ScopeSelector() {
   const page = term || after ? matches.data : teams;
   const label = teamId
     ? (team?.name ?? "Team unavailable")
-    : current.role === "member"
-      ? "All my teams"
-      : "All teams";
+    : scope.allTeamsLabel;
   const select = (id: string) => {
     const params = new URLSearchParams();
     const currentParams = new URLSearchParams(search);
@@ -304,7 +304,7 @@ export function ScopeSelector() {
           ) : null}
           <List aria-label="Available teams" density="compact">
             <ListItem
-              label={current.role === "member" ? "All my teams" : "All teams"}
+              label={scope.allTeamsLabel}
               description={
                 current.role === "member"
                   ? "Combined team activity"

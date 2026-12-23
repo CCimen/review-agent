@@ -276,9 +276,7 @@ export function ConsoleLayout({
   const iconProps = { size: "1em", "aria-hidden": true } as const;
   const workspaceLabel = scope.teamId
     ? (scope.team?.name ?? "Team workspace")
-    : current.role === "member"
-      ? "All my teams"
-      : "All teams";
+    : scope.allTeamsLabel;
   return (
     <>
       <AppShell

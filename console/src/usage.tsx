@@ -75,10 +75,36 @@ export const usageReset = {
 const pageSize = 25;
 const maxOffset = 10000;
 
-function reporting(row: UsageRow) {
-  return row.started_attempts
-    ? `${number.format(row.reported_attempts)} of ${number.format(row.started_attempts)} attempts`
-    : "No attempts started";
+function TokenReports({
+  row,
+  table = false,
+}: {
+  row: UsageRow | UsageReport["totals"];
+  table?: boolean;
+}) {
+  function coverage(reports: number, total: number, unit: string) {
+    const ratio = `${number.format(reports)} of ${number.format(total)} ${unit}${total === 1 ? "" : "s"}`;
+    return "groups" in row
+      ? `${ratio} (${percent.format(reports / total)})`
+      : ratio;
+  }
+
+  return (
+    <VStack as="span" gap={0.5}>
+      <Text type="supporting" hasTabularNumbers>
+        {row.started_attempts
+          ? (table ? "" : "Tokens reported for ") +
+            coverage(row.reported_attempts, row.started_attempts, "job attempt")
+          : "No job attempts"}
+      </Text>
+      <Text type="supporting" hasTabularNumbers>
+        {row.model_starts
+          ? (table ? "" : "and ") +
+            coverage(row.reported_model_starts, row.model_starts, "model start")
+          : "No model starts recorded"}
+      </Text>
+    </VStack>
+  );
 }
 
 function groupDetails(
@@ -297,12 +323,7 @@ function UsageContent() {
           <Stat
             label="Recorded tokens"
             value={totals?.total_tokens}
-            hint={
-              totals &&
-              (totals.started_attempts
-                ? `Tokens reported for ${number.format(totals.reported_attempts)} of ${number.format(totals.started_attempts)} started attempts (${percent.format(totals.reported_attempts / totals.started_attempts)})`
-                : "No worker attempts have started")
-            }
+            hint={totals && <TokenReports row={totals} />}
           />
           {!compact && (
             <>
@@ -335,7 +356,14 @@ function UsageContent() {
           </Text>
         </VStack>
       )}
-      <Collapsible trigger="How usage is counted" defaultIsOpen={false}>
+      <Collapsible
+        trigger={
+          <HStack as="span" minHeight={40} vAlign="center">
+            How usage is counted
+          </HStack>
+        }
+        defaultIsOpen={false}
+      >
         <Prose>
           <VStack gap={3}>
             {totals &&
@@ -357,6 +385,12 @@ function UsageContent() {
               Tokens include all reported attempts for matching requests, even
               after the period ended. Missing reports and deleted history are
               excluded.
+            </Text>
+            <Text as="p">
+              A job attempt starts when a worker takes a job. It can stop before
+              reaching the model. Each model start counts one registered session.
+              A token report matches only the session for that attempt. Older
+              reports can lack a recorded start. The two counts overlap.
             </Text>
             <Text as="p">
               By default, usage follows the repository’s current owner. Select
@@ -640,7 +674,7 @@ function UsageRows({
       key: "reported_attempts",
       header: "Token reporting",
       width: pixel(155),
-      renderCell: (row) => <Text type="supporting">{reporting(row)}</Text>,
+      renderCell: (row) => <TokenReports row={row} table />,
     },
     {
       key: "published_requests",
@@ -718,11 +752,7 @@ function UsageItem({
               ? "Tokens not recorded"
               : `${number.format(row.total_tokens)} tokens`}
           </Text>
-          <Text type="supporting">
-            {row.started_attempts
-              ? `Reported for ${reporting(row)}`
-              : reporting(row)}
-          </Text>
+          <TokenReports row={row} />
           <Text type="supporting">
             {number.format(row.published_requests)} published ·{" "}
             {number.format(row.failed_requests)} failed

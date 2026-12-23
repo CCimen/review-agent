@@ -130,6 +130,7 @@ const usage = {
     groups: 26, requests: 100, published_requests: 80, failed_requests: 5,
     repository_count: 26, requester_count: 14, unknown_requester_requests: 2,
     started_attempts: 150, reported_attempts: 100,
+    model_starts: 110, reported_model_starts: 95,
     prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250,
   },
   items: [{
@@ -138,6 +139,7 @@ const usage = {
     requests: 1, published_requests: 0, failed_requests: 0,
     repository_count: 1, requester_count: 0, unknown_requester_requests: 1,
     started_attempts: 1, reported_attempts: 0,
+    model_starts: 0, reported_model_starts: 0,
     prompt_tokens: null, completion_tokens: null, total_tokens: null,
   }],
 };
@@ -180,9 +182,11 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
       "/usage?days=7&offset=25&requester=alice&sort=total_tokens", role);
     const reports = client.getQueryCache().findAll({ queryKey: ["usage"] });
     assert.deepEqual(reports.map((report) => report.queryKey), [key]);
-    assert.match(html, /Tokens reported for 100 of 150 started attempts/);
+    assert.match(html, /Tokens reported for 100 of 150 job attempts/);
+    assert.match(html, /95 of 110 model starts/);
     assert.match(html, /Not recorded/);
-    assert.match(html, /0 of 1 attempts/);
+    assert.match(html, /0 of 1 job attempt/);
+    assert.match(html, /No model starts recorded/);
     assert.match(html, /26–26 of 26 repositories/);
     assert.match(html, /aria-rowcount="26"/);
     assert.match(html, /aria-rowindex="26"/);
@@ -251,6 +255,7 @@ test("usage hides cached private data from global viewers and distinguishes load
       groups: 0, requests: 0, published_requests: 0, failed_requests: 0,
       repository_count: 0, requester_count: 0, unknown_requester_requests: 0,
       started_attempts: 0, reported_attempts: 0,
+      model_starts: 0, reported_model_starts: 0,
       prompt_tokens: null, completion_tokens: null, total_tokens: null,
     },
   };

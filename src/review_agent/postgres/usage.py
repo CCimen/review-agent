@@ -25,6 +25,8 @@ class UsageMetrics(ReviewUsage):
     repository_count: int
     requester_count: int
     unknown_requester_requests: int
+    model_starts: int
+    reported_model_starts: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,17 +66,15 @@ _ADMISSION_TEAM = sql.SQL("""
     LEFT JOIN review_agent.teams team ON team.id = subject.admission_team_id
 """)
 
-# Restrict the cohort before reading telemetry. Aggregate attempts once per
-# review so retries and review parts cannot multiply requests, publications, or
-# distinct repositories.
+# Count job leases independently: a worker can stop before reaching the model.
+# The full join keeps older reports without starts and starts without reports.
+# Each source has at most one row per (job_id, lease_generation).
 _REQUESTS = sql.SQL("""
     WITH cohort AS MATERIALIZED (
         SELECT run.id, run.status, repo.id AS repository_id,
             repo.full_name AS repository, team.id AS team_id, team.name AS team_name,
             lower(nullif(btrim(run.trigger_user), '')) AS requester,
-            (pub.posted_at IS NOT NULL) AS published,
-            (SELECT coalesce(sum(job.lease_generation), 0)::bigint
-             FROM review_agent.review_jobs job WHERE job.review_run_id = run.id) AS started_attempts
+            (pub.posted_at IS NOT NULL) AS published
         FROM review_agent.review_runs run
         JOIN review_agent.pull_requests pr ON pr.id = run.pull_request_id
         JOIN {repositories} repo ON repo.id = pr.repository_id
@@ -85,19 +85,36 @@ _REQUESTS = sql.SQL("""
           AND (%(purpose)s::text IS NULL OR run.purpose = %(purpose)s)
           AND (%(requester)s::text IS NULL
                OR lower(nullif(btrim(run.trigger_user), '')) = %(requester)s)
-    ), attempts AS (
-        SELECT job.review_run_id, count(*) AS reported_attempts,
-            sum(usage.prompt_tokens)::bigint AS prompt_tokens,
-            sum(usage.completion_tokens)::bigint AS completion_tokens,
-            sum(usage.total_tokens)::bigint AS total_tokens
-        FROM review_agent.review_attempt_usage usage
-        JOIN review_agent.review_jobs job ON job.id = usage.job_id
+    ), jobs AS MATERIALIZED (
+        SELECT job.id, job.review_run_id, job.lease_generation
+        FROM review_agent.review_jobs job
         JOIN cohort ON cohort.id = job.review_run_id
-        GROUP BY job.review_run_id
+    ), claims AS (
+        SELECT review_run_id, sum(lease_generation)::bigint AS started_attempts
+        FROM jobs GROUP BY review_run_id
+    ), reports AS (
+        SELECT job.review_run_id, usage.job_id, usage.lease_generation,
+            usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+        FROM jobs job JOIN review_agent.review_attempt_usage usage ON usage.job_id = job.id
+    ), starts AS (
+        SELECT job.review_run_id, execution.job_id, execution.lease_generation
+        FROM jobs job JOIN review_agent.model_executions execution ON execution.job_id = job.id
+    ), attempts AS (
+        SELECT review_run_id, count(reports.job_id) AS reported_attempts,
+            count(starts.job_id) AS model_starts,
+            count(reports.job_id) FILTER (WHERE starts.job_id IS NOT NULL) AS reported_model_starts,
+            sum(prompt_tokens)::bigint AS prompt_tokens,
+            sum(completion_tokens)::bigint AS completion_tokens,
+            sum(total_tokens)::bigint AS total_tokens
+        FROM reports FULL JOIN starts USING (review_run_id, job_id, lease_generation)
+        GROUP BY review_run_id
     ), requests AS (
-        SELECT cohort.*, coalesce(attempts.reported_attempts, 0) AS reported_attempts,
+        SELECT cohort.*, claims.started_attempts, attempts.reported_attempts,
+            attempts.model_starts, attempts.reported_model_starts,
             attempts.prompt_tokens, attempts.completion_tokens, attempts.total_tokens
-        FROM cohort LEFT JOIN attempts ON attempts.review_run_id = cohort.id
+        FROM cohort
+        LEFT JOIN claims ON claims.review_run_id = cohort.id
+        LEFT JOIN attempts ON attempts.review_run_id = cohort.id
     )
 """)
 
@@ -110,6 +127,8 @@ _METRICS = sql.SQL("""
     count(*) FILTER (WHERE requester IS NULL) AS unknown_requester_requests,
     coalesce(sum(started_attempts), 0)::bigint AS started_attempts,
     coalesce(sum(reported_attempts), 0)::bigint AS reported_attempts,
+    coalesce(sum(model_starts), 0)::bigint AS model_starts,
+    coalesce(sum(reported_model_starts), 0)::bigint AS reported_model_starts,
     sum(prompt_tokens)::bigint AS prompt_tokens,
     sum(completion_tokens)::bigint AS completion_tokens,
     sum(total_tokens)::bigint AS total_tokens

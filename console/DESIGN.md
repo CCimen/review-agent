@@ -65,7 +65,9 @@ changing a public boundary.
 
 Administration's Usage page is restricted to owners and admins. One report
 supplies the active grouping, totals, ranking and token reporting coverage.
-Refresh updates that report on demand. A missing token count stays unknown.
+Show coverage for job attempts and registered model starts separately. A job
+can stop before it reaches the model. A missing token count stays unknown.
+Refresh updates that report on demand.
 Users can group by team, repository or GitHub login. The server ranks and
 paginates the results. Percentages use the total across all matching groups.
 The counting rules sit next to the figures.

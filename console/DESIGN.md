@@ -73,8 +73,11 @@ Use rolling periods or select whole UTC dates in Usage. The last selected date
 is included. An exact link can also start or end partway through a day.
 Keep its original instants until the reader changes the reporting period.
 Requests count by start time. Their outcomes and recorded attempts can change
-later. Team attribution uses current ownership. Statistics measures publications
-and tokens at event time.
+later. In Teams, compare current ownership with the team recorded when each
+request was accepted. Missing team records stay unknown. Both views filter
+repositories by their current owner. Historical rows are aggregates and never
+link to a team’s present repositories. Statistics measures publications and
+tokens at event time.
 
 The URL carries the team, reporting period and review purpose. Reset in Usage
 clears the filters and returns to 30 days within the current team. Opening a

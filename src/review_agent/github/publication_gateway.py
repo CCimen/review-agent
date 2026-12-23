@@ -83,7 +83,8 @@ PublicationResult = (
 _BASE_FIELDS = {"scope_kind", "scope_id", "operation"}
 _LEASE_FIELDS = {"lease_owner", "lease_generation"}
 _FAILURE_STATUS_OPERATIONS = frozenset({
-    "current_user", "get_pull", "list_issue_comments", "create_issue_comment", "update_issue_comment", "delete_issue_comment",
+    "current_user", "get_pull", "list_issue_comments", "verify_issue_comment",
+    "create_issue_comment", "update_issue_comment", "delete_issue_comment",
 })
 _WRITES = frozenset({
     "create_check_run", "update_check_run", "create_issue_comment", "update_issue_comment",
@@ -392,10 +393,14 @@ class ReviewPublicationGateway:
             if request.operation == "verify_issue_comment":
                 assert request.comment_id is not None
                 part = scope.next_part
-                if part is None or not isinstance(part.delivery, IssueCommentDelivery):
+                if scope.failure is not None:
+                    expected_body = None
+                elif part is not None and isinstance(part.delivery, IssueCommentDelivery):
+                    expected_body = part.delivery.body
+                else:
                     raise GitHubGatewayRejected("publication_operation_not_allowed")
                 return _verify_issue_comment(
-                    github, scope, request.comment_id, self._tokens.app_bot_login(), part.delivery.body,
+                    github, scope, request.comment_id, self._tokens.app_bot_login(), expected_body,
                 )
             if request.operation == "list_issue_comments" and scope.historical is not None:
                 assert request.max_pages is not None and request.newest_first is not None
@@ -642,7 +647,7 @@ def _authorize_write(scope: _PublicationScope, request: PublicationGatewayReques
 
 def _verify_issue_comment(
     github: GitHubIssueCommentGateway, scope: _PublicationScope, comment_id: int, bot_login: str,
-    expected_body: str, *, during_write: bool = False,
+    expected_body: str | None, *, during_write: bool = False,
 ) -> IssueComment:
     """A list match can disappear before acknowledgment, even without a page boundary change."""
     try:
@@ -652,7 +657,15 @@ def _verify_issue_comment(
         if (during_write and exc.status == 401) or exc.status == 404 or exc.retryable:
             raise GitHubGatewayRetryable(COMMENT_RECOVERY_UNCONFIRMED, retry_at=exc.retry_at) from exc
         raise
-    if current.author_login.casefold() != bot_login.casefold() or current.body != expected_body:
+    if expected_body is None:
+        # A closed PR can retain an edited notice. Only the publisher has the listed text.
+        failure = scope.failure
+        assert failure is not None
+        marker = failure_status_marker(failure.run_id, failure.head_sha, purpose=scope.purpose)
+        matches = current.body.rstrip().endswith(marker)
+    else:
+        matches = current.body == expected_body
+    if current.author_login.casefold() != bot_login.casefold() or not matches:
         raise GitHubGatewayRetryable(COMMENT_RECOVERY_UNCONFIRMED)
     return current
 
@@ -722,7 +735,9 @@ def _execute_write(
         except GitHubGatewayRejected as exc:
             # Failure notices written just before a close are recorded without editing.
             if scope.failure is not None and exc.reason == failure_codes.PR_NOT_OPEN:
-                return existing
+                return _verify_issue_comment(
+                    github, scope, existing.comment_id, bot_login, existing.body, during_write=True,
+                )
             raise
         return github.update_issue_comment(repository, existing.comment_id, body)
     before_write()

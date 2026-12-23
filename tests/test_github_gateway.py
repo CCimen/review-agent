@@ -422,6 +422,19 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         comments = gateway.list_issue_comments("org/repo", 42, max_pages=3, newest_first=True)
         self.assertEqual([item.comment_id for item in comments], list(range(135, 1, -1)))
 
+    def test_summary_can_overflow_the_last_comment_page_before_continuation(self) -> None:
+        items = [{"id": i, "body": "x" * 25_000 if i > 500 else "", "user": {}} for i in range(1, 580)]
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
+        gateway = GitHubIssueCommentGateway("token", opener=opener)
+        for total in (579, 580):
+            if total == 580:
+                items.append({"id": total, "body": "s" * 40_000, "user": {}})
+            opener.open.reset_mock()
+            comments = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
+            self.assertEqual([item.comment_id for item in comments], list(range(total, 0, -1)))
+            self.assertLessEqual(opener.open.call_count, 10)
+
     def test_summary_after_two_oversized_pages_leaves_room_to_scan_for_a_continuation(self) -> None:
         body = "x" * 25_000
         items = [{"id": i, "body": body, "user": {}} for i in range(1, 201)]
@@ -1009,9 +1022,8 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         runtime.transaction.return_value = nullcontext(Mock())
         service = ReviewPublicationGateway(postgres=runtime, tokens=tokens, profile="repo", github_factory=lambda _: provider)
         request = PublicationGatewayRequest("publication", 17, "publisher", 2, "verify_issue_comment", comment_id=31)
-        for kind in ("posted_publication", "failure_status"):
-            with self.assertRaisesRegex(GitHubGatewayRejected, "publication_operation_not_allowed"):
-                service.execute(replace(request, scope_kind=kind))
+        with self.assertRaisesRegex(GitHubGatewayRejected, "publication_operation_not_allowed"):
+            service.execute(replace(request, scope_kind="posted_publication"))
         tokens.token_for.assert_not_called()
         with patch.object(service, "_require_authority", return_value=scope) as authority:
             for changed in (replace(exact, body="edited"), replace(exact, author_login="contributor")):
@@ -1134,6 +1146,23 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 provider.issue_comment_on_pull.side_effect = [notice]
                 self.assertEqual(service.execute(request), notice)
                 provider.issue_comment_on_pull.assert_called_with("org/repo", 2, 102)
+
+            # A close blocks the edit, but only a surviving notice can be acknowledged.
+            edited = replace(notice, body="Edited\n" + body)
+            provider.list_issue_comments.return_value = [edited]
+            provider.get_pull_request.return_value.state = "closed"
+            provider.issue_comment_on_pull.side_effect = [GitHubPublicationError("missing", status=404), edited]
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "github_comment_recovery_unconfirmed"):
+                service.execute(update)
+            self.assertEqual(service.execute(update), edited)
+
+            # A PR already closed on the publisher's first read needs only a direct lookup.
+            verify = replace(update, operation="verify_issue_comment", body=None)
+            wrong_run = replace(edited, body=failure_status_body(19, failure.head_sha, failure.failure_code))
+            provider.issue_comment_on_pull.side_effect = [wrong_run, edited]
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "github_comment_recovery_unconfirmed"):
+                service.execute(verify)
+            self.assertEqual(service.execute(verify), edited)
         provider.create_issue_comment.assert_not_called()
         provider.update_issue_comment.assert_not_called()
 

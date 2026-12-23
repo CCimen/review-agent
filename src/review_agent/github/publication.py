@@ -617,7 +617,17 @@ class GitHubIssueCommentGateway:
                 if end < first or end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 tail = end
-                if end == probe_number:
+                if (
+                    newest_first and size == page_size and end > probe_number
+                    and first_page is not None and remaining - reserved == 2
+                ):
+                    # The probe confirmed a fourth quarter. Only two reads
+                    # remain before the older pages and first-page recheck.
+                    # Reread both halves newest first, discarding the probe.
+                    small = size // 2
+                    tail = number * 2
+                    first = tail - 1
+                elif end == probe_number:
                     if probe is None:
                         probe = split(end, small, end, reserved + end - first)
                     chunks.append(probe)

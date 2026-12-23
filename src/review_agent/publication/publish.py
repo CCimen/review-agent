@@ -453,7 +453,9 @@ def publish_failure_status(
         if lease_lost is not None and lease_lost.is_set():
             raise postgres_review_runs.FailureStatusLeaseLost("failure-status lease was lost")
         if not pull_open and existing is not None:
-            comment = existing
+            comment = github.verify_issue_comment(target.repository, target.pr_number, existing.comment_id)
+            if comment != existing:
+                raise GitHubPublicationError(COMMENT_RECOVERY_UNCONFIRMED, retryable=True)
         elif existing is not None:
             comment = github.update_issue_comment(
                 target.repository, existing.comment_id, body

@@ -729,6 +729,8 @@ def begin_model_execution(
     ).fetchone()
     if managed is None or managed[1] not in {"enabled", "disabled"}:
         raise ReviewJobError("Model connection is not enabled")
+    # Keep the lease occupied until the execution is visible. A new head
+    # can use another model connection and bypass the connection lock.
     row = connection.execute(
         """SELECT job.review_run_id, subject.model_account_revision,
                   subject.resolved_config, account.revision, account.identity_sha256, job.lease_owner,
@@ -742,7 +744,8 @@ def begin_model_execution(
              AND job.lease_expires_at > statement_timestamp() AND run.status = 'running'
              AND subject.model_connection_id = %s AND subject.model_provider = %s
              AND subject.resolved_config #>> '{review_contract,model}' = %s
-             AND subject.resolved_config #>> '{review_contract,reasoning_effort}' = %s""",
+             AND subject.resolved_config #>> '{review_contract,reasoning_effort}' = %s
+           FOR NO KEY UPDATE OF job""",
         (
             session.job_id,
             session.lease_generation,

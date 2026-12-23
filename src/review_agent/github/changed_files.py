@@ -20,6 +20,8 @@ import json
 from typing import Any, Literal, Protocol, TypeVar, cast
 
 from ..domain.diff import ChangedFile, PatchState
+from ..domain.repository_paths import MAX_REPOSITORY_PATH_CHARS
+from ..domain.review_validation import ReviewValidationError
 
 JsonObject = dict[str, Any]
 _T = TypeVar("_T")
@@ -57,12 +59,21 @@ def _int(value: Any, default: int = 0) -> int:
         return default
 
 
+def _filename(value: object) -> str:
+    # A prefix can itself name an unchanged file. Never clip a Git identity.
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_REPOSITORY_PATH_CHARS:
+        raise ReviewValidationError(
+            f"GitHub changed-file names must contain 1 to {MAX_REPOSITORY_PATH_CHARS} characters"
+        )
+    return value
+
+
 def _to_changed_file(item: JsonObject) -> ChangedFile:
     status = str(item.get("status", ""))[:40]
     changes = _int(item.get("changes"))
     raw_patch = item.get("patch")
     patch = raw_patch if isinstance(raw_patch, str) else None
-    previous = str(item.get("previous_filename", ""))[:500] or None
+    previous = item.get("previous_filename")
     if patch is not None:
         patch_state: PatchState = "available"
     elif status == "renamed" and changes == 0:
@@ -70,9 +81,9 @@ def _to_changed_file(item: JsonObject) -> ChangedFile:
     else:
         patch_state = "missing"
     return ChangedFile(
-        path=str(item.get("filename", ""))[:500],
+        path=_filename(item.get("filename")),
         status=status,
-        previous_path=previous,
+        previous_path=None if previous in (None, "") else _filename(previous),
         blob_sha=str(item.get("sha", "")).strip().lower(),
         patch=patch,
         patch_available=patch is not None,

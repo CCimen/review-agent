@@ -58,6 +58,13 @@ class PostgreSQLFindingDomainTests(unittest.TestCase):
 
         self.assertEqual(before_rename, after_rename)
         self.assertEqual(len(before_rename), 64)
+        sibling = compute_fingerprint(
+            rule_id="correctness.boolean-default",
+            path="backend/changed.py ",
+            symbol="Handler",
+            anchor="Feature default",
+        )
+        self.assertNotEqual(before_rename, sibling)
 
     def test_application_admission_rejects_before_pool_checkout(self) -> None:
         runtime = PostgreSQLRuntime(

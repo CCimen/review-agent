@@ -96,13 +96,6 @@ def load_changed_files(
     patch_paths: set[str] | None = None,
 ) -> list[JsonObject]:
     """Keep every file's metadata and context hash, but only requested patch bodies."""
-    # Match the same path aliases as the recording validator. Leave invalid
-    # paths in the inventory so the original validation and errors still apply.
-    def key(path: str) -> str:
-        return path.strip().replace("\\", "/")
-
-    retained = None if patch_paths is None else {key(path) for path in patch_paths}
-
     def context(entry: ChangedFile) -> JsonObject:
         blob_sha = entry["blob_sha"]
         patch_text = entry["patch"] or ""
@@ -121,7 +114,7 @@ def load_changed_files(
             ).hexdigest()
         )
         patch = entry["patch"]
-        if retained is not None and key(entry["path"]) not in retained:
+        if patch_paths is not None and entry["path"] not in patch_paths:
             patch = None
         return {
             "path": entry["path"],

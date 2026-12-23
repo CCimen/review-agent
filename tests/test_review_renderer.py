@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -604,6 +605,47 @@ class ReviewRendererTests(unittest.TestCase):
             rendered,
         )
 
+    def test_long_locations_split_copyable_briefs_between_whole_findings(self) -> None:
+        from review_agent.publication.partition import (
+            publication_content_budget,
+            split_publication_body,
+        )
+        from review_agent.settings import DEFAULT_PUBLISH_MAX_BYTES
+
+        paths = [("🙂" * 48 + "/") * 10 + f"a%[x]#1{i:02} " for i in range(1, 11)]
+        findings = [
+            self.finding(
+                local_reference=f"F{i}", fingerprint=f"{i:064x}",
+                path=path, evidence="界" * 900, impact="界" * 700,
+            )
+            for i, path in enumerate(paths, 1)
+        ]
+        budget = publication_content_budget(
+            publication_renderer.review_heading(1), max_comment_bytes=DEFAULT_PUBLISH_MAX_BYTES
+        )
+        rendered = publication_renderer.render_review(
+            repository="example/service", pr_number=41, head_sha="a" * 40,
+            findings=findings, closed=[], still_present=[], partially_resolved=[],
+            new_refs=[], not_checked_refs=[], review_number=1, max_block_bytes=budget - 2,
+        )
+        parts = split_publication_body(
+            rendered.markdown, publication_key="sha256:" + "b" * 64,
+            max_comment_bytes=DEFAULT_PUBLISH_MAX_BYTES,
+            rendered_blocks_json=publication_renderer.review_blocks_to_json(rendered.blocks),
+        )
+        joined = "\n".join(part.body for part in parts)
+        self.assertEqual(joined.count("**Next:**"), 1)
+        self.assertGreater(joined.count("Copyable fix brief for a coding agent"), 1)
+        prefix = "Location (percent-encoded path): "
+        locations = [
+            unquote(line.removeprefix(prefix)) for line in joined.splitlines()
+            if line.startswith(prefix)
+        ]
+        self.assertEqual(locations, [f"{path}:12" for path in paths])
+        for part in parts:
+            self.assertLessEqual(len(part.body.encode()), DEFAULT_PUBLISH_MAX_BYTES)
+            self.assertEqual(part.body.count("<details>"), part.body.count("</details>"))
+
     def test_current_findings_include_one_copyable_rerun_loop(self) -> None:
         findings = [
             self.finding(
@@ -856,6 +898,29 @@ class ReviewRendererTests(unittest.TestCase):
 
         self.assertIn("`docs/a%5Db (draft).md:7`", link)
         self.assertIn("docs/a%5Db%20%28draft%29.md#L7", link)
+
+    def test_source_link_and_fix_brief_distinguish_sibling_paths(self) -> None:
+        paths = {
+            "a.py": "a.py",
+            "a.py ": "a.py%20",
+            "a.py%20": "a.py%2520",
+            "a\u200b.py": "a%E2%80%8B.py",
+            "a  b.py": "a%20%20b.py",
+            "  läs mer/例  ": "%20%20läs mer/例%20%20",
+            "🙂\t[\u200b%]\u202e.py": "🙂%09%5B%E2%80%8B%25%5D%E2%80%AE.py",
+            "a\n```<&>.py": "a%0A%60%60%60%3C%26%3E.py",
+        }
+        for path, label in paths.items():
+            with self.subTest(path=path):
+                rendered = publication_renderer.render_review(
+                    repository="org/repo", pr_number=1, head_sha="a" * 40,
+                    findings=[self.finding(path=path, line=7)], closed=[], still_present=[],
+                    partially_resolved=[], new_refs=[], not_checked_refs=[], coverage=self.coverage(),
+                ).markdown
+                url = f"https://github.com/org/repo/blob/{'a' * 40}/{quote(path, safe='/')}#L7"
+                self.assertIn(f"[`{label}:7`]({url})", rendered)
+                prefix = "Location" if label == path else "Location (percent-encoded path)"
+                self.assertIn(f"{prefix}: {label}:7\n", rendered)
 
     def test_bidi_padding_cannot_hide_the_visible_path_suffix(self) -> None:
         label = publication_renderer.safe_source_label(

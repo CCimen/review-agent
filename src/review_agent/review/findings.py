@@ -21,10 +21,9 @@ from ..domain.finding import (
     RepeatFinding,
     resolve_context_hash,
     resolve_finding,
-    resolve_finding_path,
     require_unique_finding_identities,
 )
-from ..domain.review import ReviewRunId
+from ..domain.review import ReviewRunId, resolve_review_path
 from ..postgres import (
     decisions as postgres_decisions,
     findings as postgres_findings,
@@ -113,11 +112,11 @@ def resolve_finding_batch(
         )
     resolved_head = resolve_context_hash(head_sha)
     changed_by_path = {
-        resolve_finding_path(item.path): item for item in changed_files
+        resolve_review_path(item.path): item for item in changed_files
     }
     definitions: list[FindingDefinition] = []
     for item in findings:
-        path = resolve_finding_path(item.path)
+        path = resolve_review_path(item.path)
         changed_file = changed_by_path.get(path)
         if changed_file is None:
             raise ReviewFindingError(
@@ -210,14 +209,14 @@ def _record_optional_suggestions(
     ] = {}
     if context is not None:
         changed_by_path = {
-            resolve_finding_path(item.path): item for item in changed_files
+            resolve_review_path(item.path): item for item in changed_files
         }
         moment = datetime.now(timezone.utc)
         candidates: list[domain_suggestions.SuggestionCandidate] = []
         for index in requested:
             finding = findings[index]
             recorded = batch.items[index]
-            path = resolve_finding_path(finding.path)
+            path = resolve_review_path(finding.path)
             changed_file = changed_by_path[path]
             decision = decisions.get(recorded.finding_id)
             context_hash = _context_hash(changed_file, head_sha)
@@ -390,7 +389,7 @@ def record_live_findings(
             current_run_id=run_id,
         )
     changed_by_path = {
-        resolve_finding_path(item.path): item for item in changed_files
+        resolve_review_path(item.path): item for item in changed_files
     }
     moment = datetime.now(timezone.utc)
     items: list[LiveRecordedFinding] = []
@@ -401,7 +400,7 @@ def record_live_findings(
         strict=True,
     ):
         context_hash = _context_hash(
-            changed_by_path[resolve_finding_path(finding.path)], head_sha
+            changed_by_path[resolve_review_path(finding.path)], head_sha
         )
         decision = decisions.get(recorded.finding_id)
         suppressed = decision is not None and decision.is_active(current_context_hash=context_hash, now=moment)
@@ -432,7 +431,7 @@ def load_live_context(
 ) -> FindingHistoryContext:
     """Load bounded historical hints from the only active PostgreSQL store."""
     clean_paths = sorted(
-        {resolve_finding_path(path) for path in query.paths if path.strip()}
+        {resolve_review_path(path) for path in query.paths if path}
     )
     moment = datetime.now(timezone.utc)
     with runtime.transaction() as connection:

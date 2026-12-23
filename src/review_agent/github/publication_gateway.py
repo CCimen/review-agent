@@ -374,6 +374,10 @@ class ReviewPublicationGateway:
                 else:
                     if not matches or matches[0].check_run_id != request.check_run_id:
                         raise GitHubGatewayRejected("publication_check_not_authorized")
+                    if scope.next_part is None and not request.cancelled and (
+                        matches[0].status != "completed" or matches[0].conclusion != "cancelled"
+                    ):
+                        raise GitHubGatewayRejected("publication_check_not_authorized")
                     before_write()
                     result = github.update_check_run(scope.repository, matches[0].check_run_id,
                         delivery=check, summary=scope.check_summary, cancelled=request.cancelled)
@@ -587,7 +591,15 @@ def _authorize_write(scope: _PublicationScope, request: PublicationGatewayReques
             raise GitHubGatewayRejected("publication_operation_not_allowed")
         return None
     if "check_run" in request.operation:
-        if scope.check is None or (not request.cancelled and (part is None or part.delivery != scope.check)):
+        if scope.check is None or (part is not None and part.delivery != scope.check):
+            raise GitHubGatewayRejected("publication_operation_not_allowed")
+        # Once acknowledged, only cancel this exact check or restore it on retry.
+        if part is None and (
+            request.operation != "update_check_run" or scope.publication is None
+            or (not request.cancelled and scope.publication.delivery_attempt_count < 2)
+            or not any(item.delivery == scope.check and item.external_id == request.check_run_id
+                       for item in scope.publication.parts)
+        ):
             raise GitHubGatewayRejected("publication_operation_not_allowed")
         return None
     if request.operation == "create_pull_request_review":

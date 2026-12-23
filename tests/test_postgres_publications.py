@@ -3276,8 +3276,19 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         github.kill_after_check_create = False
         with self.runtime.transaction() as connection:
             connection.execute("UPDATE review_agent.publications SET delivery_lease_expires_at = statement_timestamp() - interval '1 second' WHERE id = %s", (prepared.id,))
+        # The gateway detects a newer head just before the recovered check update.
+        with patch.object(github, "update_check_run", side_effect=[
+            GitHubPublicationError("head_sha_changed"),
+            GitHubPublicationError("github_http_502_update_check_run", retryable=True),
+        ]) as update:
+            failed = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github,
+                max_comment_bytes=60_000, recover_posting=True, retry_delay=timedelta(0),
+            )
+        self.assertEqual(failed.status, "publish_failed")
+        update.assert_called_with("team/service", github.checks[0].check_run_id, cancelled=True)
         result = publication_publish.publish_publication(self.runtime,
-            publication_id=int(prepared.id), github=github, max_comment_bytes=60_000, recover_posting=True)
+            publication_id=int(prepared.id), github=github, max_comment_bytes=60_000)
         self.assertEqual(result.status, "posted")
         self.assertEqual(len(github.checks), 1)
         self.assertEqual(github.create_calls, 2)
@@ -3303,11 +3314,51 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 plan=self.documentation_plan(self.plan(batch)))
         github = FakePostgresPublicationGitHub(self.runtime)
         github.move_head_after_check = True
+        # If the head moves back before cancellation, the gateway refuses the write.
+        with patch.object(github, "update_check_run", side_effect=GitHubPublicationError("publication_check_not_stale")):
+            failed = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github,
+                max_comment_bytes=60_000, retry_delay=timedelta(0),
+            )
+        self.assertEqual(failed.status, "publish_failed")
         result = publication_publish.publish_publication(self.runtime,
             publication_id=int(prepared.id), github=github, max_comment_bytes=60_000)
         self.assertEqual(result.status, "stale")
         self.assertEqual(github.checks[0].conclusion, "cancelled")
         self.assertEqual(github.checks[0].head_sha, "a" * 40)
+
+    def test_reopened_documentation_review_restores_check_after_lost_cancellation_response(self) -> None:
+        class ReopenedPullRequest(FakePostgresPublicationGitHub):
+            def create_check_run(self, repository: str) -> CheckRun:
+                check = super().create_check_run(repository)
+                self.pull_state = "closed"
+                return check
+
+            def update_check_run(self, repository: str, check_run_id: int, *, cancelled: bool = False) -> CheckRun:
+                check = super().update_check_run(repository, check_run_id, cancelled=cancelled)
+                if cancelled:
+                    self.pull_state = "open"
+                    raise GitHubPublicationError("github_http_502_update_check_run", retryable=True)
+                self.checks = [replace(check, conclusion="neutral")]
+                return self.checks[0]
+
+        run_id, batch = self.start_recorded_run(purpose=ReviewPurpose.DOCUMENTATION)
+        with self.runtime.transaction() as connection:
+            prepared = publications.prepare_publication(connection, run_id=run_id,
+                plan=self.documentation_plan(self.plan(batch)))
+        github = ReopenedPullRequest(self.runtime)
+        failed = publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github,
+            max_comment_bytes=60_000, retry_delay=timedelta(0),
+        )
+        self.assertEqual(failed.status, "publish_failed")
+        cancelled, = github.checks
+        self.assertEqual(cancelled.conclusion, "cancelled")
+        result = publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+        )
+        self.assertEqual(result.status, "posted")
+        self.assertEqual(github.checks, [replace(cancelled, conclusion="neutral")])
 
     def test_publications_findings_and_feedback_are_isolated_by_purpose(self) -> None:
         github = FakePostgresPublicationGitHub(self.runtime)

@@ -1861,12 +1861,10 @@ class DocumentationCheckProviderTests(unittest.TestCase):
         delivery = CheckRunDelivery("Documentation review", "a" * 40,
             "review-agent:canonical publication=sha256:" + "b" * 64,
             "neutral", "Docs result", "Frozen report")
+        publication = Mock(head_sha="a" * 40, base_sha="b" * 40,
+            parts=(Mock(status=PublicationPartStatus.POSTING, delivery=delivery),))
         scope = publication_gateway_module._PublicationScope(
-            901, "team/service", 41, delivery, "Frozen report", publication=Mock(
-                head_sha="a" * 40, base_sha="b" * 40,
-                parts=(Mock(status=PublicationPartStatus.POSTING, delivery=delivery),),
-            )
-        )
+            901, "team/service", 41, delivery, "Frozen report", publication=publication)
         check = CheckRun(11, delivery.name, delivery.head_sha, delivery.external_id, 17, "completed", "neutral")
         tokens = Mock()
         tokens.token_for.return_value = SimpleNamespace(value="installation-token")
@@ -1905,6 +1903,27 @@ class DocumentationCheckProviderTests(unittest.TestCase):
             provider.get_pull_request.return_value = PullRequestState("open", False, "b" * 40, "c" * 40)
             provider.update_check_run.return_value = replace(check, conclusion="cancelled")
             self.assertEqual(service.execute(cancel), provider.update_check_run.return_value)
+
+            # On retry, restore only the acknowledged, cancelled check on the current head.
+            publication.parts = (Mock(status=PublicationPartStatus.POSTED, delivery=delivery, external_id=11),)
+            publication.delivery_attempt_count = 2
+            provider.update_check_run.reset_mock()
+            provider.get_pull_request.return_value = PullRequestState("open", False, "b" * 40, "a" * 40)
+            restore = replace(cancel, cancelled=False)
+            with self.assertRaises(GitHubGatewayRejected):
+                service.execute(restore)
+            cancelled = replace(check, conclusion="cancelled")
+            provider.list_check_runs.return_value = CheckRunScan((replace(cancelled, check_run_id=99),), True, 17)
+            with self.assertRaises(GitHubGatewayRejected):
+                service.execute(denied)
+            provider.list_check_runs.return_value = CheckRunScan((cancelled,), True, 17)
+            with self.assertRaises(GitHubGatewayRejected):
+                service.execute(request)
+            provider.update_check_run.assert_not_called()
+            provider.update_check_run.return_value = check
+            self.assertEqual(service.execute(restore), check)
+            provider.update_check_run.assert_called_once_with("team/service", 11, delivery=delivery,
+                summary="Frozen report", cancelled=False)
 
 
 if __name__ == "__main__":

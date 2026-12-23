@@ -729,10 +729,50 @@ def publish_publication(
             pull=pull,
         )
 
+    def record_provider_failure(exc: GitHubPublicationError) -> PublicationOutcome:
+        if isinstance(exc, GitHubPublicationAuthorityLost):
+            raise postgres_publications.PublicationLeaseLost(
+                "publication gateway authority was lost"
+            ) from exc
+        with runtime.transaction() as connection:
+            postgres_review_runs.lock_run(connection, publication.review_run_id)
+            failed = postgres_publications.fail_publication(
+                connection,
+                publication_id=resolved_id,
+                posting_started_at=posting_started_at,
+                failure_code=exc.code,
+                # A reopened PR can make a pending cancellation unnecessary.
+                retryable=exc.retryable or exc.code == "publication_check_not_stale",
+                retry_delay=retry_delay,
+                retry_at=exc.retry_at,
+                lease_owner=resolved_lease_owner,
+                lease_generation=resolved_lease_generation,
+            )
+            if failed.status is PublicationStatus.FAILED:
+                review_runs.fail_run_after_publication_in_transaction(
+                    connection,
+                    publication.review_run_id,
+                    failure_code=exc.code,
+                    findings_count=findings_count,
+                )
+        return PublicationOutcome(
+            publication_id=publication_id,
+            status=failed.status.value,
+            published_parts=tuple(
+                PublishedPart(part.part_type, part.external_id)
+                for part in failed.parts
+                if part.external_id is not None
+            ),
+            recovered_parts=recovered,
+        )
+
     def terminalize_stale(failure_code: str) -> PublicationOutcome:
         if check_external_id is not None:
             prove_provider_write(cancelling_stale_check=True)
-            github.update_check_run(publication.repository, check_external_id, cancelled=True)
+            try:
+                github.update_check_run(publication.repository, check_external_id, cancelled=True)
+            except GitHubPublicationError as exc:
+                return record_provider_failure(exc)
         with runtime.transaction() as connection:
             postgres_review_runs.lock_run(connection, publication.review_run_id)
             postgres_publications.fail_publication(
@@ -760,7 +800,7 @@ def publish_publication(
 
     try:
         for part in publication.parts:
-            if part.status is PublicationPartStatus.POSTED:
+            if part.status is PublicationPartStatus.POSTED and part.part_type is not PublicationPartType.CHECK_RUN:
                 continue
             if not author_login and part.part_type is not PublicationPartType.CHECK_RUN:
                 author_login = github.current_user_login()
@@ -775,6 +815,14 @@ def publish_publication(
                 )]
                 if not scan.complete or len(matches) > 1:
                     raise GitHubPublicationError("check_recovery_unresolved", retryable=True)
+                if part.status is PublicationPartStatus.POSTED:
+                    # A cancellation may have succeeded before its response was lost.
+                    if not matches or matches[0].check_run_id != part.external_id or matches[0].status != "completed":
+                        raise GitHubPublicationError("check_recovery_unresolved", retryable=True)
+                    if matches[0].conclusion == part.delivery.conclusion:
+                        continue
+                    if matches[0].conclusion != "cancelled":
+                        raise GitHubPublicationError("check_recovery_unresolved", retryable=True)
                 if matches:
                     check_external_id = matches[0].check_run_id
                 stale_code = stale_failure()
@@ -786,8 +834,14 @@ def publish_publication(
                     recovered += 1
                 else:
                     check = github.create_check_run(publication.repository)
-                if (check.app_id, check.head_sha, check.name, check.external_id) != (scan.app_id, publication.head_sha, part.delivery.name, part.delivery.external_id):
+                if (
+                    (check.app_id, check.head_sha, check.name, check.external_id)
+                    != (scan.app_id, publication.head_sha, part.delivery.name, part.delivery.external_id)
+                    or (matches and check.check_run_id != matches[0].check_run_id)
+                ):
                     raise GitHubPublicationError("github_check_subject_mismatch")
+                if check.status != "completed" or check.conclusion != part.delivery.conclusion:
+                    raise GitHubPublicationError("check_recovery_unresolved", retryable=True)
                 external_id = check_external_id = check.check_run_id
             elif part.part_type in {
                 PublicationPartType.SUMMARY,
@@ -903,44 +957,11 @@ def publish_publication(
                 return terminalize_stale(stale_code)
     except postgres_publications.PublicationFindingDecisionsChanged:
         return terminalize_stale(failure_codes.FINDING_DECISIONS_CHANGED)
-    except GitHubPublicationAuthorityLost as exc:
-        raise postgres_publications.PublicationLeaseLost(
-            "publication gateway authority was lost"
-        ) from exc
     except GitHubPublicationError as exc:
         if exc.code in {failure_codes.PR_NOT_OPEN, failure_codes.BASE_SHA_CHANGED, failure_codes.HEAD_SHA_CHANGED,
                         failure_codes.FINDING_DECISIONS_CHANGED, failure_codes.FINDING_GROUPS_CHANGED}:
             return terminalize_stale(exc.code)
-        with runtime.transaction() as connection:
-            postgres_review_runs.lock_run(connection, publication.review_run_id)
-            failed = postgres_publications.fail_publication(
-                connection,
-                publication_id=resolved_id,
-                posting_started_at=posting_started_at,
-                failure_code=exc.code,
-                retryable=exc.retryable,
-                retry_delay=retry_delay,
-                retry_at=exc.retry_at,
-                lease_owner=resolved_lease_owner,
-                lease_generation=resolved_lease_generation,
-            )
-            if failed.status is PublicationStatus.FAILED:
-                review_runs.fail_run_after_publication_in_transaction(
-                    connection,
-                    publication.review_run_id,
-                    failure_code=exc.code,
-                    findings_count=findings_count,
-                )
-        return PublicationOutcome(
-            publication_id=publication_id,
-            status=failed.status.value,
-            published_parts=tuple(
-                PublishedPart(part.part_type, part.external_id)
-                for part in failed.parts
-                if part.external_id is not None
-            ),
-            recovered_parts=recovered,
-        )
+        return record_provider_failure(exc)
 
     _cleanup_failure_status(
         runtime,

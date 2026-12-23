@@ -100,6 +100,11 @@ stacking on narrow screens. Advanced controls remain progressively disclosed. La
 Agent activation. Live checks, stored state, and startup observations each show
 their source and timing; background refresh must not replace an editor's draft.
 
+In Settings the platform owner sets a deployment-wide limit of one or two
+concurrent pull requests per repository. Distinguish that limit from parallel
+jobs. Explain why reviews of the same pull request wait and how connection
+capacity constrains a second review.
+
 Team context stays visible near the top of the rail, and appears in the mobile navigation drawer. A member with one team enters that workspace automatically and sees
 its name without a selector. Members of multiple teams use a searchable Astryx
 popover; owners and admins can view all teams or select one. The picker shows team

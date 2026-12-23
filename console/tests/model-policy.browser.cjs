@@ -25,7 +25,10 @@ async function verify(browser, width) {
     effective_model: "example", effective_reasoning_effort: "high" };
   const puts = [];
   let logouts = 0;
-  const settings = { ...defaults, model_provider: "openai-codex", model: "original" };
+  const settingsPage = {
+    settings: { ...defaults, model_provider: "openai-codex", model: "original" },
+    revision: 1, startup_loads: [], history: [],
+  };
   const connection = { ...shared, accounts: [], can_configure: true,
     allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
   const models = [
@@ -51,16 +54,18 @@ async function verify(browser, width) {
       policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6 };
     }
     if (api === "/api/settings" && req.method() === "PUT") {
-      Object.assign(settings, req.postDataJSON().settings);
-      writes.push([settings.model_provider, settings.model]);
-      return route.fulfill({ json: { id: 2, settings } });
+      const saved = req.postDataJSON().settings;
+      writes.push([saved.model_provider, saved.model, saved.repository_concurrency]);
+      settingsPage.settings = saved;
+      settingsPage.revision++;
+      return route.fulfill({ json: { id: settingsPage.revision, settings: saved } });
     }
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
       connection.allowed_routes = req.postDataJSON().allowed_routes;
       writes.push(connection.allowed_routes);
     }
     const data = {
-      "/api/settings": { settings, revision: 1, startup_loads: [], history: [] },
+      "/api/settings": settingsPage,
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
       "/api/model-connections/1/models": models,
@@ -86,6 +91,7 @@ async function verify(browser, width) {
     await option.waitFor({ state: "hidden" });
   }
 
+  const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [
     ["/settings", "Save settings", "/api/settings"],
     ["/model-connections/1", "Save connection", "/api/model-connections/1"],
@@ -97,6 +103,13 @@ async function verify(browser, width) {
     const model = page.getByRole("combobox", { name: /^Model\b/ });
     const submit = btn(label);
     await btn("original").waitFor();
+    if (url === "/settings") {
+      const one = page.getByRole("radio", { name: "One at a time (default)", exact: true });
+      assert(await one.isChecked());
+      if (touch) await twoPerRepository.tap();
+      else await one.press("ArrowDown");
+      assert(await twoPerRepository.isChecked());
+    }
     await selectLast(provider, /^Anthropic$/);
     assert.equal(await model.inputValue(), "");
     assert.equal(await btn("original").count(), 0);
@@ -107,15 +120,23 @@ async function verify(browser, width) {
     await replacement.waitFor();
     assert.equal(await page.getByRole("option", { name: /original/ }).count(), 0);
     if (touch) await replacement.tap();
-    else await model.press("Enter");
+    else {
+      await model.press("Enter");
+      // Astryx focuses the selected model on the next frame, which can steal Enter from Save.
+      await btn("replacement").and(page.locator(":focus")).waitFor();
+    }
     const result = page.waitForResponse(r =>
       new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.request().method()));
     await click(submit);
     await result;
     const expected = url === "/settings"
-      ? ["anthropic", "replacement"]
+      ? ["anthropic", "replacement", 2]
       : [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
     assert.deepEqual(writes.splice(0), [expected]);
+    if (url === "/settings") {
+      await page.getByText("Review settings saved.").waitFor();
+      assert(await twoPerRepository.isChecked());
+    }
   }
   const limit = page.getByRole("spinbutton");
   const capacity = page.getByText("1 parallel job shared by its teams", { exact: true });
@@ -173,7 +194,7 @@ async function verify(browser, width) {
   assert.equal(logouts, 1);
   assert.equal(puts.length, 2);
   assert.deepEqual(errors, []);
-  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, capacity, 409 and explicit retry, guarded logout");
+  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, guarded logout");
   await page.close();
 }
 

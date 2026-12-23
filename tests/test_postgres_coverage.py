@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import os
+import base64
 import json
+import os
 import shutil
 import tempfile
 import sys
@@ -36,6 +37,8 @@ from review_agent.domain.review import (  # noqa: E402
     resolve_changed_file,
     resolve_diff_observation,
 )
+from review_agent.github.client import GitHubReadError
+from review_agent.github.source import ReviewSourceBytes, read_review_file_page
 from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
 from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
 from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
@@ -234,15 +237,18 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
-    def run_reaching(self, phase: ReviewPhase) -> tuple[ReviewRunId, dict[str, object], SimpleNamespace]:
+    def run_reaching(
+        self, phase: ReviewPhase, *, changed_files: int = 1, register: bool = True
+    ) -> tuple[ReviewRunId, dict[str, object], SimpleNamespace]:
         run_id = self.start_run()
-        support.register_changed_files(
-            self.runtime,
-            run_id=run_id,
-            files=(self.changed_file("src/a.py"),),
-            changed_files_reported=1,
-            registration_complete=True,
-        )
+        if register:
+            support.register_changed_files(
+                self.runtime,
+                run_id=run_id,
+                files=(self.changed_file("src/a.py"),),
+                changed_files_reported=changed_files,
+                registration_complete=changed_files == 1,
+            )
         with self.runtime.transaction() as connection:
             for step in (ReviewPhase.FETCHING_PR, ReviewPhase.COLLECTING_DIFF, ReviewPhase.REVIEWING):
                 postgres_review_runs.advance_phase(connection, run_id, step)
@@ -252,7 +258,7 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             "state": "open",
             "base": {"sha": "b" * 40},
             "head": {"sha": "a" * 40},
-            "changed_files": 1,
+            "changed_files": changed_files,
         }
         client = Mock()
         client.get_review_pull.return_value = SimpleNamespace(
@@ -262,6 +268,97 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run_id=int(run_id), client=client, lease=SimpleNamespace(job_id=7, lease_generation=1)
         )
         return run_id, pull, source
+
+    def read_file(self, source: SimpleNamespace, path: str, side: str) -> dict[str, object]:
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+        ):
+            return json.loads(
+                source_tools.pr_file.__wrapped__(
+                    {"run_id": source.run_id, "path": path, "side": side}
+                )
+            )
+
+    def test_pr_file_rechecks_the_head_after_listing_a_legacy_run(self) -> None:
+        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, register=False)
+
+        def list_after_push(**_params: object) -> ReviewSourceBytes:
+            # The first response stays pinned to the original head and file count.
+            source.client.get_review_pull.return_value.payload = {**pull, "head": {"sha": "c" * 40}}
+            return ReviewSourceBytes(
+                "ok", b'[{"filename":"src/a.py","status":"removed"}]', False, {}
+            )
+
+        source.client.get_changed_files_page.side_effect = list_after_push
+        result = self.read_file(source, "src/a.py", "base")
+        source.client.get_review_file_page.assert_not_called()
+        self.assertEqual(result["status"], "superseded")
+        with self.runtime.transaction() as connection:
+            run = postgres_review_runs.get_run(connection, run_id)
+        self.assertEqual((run.status, run.failure_code), (ReviewStatus.SUPERSEDED, "snapshot_superseded"))
+
+    def test_pr_file_uses_a_complete_index_for_unchanged_context(self) -> None:
+        _, _, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF)
+        result = self.read_file(source, "src/context.py", "base")
+        self.assertEqual(result["valid_side"], "head")
+        source.client.get_changed_files_page.assert_not_called()
+
+    def test_pr_file_only_suggests_head_with_complete_legacy_listing(self) -> None:
+        _, _, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, changed_files=2, register=False)
+        for files, expected in ((["a"], None), (["a", "b"], "head")):
+            body = json.dumps([{"filename": name, "status": "modified"} for name in files])
+            source.client.get_changed_files_page.return_value = ReviewSourceBytes(
+                "ok", body.encode(), False, {}
+            )
+            result = self.read_file(source, "src/context.py", "base")
+            self.assertEqual(result["file_state"], "side_unavailable")
+            self.assertEqual(result.get("valid_side"), expected)
+        source.client.get_review_file_page.assert_not_called()
+
+    def test_pr_file_keeps_unindexed_paths_at_head_without_relisting_the_pr(self) -> None:
+        run_id, _, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, changed_files=3001)
+        with self.runtime.transaction() as connection:
+            run = postgres_review_runs.get_run_scope(connection, run_id)
+            missing = postgres_coverage.lookup_run_file(
+                connection,
+                run_id=run_id,
+                repository=run.repository,
+                pr_number=run.pr_number,
+                path="src/removed.py",
+            )
+        self.assertEqual(missing, postgres_coverage.RunFileLookup(None, False, 3001))
+        github = Mock()
+        github.request_json.side_effect = [
+            GitHubReadError("not_found", "Not Found", status=404),
+            {"type": "file", "encoding": "base64", "content": base64.b64encode(b"context").decode()},
+        ]
+
+        def page(*, run_id, job_id, lease_generation, **params):
+            return read_review_file_page(github, run, **params)
+
+        source.client.get_review_file_page.side_effect = page
+        removed = self.read_file(source, "src/removed.py", "head")
+        base = self.read_file(source, "src/removed.py", "base")
+        head = self.read_file(source, "src/context.py", "head")
+        source.client.get_changed_files_page.assert_not_called()
+        self.assertEqual(removed["file_state"], "not_found_at_revision")
+        self.assertNotIn("valid_side", removed)
+        self.assertIn("coverage marked incomplete", str(removed["next_action"]))
+        self.assertTrue(base["terminal"])
+        self.assertFalse(base["retryable"])
+        self.assertNotIn("valid_side", base)
+        self.assertIn("index is incomplete", str(base["next_action"]))
+        self.assertEqual(head["content"], "1: context")
+        self.assertEqual(
+            [call.kwargs["side"] for call in source.client.get_review_file_page.call_args_list],
+            ["head", "head"],
+        )
+        coverage = review_runs.summarize_coverage(self.runtime, run_id)
+        self.assertFalse(coverage.registration_complete)
+        self.assertEqual(coverage.supporting_context_paths_read, 1)
+        self.assertEqual(coverage.changed_paths_with_complete_diff, 0)
 
     def test_recording_reaches_reviewing_and_a_push_supersedes_the_run(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF)

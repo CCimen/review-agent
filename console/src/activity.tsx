@@ -19,7 +19,11 @@ import { useQuery } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
 import { useEffect, useRef } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { useOverview, useRequestFilters } from "./activityQueries";
+import {
+  repositoryFilter,
+  useOverview,
+  useRequestFilters,
+} from "./activityQueries";
 import type { HistoryItem, HistoryPage } from "./api";
 import { read } from "./api";
 import { ReviewPurposeFilter, reviewPurposeLabel } from "./reviewPurpose";
@@ -40,15 +44,17 @@ import {
   number,
   since,
   time,
-  useLiveSearch,
 } from "./ui";
 import { useTableLayout } from "./useTableLayout";
 
-export function ActivityTabs() {
+export function ActivityTabs({ repositoryDraft }: { repositoryDraft?: string }) {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const shared = new URLSearchParams();
-  for (const key of ["repository", "pr_number", "status"]) {
+  const current = params.get("repository") ?? "";
+  const repository = repositoryFilter(repositoryDraft ?? current) ?? current;
+  if (repository) shared.set("repository", repository);
+  for (const key of ["pr_number", "status"]) {
     const value = params.get(key);
     if (value) shared.set(key, value);
   }
@@ -92,10 +98,8 @@ export function RequestFilters({
   compact: boolean;
   items?: HistoryItem[];
 }) {
-  const { params, purpose, status, period, update, filtered } = filters;
-  const repository = useLiveSearch(params.get("repository") ?? "", (value) =>
-    update({ repository: value }, { replace: true }),
-  );
+  const { params, purpose, status, period, update, filtered, repository } =
+    filters;
   const pr = params.get("pr_number");
   const search = useRef<HTMLInputElement>(null);
   return (
@@ -163,6 +167,11 @@ export function RequestFilters({
           <option key={name} value={name} />
         ))}
       </datalist>
+      {repositoryFilter(repository.draft) === null && (
+        <Text type="supporting" role="status">
+          Enter owner/repository to apply the filter or clear the field.
+        </Text>
+      )}
       {filtered && (
         <HStack gap={3} wrap="wrap" align="center">
           <Button
@@ -330,7 +339,7 @@ export function ActivityPage() {
   return (
     <VStack gap={4} ref={ref}>
       <Heading level={1}>Activity</Heading>
-      <ActivityTabs />
+      <ActivityTabs repositoryDraft={filters.repository.draft} />
       {/* Once the request has failed with nothing cached, a shimmering tile
           promises a figure that is not coming. */}
       {overview.isError && !data ? null : (
@@ -367,8 +376,9 @@ export function ActivityPage() {
           params.get("pr_number") ||
           filters.status !== "all") && (
           <Text type="supporting">
-            Totals cover {scope.team?.name ?? "all teams"} for the selected
-            purpose. Repository, PR number and state filter only the list below.
+            Totals cover {scope.team?.name ?? scope.allTeamsLabel.toLowerCase()}{" "}
+            for the selected purpose. Repository, PR number and state filter
+            only the list below.
           </Text>
         )}
       <Freshness query={overview} quiet />
@@ -456,14 +466,14 @@ export function RequestEmpty({ filters, noun }: RequestListProps) {
           ? `No older ${noun}`
           : filters.filtered
             ? `No matching ${noun}`
-            : `No ${noun} yet`
+            : `No ${noun} in this period`
       }
     >
       {older
         ? "Return to the newest results to see recent reviews."
         : filters.filtered
           ? "Try a different reporting period or clear the filters above."
-          : "Results appear here when someone requests a review on GitHub."}
+          : "Select a different reporting period above."}
     </Empty>
   );
 }

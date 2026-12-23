@@ -1279,6 +1279,46 @@ test("SMTP setup exposes owner controls and never fills a saved password", async
   assert.match(button(unavailable, "Send test to me"), /disabled=""/);
 });
 
+function activityTabParams(html, path) {
+  const target = elements(html, "a").find((a) => a.includes(`href="${path}?`));
+  assert(target, `Missing link to ${path}`);
+  const href = target.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&");
+  return Object.fromEntries(new URL(href, "https://console.invalid").searchParams);
+}
+
+test("activity tabs apply complete or cleared repository edits and ignore partial names", async () => {
+  const { ActivityTabs } = await server.ssrLoadModule("/src/activity.tsx");
+  for (const [repositoryDraft, repository] of [
+    ["example/", "old/api"],
+    ["example/api/extra", "old/api"],
+    ["  example/api  ", "example/api"],
+    ["", null],
+  ]) {
+    const html = renderConsolePage(
+      createElement(ActivityTabs, { repositoryDraft }),
+      [],
+      "/history?repository=old%2Fapi&status=failed&before_id=99",
+    );
+    const expected = { status: "failed" };
+    if (repository) expected.repository = repository;
+    for (const path of ["/", "/history"])
+      assert.deepEqual(activityTabParams(html, path), expected);
+  }
+});
+
+test("filtered activity describes a member's combined team totals", async () => {
+  const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
+  const html = renderConsolePage(createElement(ActivityPage), [
+    [["teams", "selector", "test-account:member:0"], {
+      total: 2, items: [{ id: 1, name: "API" }, { id: 2, name: "Web" }],
+    }],
+    [scopedKey(["overview", "days=30"], "member"), {
+      active_requests: 1, window: { published_reviews: 5, failed_requests: 2 },
+    }],
+  ], "/?status=failed", "member");
+  assert.match(html, /Totals cover all my teams/);
+});
+
 test("both activity views keep the exact usage window and list filters across tabs", async () => {
   const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
   const { History } = await server.ssrLoadModule("/src/history.tsx");
@@ -1317,14 +1357,15 @@ test("both activity views keep the exact usage window and list filters across ta
       `${path}?${entry}`,
     );
     assert.match(html, /No older/);
-    const target = elements(html, "a").find((a) =>
-      a.includes(`href="${other}?`),
-    );
-    const link = new URL(
-      target.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&"),
-      "https://console.invalid",
-    );
-    assert.deepEqual(Object.fromEntries(link.searchParams), filters);
+    assert.deepEqual(activityTabParams(html, other), filters);
+
+    const period = new URLSearchParams({ start, end });
+    const empty = renderConsolePage(createElement(page), [[
+      scopedKey([key, `${period}&status=all&limit=50`], "owner"),
+      { items: [], total: 0, next_cursor: null },
+    ]], `${path}?${period}`);
+    assert.match(empty, /Select a different reporting period/);
+    assert.doesNotMatch(empty, /Clear filters|requests yet|Request another review/);
   }
 });
 

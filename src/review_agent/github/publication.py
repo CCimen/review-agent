@@ -532,9 +532,11 @@ class GitHubIssueCommentGateway:
             raise GitHubPublicationError("invalid_comment_scan_bound")
         remaining = max_pages
         page_size = 100
+        smaller = {100: 25, 25: 5, 5: 1}
+        seen_through = 0
 
         def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
-            nonlocal remaining
+            nonlocal remaining, seen_through
             if remaining == 0:
                 raise GitHubPublicationError(
                     "github_comment_scan_budget_too_small", operation="list_issue_comments"
@@ -559,8 +561,12 @@ class GitHubIssueCommentGateway:
             else:
                 oversized = False
             last = number
-            if link and (number == 1 or 'rel="next"' in link or 'rel="last"' in link):
-                last = _last_page_from_link_header(link)
+            if number == 1 or (link and ('rel="next"' in link or 'rel="last"' in link)):
+                last = _last_page_from_link_header(link or None)
+                # Compare positions across page sizes. An empty probe past
+                # the end carries no evidence that a comment existed there.
+                if last * size < seen_through:
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
             if oversized:
                 return None, last
             items = _json_list(raw, "github_bad_comments_response")
@@ -569,6 +575,8 @@ class GitHubIssueCommentGateway:
                 raise GitHubPublicationError("github_bad_comments_pagination", retryable=True)
             if len(items) > size:
                 raise GitHubPublicationError("github_bad_comments_response")
+            if items:
+                seen_through = max(seen_through, (number - 1) * size + len(items))
             result: list[IssueComment] = []
             for item in items:
                 comment = _json_object(item, "github_bad_comments_response")
@@ -580,29 +588,34 @@ class GitHubIssueCommentGateway:
                 ))
             return result, last
 
-        def split(number: int, size: int, last: int) -> list[IssueComment]:
+        def split(number: int, size: int, last: int, reserved: int) -> list[IssueComment]:
             # Each smaller size divides the original window exactly. Read the
             # newest chunk first so a deletion causes overlap instead of a gap.
-            small = {100: 25, 25: 5, 5: 1}[size]
+            small = smaller[size]
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
             chunks: list[list[IssueComment]] = []
             if number == last:
-                # The last window may be short. Probe chunk two first so a
-                # two-chunk window requires just two reads.
-                probe, end = fetch(first + 1, small)
+                # When every read counts, start at the last affordable chunk.
+                # Otherwise probe chunk two, so short windows that need
+                # further splitting don't spend an extra read past the end.
+                available = remaining - reserved
+                probe_number = first + (available - 1 if 2 <= available <= count else 1)
+                probe, end = fetch(probe_number, small)
                 if end < first or end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 tail = end
-                if end == first + 1:
-                    chunks.append(probe if probe is not None else split(end, small, end))
+                if end == probe_number:
+                    if probe is None:
+                        probe = split(end, small, end, reserved + end - first)
+                    chunks.append(probe)
             for part in range(tail - len(chunks), first - 1, -1):
                 chunk, end = fetch(part, small)
                 if number == last and end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 if chunk is None:
-                    chunk = split(part, small, end)
+                    chunk = split(part, small, end, reserved + part - first)
                 if (number < last or (chunks and chunks[-1])) and len(chunk) != small:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 chunks.append(chunk)
@@ -611,9 +624,11 @@ class GitHubIssueCommentGateway:
         first_page, last_page = fetch(1, page_size)
         if newest_first and last_page > 1 and max_pages < 2:
             raise GitHubPublicationError("github_comment_scan_budget_too_small")
+        lowest = 1
         if newest_first:
             # Page one is discovery only when the scan targets a distant tail.
-            lowest = 1 if last_page <= max_pages else last_page - max_pages + 2
+            if last_page > max_pages:
+                lowest = last_page - max_pages + 2
             pages = range(last_page, lowest - 1, -1)
         else:
             pages = range(1, max_pages + 1)
@@ -633,7 +648,11 @@ class GitHubIssueCommentGateway:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             if items is None:
                 split_tail = True
-                items = split(page, page_size, last)
+                reserved = page - lowest if newest_first else 0
+                if reserved and lowest == 1 and first_page is None:
+                    # The first page is already known to need splitting.
+                    reserved += page_size // smaller[page_size] - 1
+                items = split(page, page_size, last, reserved)
             comments.extend(reversed(items) if newest_first else items)
             if not newest_first and (
                 len(items) < page_size or (not remaining and last == page)

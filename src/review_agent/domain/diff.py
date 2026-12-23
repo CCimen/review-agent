@@ -353,12 +353,12 @@ _GIT_ESCAPE_BYTES = {
 }
 
 
-def _parse_quoted_git_token(value: str, start: int = 0) -> tuple[str, int] | None:
+def _parse_quoted_git_token(value: str) -> tuple[str, int] | None:
     """Decode one Git C-quoted path token and return its end position."""
-    if start >= len(value) or value[start] != '"':
+    if not value.startswith('"'):
         return None
     decoded = bytearray()
-    index = start + 1
+    index = 1
     while index < len(value):
         character = value[index]
         if character == '"':
@@ -429,16 +429,10 @@ def _header_destination_path(header: str) -> str | None:
         if old_token is None:
             return None
         _, old_end = old_token
-        new_start = old_end
-        while new_start < len(payload) and payload[new_start].isspace():
-            new_start += 1
-        new_token = _parse_quoted_git_token(payload, new_start)
-        if new_token is None:
+        destination = payload[old_end:].lstrip()
+        if not destination.startswith('"'):
             return None
-        new_path, new_end = new_token
-        if payload[new_end:].strip() or not new_path.startswith("b/"):
-            return None
-        return _validated_path(new_path, prefix="b/")
+        return _validated_path(destination, prefix="b/")
 
     if not payload.startswith("a/"):
         return None
@@ -469,9 +463,13 @@ def _chunk_destination_path(chunk: str) -> str | None:
     """Resolve the registered (post-rename) path for one rendered diff block."""
     old_marker: str | None = None
     new_marker: str | None = None
-    for line in chunk.splitlines()[1:]:
+    # With core.quotePath=false, Unicode line separators can occur in paths.
+    lines = iter(chunk.split("\n"))
+    header = next(lines).removesuffix("\r")
+    for line in lines:
         if line.startswith("@@"):
             break
+        line = line.removesuffix("\r")
         if line.startswith("rename to "):
             return _validated_path(line[len("rename to ") :])
         if line.startswith("copy to "):
@@ -489,7 +487,7 @@ def _chunk_destination_path(chunk: str) -> str | None:
         parsed = _validated_path(old_marker, prefix="a/")
         if parsed is not None:
             return parsed
-    return _header_destination_path(chunk.splitlines()[0] if chunk else "")
+    return _header_destination_path(header)
 
 
 def _rendered_chunks(text: str) -> list[_DiffChunk]:

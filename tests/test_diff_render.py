@@ -276,14 +276,27 @@ class AssembleRenderedDiffTests(unittest.TestCase):
         text = (
             'diff --git "a/src/old name.py" "b/src/new\\303\\251 name.py"\n'
             "similarity index 100%\n"
+            'diff --git "a/src/ \\tnotes" "b/src/ \\tnotes"\n'
+            "old mode 100644\nnew mode 100755\n"
+            + self._block("ordinary.py")
         )
 
-        result = domain_diff.prepare_rendered_diff(text).assemble(
-            only_path="src/newé name.py", max_chars=10_000
-        )
+        diff = domain_diff.prepare_rendered_diff(text)
+        result = diff.assemble(only_path="src/newé name.py", max_chars=10_000)
 
         self.assertTrue(result.path_present)
         self.assertEqual(result.exposed_paths, ["src/newé name.py"])
+        self.assertEqual(
+            diff.assemble(only_path=None, max_chars=10_000).exposed_paths,
+            ["src/newé name.py", "src/ \tnotes", "ordinary.py"],
+        )
+
+    def test_unquoted_unicode_separator_is_part_of_the_git_path(self):
+        path = "src/part\u2028two.py"
+        text = self._block(path, f"--- a/{path}\r\n+++ b/{path}\r\n")
+        diff = domain_diff.prepare_rendered_diff(text)
+
+        self.assertEqual(diff.assemble(only_path=None, max_chars=500).exposed_paths, [path])
 
     def test_rendered_rename_uses_destination_path(self):
         text = (

@@ -950,15 +950,53 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             provider.delete_issue_comment.assert_not_called()
             service.execute(request)
             provider.update_issue_comment.assert_called_once_with("org/repo", 20, frozen)
-            provider.list_issue_comments.return_value = [replace(current, body=frozen)]
-            self.assertEqual(service.execute(replace(request, operation="create_issue_comment", comment_id=None)),
-                             replace(current, body=frozen))
+            provider.issue_comment_on_pull.assert_not_called()
+            exact = replace(current, body=frozen)
+            provider.list_issue_comments.return_value = [exact]
+            provider.issue_comment_on_pull.return_value = exact
+            create = replace(request, operation="create_issue_comment", comment_id=None)
+            self.assertEqual(service.execute(create), exact)
+            provider.issue_comment_on_pull.assert_called_once_with("org/repo", 2, 20)
+            for status in (401, 404):
+                provider.issue_comment_on_pull.side_effect = GitHubPublicationError("missing", status=status)
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "github_comment_recovery_unconfirmed"):
+                    service.execute(create)
             provider.create_issue_comment.assert_not_called()
             provider.list_issue_comments.return_value = []
             provider.get_pull_request.return_value = PullRequestState("open", False, "b" * 40, "d" * 40)
             with self.assertRaisesRegex(GitHubGatewayRejected, "head_sha_changed"):
                 service.execute(replace(request, operation="create_issue_comment", comment_id=None))
             provider.create_issue_comment.assert_not_called()
+
+    def test_comment_verification_requires_a_live_exact_part_on_both_sides_of_the_read(self) -> None:
+        exact = IssueComment(31, "frozen", "review-agent[bot]")
+        part = Mock(status=PublicationPartStatus.POSTING, delivery=IssueCommentDelivery(exact.body))
+        scope = publication_gateway_module._PublicationScope(1, "org/repo", 2, publication=Mock(parts=(part,)))
+        tokens, provider = Mock(), Mock()
+        tokens.app_bot_login.return_value = exact.author_login
+        runtime = Mock()
+        runtime.transaction.return_value = nullcontext(Mock())
+        service = ReviewPublicationGateway(postgres=runtime, tokens=tokens, profile="repo", github_factory=lambda _: provider)
+        request = PublicationGatewayRequest("publication", 17, "publisher", 2, "verify_issue_comment", comment_id=31)
+        for kind in ("posted_publication", "failure_status"):
+            with self.assertRaisesRegex(GitHubGatewayRejected, "publication_operation_not_allowed"):
+                service.execute(replace(request, scope_kind=kind))
+        tokens.token_for.assert_not_called()
+        with patch.object(service, "_require_authority", return_value=scope) as authority:
+            for changed in (replace(exact, body="edited"), replace(exact, author_login="contributor")):
+                provider.issue_comment_on_pull.return_value = changed
+                with self.assertRaises(GitHubGatewayRetryable):
+                    service.execute(request)
+            provider.issue_comment_on_pull.side_effect = (GitHubPublicationError("expired", status=401), exact)
+            self.assertEqual(service.execute(request), exact)
+            tokens.invalidate.assert_called_once_with(1, purpose="publication")
+            provider.issue_comment_on_pull.side_effect = None
+            provider.issue_comment_on_pull.return_value = exact
+            authority.side_effect = (scope, GitHubGatewayRejected("publication_lease_lost"))
+            with self.assertRaisesRegex(GitHubGatewayRejected, "publication_lease_lost"):
+                service.execute(request)
+        provider.create_issue_comment.assert_not_called()
+        provider.update_issue_comment.assert_not_called()
 
     def test_suggestion_review_requires_frozen_commit_and_every_inline_field(self) -> None:
         frozen = SuggestionReviewDelivery("Frozen review", (

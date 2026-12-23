@@ -23,6 +23,7 @@ _DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
 PROVIDER_RESPONSE_MAX_BYTES = 2_000_000
 PUBLICATION_DEFAULT_MAX_PAGES = 3
 PUBLICATION_REQUEST_MAX_PAGES = 10
+COMMENT_RECOVERY_UNCONFIRMED = "github_comment_recovery_unconfirmed"
 _RETRYABLE_METHODS = frozenset({"GET", "PATCH"})
 ReviewCommentSide = Literal["LEFT", "RIGHT"]
 IssueCommentReaction = Literal["+1", "confused", "eyes"]
@@ -132,6 +133,10 @@ class GitHubPublicationGateway(Protocol):
         max_pages: int = PUBLICATION_DEFAULT_MAX_PAGES,
         newest_first: bool = False,
     ) -> list[IssueComment]: ...
+
+    def verify_issue_comment(
+        self, repository: str, pr_number: int, comment_id: int
+    ) -> IssueComment: ...
 
     def update_issue_comment(
         self, repository: str, comment_id: int, body: str

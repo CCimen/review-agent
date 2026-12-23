@@ -36,6 +36,7 @@ from .gateway import (
     GitHubGatewayRetryable,
 )
 from .publication import (
+    COMMENT_RECOVERY_UNCONFIRMED,
     CheckRun,
     CheckRunScan,
     GitHubIssueCommentGateway,
@@ -60,6 +61,7 @@ PublicationOperation = Literal[
     "current_user",
     "get_pull",
     "list_issue_comments",
+    "verify_issue_comment",
     "update_issue_comment",
     "create_issue_comment",
     "delete_issue_comment",
@@ -100,6 +102,7 @@ _OPERATION_FIELDS: dict[PublicationOperation, set[str]] = {
     "current_user": set(),
     "get_pull": set(),
     "list_issue_comments": {"max_pages", "newest_first"},
+    "verify_issue_comment": {"comment_id"},
     "update_issue_comment": {"comment_id", "body"},
     "create_issue_comment": {"body"},
     "delete_issue_comment": {"comment_id"},
@@ -386,6 +389,9 @@ class ReviewPublicationGateway:
                 return result
             if request.operation in _WRITES:
                 return _execute_write(github, scope, request, authorized_body, self._tokens.app_bot_login(), before_write)
+            if request.operation == "verify_issue_comment":
+                assert request.comment_id is not None
+                return _verify_part_comment(github, scope, request.comment_id, self._tokens.app_bot_login())
             if request.operation == "list_issue_comments" and scope.historical is not None:
                 assert request.max_pages is not None and request.newest_first is not None
                 listed = github.list_issue_comments(scope.repository, scope.pr_number,
@@ -629,6 +635,26 @@ def _authorize_write(scope: _PublicationScope, request: PublicationGatewayReques
     return body
 
 
+def _verify_part_comment(
+    github: GitHubIssueCommentGateway, scope: _PublicationScope, comment_id: int, bot_login: str,
+    *, during_write: bool = False,
+) -> IssueComment:
+    """A list match can disappear before acknowledgment, even without a page boundary change."""
+    part = scope.next_part
+    if part is None or not isinstance(part.delivery, IssueCommentDelivery):
+        raise GitHubGatewayRejected("publication_operation_not_allowed")
+    try:
+        current = github.issue_comment_on_pull(scope.repository, scope.pr_number, comment_id)
+    except GitHubPublicationError as exc:
+        # Only a standalone GET can safely restart with a fresh token.
+        if (during_write and exc.status == 401) or exc.status == 404 or exc.retryable:
+            raise GitHubGatewayRetryable(COMMENT_RECOVERY_UNCONFIRMED, retry_at=exc.retry_at) from exc
+        raise
+    if current.author_login.casefold() != bot_login.casefold() or current.body != part.delivery.body:
+        raise GitHubGatewayRetryable(COMMENT_RECOVERY_UNCONFIRMED)
+    return current
+
+
 def _execute_write(
     github: GitHubIssueCommentGateway, scope: _PublicationScope, request: PublicationGatewayRequest,
     body: str | None, bot_login: str, before_write: Callable[[], None],
@@ -686,6 +712,8 @@ def _execute_write(
         raise GitHubGatewayRejected("publication_comment_not_authorized")
     if existing is not None:
         if existing.body == body:
+            if publication is not None:
+                return _verify_part_comment(github, scope, existing.comment_id, bot_login, during_write=True)
             return existing
         if request.operation != "update_issue_comment":
             raise GitHubGatewayRejected("publication_comment_not_authorized")

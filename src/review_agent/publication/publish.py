@@ -20,6 +20,7 @@ from ..review import runs as review_runs
 from ..domain.publication import DOCUMENTATION_CHECK_NAME, PublicationPartType, SuggestionReviewDelivery
 from ..domain.review import ReviewPurpose
 from ..github.publication import (
+    COMMENT_RECOVERY_UNCONFIRMED,
     GitHubPublicationAuthorityLost,
     GitHubPublicationError,
     GitHubPublicationGateway,
@@ -682,6 +683,17 @@ def publish_publication(
     review_comments: list[PullRequestReviewComment] | None = None
     check_external_id = next((part.external_id for part in publication.parts if part.part_type is PublicationPartType.CHECK_RUN), None)
 
+    def verify_recovery(expected: IssueComment) -> None:
+        current = github.verify_issue_comment(
+            publication.repository, publication.pr_number, expected.comment_id
+        )
+        if (
+            current.comment_id != expected.comment_id
+            or current.author_login.casefold() != author_login.casefold()
+            or current.body != expected.body
+        ):
+            raise GitHubPublicationError(COMMENT_RECOVERY_UNCONFIRMED, retryable=True)
+
     def acknowledge(
         part_type: PublicationPartType, part_number: int, external_id: int
     ) -> None:
@@ -865,7 +877,9 @@ def publish_publication(
                 candidates = issue_comments.get(part.part_number, [])
                 existing = existing_part_comment(candidates, part.delivery.body)
                 if existing is not None:
-                    if existing.body != part.delivery.body:
+                    if existing.body == part.delivery.body:
+                        verify_recovery(existing)
+                    else:
                         stale_code = stale_failure()
                         if stale_code is not None:
                             return terminalize_stale(stale_code)
@@ -891,6 +905,7 @@ def publish_publication(
                     except GitHubPublicationError as exc:
                         if (
                             isinstance(exc, GitHubPublicationAuthorityLost)
+                            or exc.code == COMMENT_RECOVERY_UNCONFIRMED
                             or not exc.retryable
                             or exc.retry_at is not None
                         ):
@@ -911,6 +926,7 @@ def publish_publication(
                         ), None)
                         if confirmed is None:
                             raise
+                        verify_recovery(confirmed)
                         created = confirmed
                         recovered += 1
                     external_id = created.comment_id

@@ -5220,7 +5220,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AuditReason"
+                "$ref": "#/components/schemas/RepositoryChange"
               }
             }
           }
@@ -14267,6 +14267,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
           }
         },
         "type": "object",
@@ -14280,7 +14285,8 @@
           "profile",
           "updated_by",
           "update_reason",
-          "updated_at"
+          "updated_at",
+          "revision"
         ],
         "title": "RepositoryAccessItem"
       },
@@ -14486,6 +14492,26 @@
         ],
         "title": "RepositoryAssignment"
       },
+      "RepositoryChange": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RepositoryChange"
+      },
       "RepositoryDocumentationPolicy": {
         "properties": {
           "repository_id": {
@@ -14652,6 +14678,11 @@
             "maxLength": 500,
             "minLength": 1,
             "title": "Reason"
+          },
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Revision"
           },
           "profile": {
             "type": "string",

@@ -3802,6 +3802,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Revision */
+            revision: string;
         };
         /** RepositoryAccessPage */
         RepositoryAccessPage: {
@@ -3858,6 +3860,13 @@ export interface components {
             /** Expected Documentation Revision */
             expected_documentation_revision?: string | null;
         };
+        /** RepositoryChange */
+        RepositoryChange: {
+            /** Reason */
+            reason: string;
+            /** Expected Revision */
+            expected_revision?: string;
+        };
         /** RepositoryDocumentationPolicy */
         RepositoryDocumentationPolicy: {
             /** Repository Id */
@@ -3908,6 +3917,8 @@ export interface components {
         RepositoryEnablement: {
             /** Reason */
             reason: string;
+            /** Expected Revision */
+            expected_revision?: string;
             /** Profile */
             profile: string;
         };
@@ -7490,7 +7501,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AuditReason"];
+                "application/json": components["schemas"]["RepositoryChange"];
             };
         };
         responses: {

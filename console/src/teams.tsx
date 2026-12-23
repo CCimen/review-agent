@@ -81,6 +81,7 @@ export function ConfirmAction({
   reasonLabel,
   onOpenChange,
   canConfirm = true,
+  conflict,
   onError,
   recovery = "Check the current status before trying again.",
 }: {
@@ -104,6 +105,7 @@ export function ConfirmAction({
   reasonLabel?: string;
   onOpenChange?: (open: boolean) => void;
   canConfirm?: boolean;
+  conflict?: string;
   onError?: (error: Error) => void;
   recovery?: string;
 }) {
@@ -139,6 +141,7 @@ export function ConfirmAction({
   const disabled =
     action.isPending ||
     !canConfirm ||
+    !!conflict ||
     denied ||
     uncertain ||
     (!!reasonLabel && !reason.trim());
@@ -187,6 +190,12 @@ export function ConfirmAction({
               status="warning"
               title="Could not confirm the action."
               description={`It may still complete. ${recovery}`}
+            />
+          ) : conflict && !denied && !action.isPending ? (
+            <Banner
+              status="warning"
+              title={conflict}
+              description="Cancel this confirmation to see which actions are available now."
             />
           ) : action.isError ? (
             <Text as="p" role="alert">

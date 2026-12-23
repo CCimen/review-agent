@@ -24,7 +24,7 @@ import type { ComponentProps, InputHTMLAttributes } from "react";
 import { useEffect, useState } from "react";
 import { Link as RouterLink, useLocation } from "react-router-dom";
 import type { Account } from "./api";
-import { read, write } from "./api";
+import { isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { ScopedAnchor, ScopedLink as Link, isAdmin } from "./scope";
 import { ConfirmAction } from "./teams";
@@ -559,53 +559,61 @@ function RepositoryAction({
   canConfirm,
 }: RepositoryControls & { repository: RepositoryAccess }) {
   const client = useQueryClient();
-  function recheck() {
-    // The change can outlive a gateway timeout. This list does not poll.
-    void client.invalidateQueries({ queryKey: ["access", "repositories"] });
-  }
   const [profile, setProfile] = useState("");
+  const [opened, setOpened] = useState<Pick<RepositoryAccess, "enabled" | "revision">>();
   if (!repository.enabled && repository.access !== "available") {
     return (
       <Text color="secondary">Restore GitHub access before enabling</Text>
     );
   }
-  const recovery = "Choose Refresh repositories to check before trying again.";
-  return repository.enabled ? (
+  if (!repository.revision) {
+    return (
+      <Text>Access version unavailable. Refresh repositories or check the server version.</Text>
+    );
+  }
+  // Keep the original action and input visible if another admin saves first.
+  const enabled = opened?.enabled ?? repository.enabled;
+  return (
     <ConfirmAction
-      label="Disable reviews"
-      canConfirm={canConfirm}
-      onError={recheck}
-      recovery={recovery}
-      path={`/api/access/repositories/${repository.repository_id}/disable`}
-      description="Disabling stops new review requests and blocks automatic activation. Review history is retained. To revoke GitHub access too, remove the repository in the GitHub App installation settings."
-      variant="ghost"
-      size={compact ? "lg" : "sm"}
-    />
-  ) : (
-    <ConfirmAction
-      label="Enable reviews"
-      onOpenChange={(open) =>
-        setProfile(open ? (repository.profile ?? defaultProfile) : "")
+      key={enabled ? "disable" : "enable"}
+      label={enabled ? "Disable reviews" : "Enable reviews"}
+      onOpenChange={(open) => {
+        setOpened(open ? { enabled: repository.enabled, revision: repository.revision } : undefined);
+        setProfile(open ? (repository.profile ?? defaultProfile) : "");
+      }}
+      canConfirm={canConfirm && !!opened}
+      conflict={opened && opened.revision !== repository.revision ? "Repository access changed." : undefined}
+      onError={(error) => {
+        // The change can outlive a gateway timeout. This list does not poll.
+        if (isTemporaryFailure(error)) setOpened(undefined);
+        void client.invalidateQueries({ queryKey: ["access", "repositories"] });
+      }}
+      recovery="Choose Refresh repositories to check before trying again."
+      path={`/api/access/repositories/${repository.repository_id}/${enabled ? "disable" : "enable"}`}
+      body={{
+        expected_revision: opened?.revision,
+        ...(!enabled && { profile: profile.trim() }),
+      }}
+      description={
+        enabled
+          ? "Disabling stops new review requests and blocks automatic activation. Review history is retained. To revoke GitHub access too, remove the repository in the GitHub App installation settings."
+          : "Enabling admits new review requests using the selected profile."
       }
-      canConfirm={canConfirm}
-      onError={recheck}
-      recovery={recovery}
-      path={`/api/access/repositories/${repository.repository_id}/enable`}
-      body={{ profile: profile.trim() }}
-      description="Enabling admits new review requests using the selected profile."
       variant="ghost"
       size={compact ? "lg" : "sm"}
     >
-      <TextInput
-        label={"Profile"}
-        isRequired={true}
-        value={profile}
-        onChange={setProfile}
-        {...({
-          required: true,
-          maxLength: 100,
-        } satisfies InputHTMLAttributes<HTMLInputElement>)}
-      />
+      {!enabled && (
+        <TextInput
+          label="Profile"
+          isRequired
+          value={profile}
+          onChange={setProfile}
+          {...({
+            required: true,
+            maxLength: 100,
+          } satisfies InputHTMLAttributes<HTMLInputElement>)}
+        />
+      )}
     </ConfirmAction>
   );
 }
@@ -665,7 +673,7 @@ function repositoryColumns(controls: RepositoryControls): TableColumn<Repository
           </>
         )}
         <RepositoryAction
-          key={`${repository.repository_id}:${repository.enabled}`}
+          key={`${repository.repository_id}:${repository.access}`}
           repository={repository}
           {...controls}
         />

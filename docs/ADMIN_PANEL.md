@@ -177,11 +177,22 @@ stored state. GitHub's removal API does not accept installation tokens, so the
 console links to GitHub instead
 ([modifying installed Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)).
 
-When you confirm **Enable reviews** or **Disable reviews**, the console waits
-up to 30 seconds for a response. The change can still complete on the server
-after a timeout. The console checks the repository list again without
+Opening **Enable reviews** or **Disable reviews** captures the repository's
+access revision. If another change wins, check the latest settings and reopen
+the action. The console waits up to 30 seconds for a response when you confirm.
+The change can still complete on the server after a timeout.
+The console checks the repository list again without
 resending the change. Choose **Refresh repositories** to check for a later
 update before trying again.
+
+API clients can send the repository's `revision` from `GET /api/access/repositories`
+as `expected_revision` in the enable or disable request. A mismatch returns
+409 without applying the change. Read again before deciding whether to retry.
+Omitting the field keeps the earlier unconditional behavior. Explicit null and
+malformed values return 422. Upgrade every API instance and reload open
+console tabs before relying on the check. Older servers ignore the field
+and older tabs omit it. The new console requires a revision to offer these
+actions.
 
 ### Repository requests and ownership
 

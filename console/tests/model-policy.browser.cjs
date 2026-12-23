@@ -40,6 +40,7 @@ async function verify(browser, width) {
   const writes = [];
   const repository = {
     repository_id: 7, repository: "demo/payments", enabled: true, access: "available",
+    revision: "a".repeat(64),
   };
   await page.route("**/*", route => {
     const req = route.request();
@@ -85,6 +86,7 @@ async function verify(browser, width) {
     if (api === "/api/access/repositories/7/disable" && req.method() === "POST") {
       writes.push(req.postDataJSON());
       repository.enabled = false;
+      repository.revision = "b".repeat(64);
       return route.fulfill({ status: 504 });
     }
     const data = {
@@ -156,15 +158,39 @@ async function verify(browser, width) {
   await click(disable.nth(1));
   await btn("Enable reviews").waitFor();
   assert(await btn("Refresh repositories").isEnabled());
-  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews" }]);
+  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "a".repeat(64) }]);
   repository.profile = "latest-profile";
   await click(btn("Refresh repositories"));
   await page.getByText(/latest-profile/).waitFor();
   await click(btn("Enable reviews"));
   repository.profile = "concurrent-change";
+  repository.revision = "c".repeat(64);
   await click(btn("Refresh repositories"));
   await page.getByText(/concurrent-change/).waitFor();
   assert.equal(await page.getByRole("textbox", { name: /Profile/ }).inputValue(), "latest-profile");
+  assert(await btn("Enable reviews").nth(1).isDisabled());
+
+  // An invalid profile can also return 409, without changing the grant.
+  await click(btn("Cancel"));
+  await click(btn("Enable reviews"));
+  const profileInput = page.getByRole("textbox", { name: /Profile/ });
+  await profileInput.fill("Invalid");
+  await page.route("**/7/enable", r => r.fulfill({ status: 409, json: { detail: "Invalid profile" } }), { times: 1 });
+  await click(btn("Enable reviews").nth(1));
+  await page.getByText("Invalid profile", { exact: true }).waitFor();
+  assert.equal(await profileInput.inputValue(), "Invalid");
+  await profileInput.fill("corrected");
+
+  // Another admin enabled a different profile before this save.
+  await page.route("**/7/enable", r => {
+    Object.assign(repository, { enabled: true, profile: "other-profile", revision: "d".repeat(64) });
+    return r.fulfill({ status: 409, json: { detail: "Repository access changed." } });
+  }, { times: 1 });
+  await click(btn("Enable reviews").nth(1));
+  await page.getByText(/other-profile/).waitFor();
+  await page.getByRole("alert").getByText(/Cancel this confirmation/).waitFor();
+  assert.equal(await profileInput.inputValue(), "corrected");
+  assert(await btn("Enable reviews").nth(1).isDisabled());
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [

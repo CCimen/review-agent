@@ -553,21 +553,58 @@ def claim_next_delivery(
     lease_owner: str,
     lease_duration: timedelta,
 ) -> WebhookDelivery | None:
-    """Claim one ready delivery with a single fenced ``SKIP LOCKED`` update."""
+    """Claim one delivery without overlapping reads of the same review target."""
     _require_transaction(connection)
     owner = _actor(lease_owner, field="lease_owner")
     if lease_duration <= timedelta(0):
         raise WebhookDeliveryError("lease_duration must be positive")
+    # SKIP LOCKED alone lets another worker pass the first row before its
+    # processing lease is visible. Serialize only this short claim transaction.
+    # A separate READ COMMITTED statement sees the preceding claim's commit.
+    connection.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('review-agent:webhook:claim', 0))"
+    )
     with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
         row = cursor.execute(
             f"""
-            WITH candidate AS MATERIALIZED (
-                SELECT id
+            -- Compute one barrier per target group once, not one prefix scan
+            -- per candidate when the queue contains many requests for one PR.
+            WITH unresolved AS MATERIALIZED (
+                SELECT DISTINCT ON (provider_repository_id, review_purpose)
+                       provider_repository_id, review_purpose, available_at, id
                 FROM review_agent.github_webhook_deliveries
-                WHERE status = 'received'
+                WHERE status = 'received' AND command_category = 'review'
+                  AND pr_number IS NULL AND attempt_count < max_attempts
                   AND available_at <= statement_timestamp()
-                  AND attempt_count < max_attempts
-                ORDER BY available_at, id
+                ORDER BY provider_repository_id, review_purpose, available_at, id
+            ), candidate AS MATERIALIZED (
+                SELECT ready.id
+                FROM review_agent.github_webhook_deliveries AS ready
+                WHERE ready.status = 'received'
+                  AND ready.available_at <= statement_timestamp()
+                  AND ready.attempt_count < ready.max_attempts
+                  AND NOT EXISTS (
+                      SELECT 1 FROM review_agent.github_webhook_deliveries AS busy
+                      WHERE ready.command_category = 'review'
+                        AND busy.status = 'processing'
+                        AND busy.command_category = 'review'
+                        AND busy.provider_repository_id = ready.provider_repository_id
+                        AND busy.review_purpose = ready.review_purpose
+                        -- Check reruns resolve the PR only at authorization.
+                        AND (busy.pr_number = ready.pr_number
+                             OR busy.pr_number IS NULL OR ready.pr_number IS NULL)
+                  )
+                  -- Let older unresolved reruns drain even under a steady
+                  -- stream of new requests for different PRs in this repo.
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unresolved AS earlier
+                      WHERE ready.command_category = 'review'
+                        AND ready.pr_number IS NOT NULL
+                        AND earlier.provider_repository_id = ready.provider_repository_id
+                        AND earlier.review_purpose = ready.review_purpose
+                        AND (earlier.available_at, earlier.id) < (ready.available_at, ready.id)
+                  )
+                ORDER BY ready.available_at, ready.id
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
             )

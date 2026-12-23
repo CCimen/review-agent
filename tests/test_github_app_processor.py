@@ -508,6 +508,40 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.github_webhook_deliveries WHERE status = 'received'").fetchone()[0], 1)
 
+    def test_stale_close_cannot_cancel_active_documentation(self) -> None:
+        self.enable_documentation()
+        self.settle_documentation(self.register("pull_request", self.documentation_event()))
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            active = self.processor().process_next(lease_owner="original")
+        assert active is not None and active.run_id is not None
+        github = _GitHub()
+        github.state = "closed"
+        authorize = ReviewGitHubGateway.authorize_review_delivery
+
+        def delayed_close(gateway: ReviewGitHubGateway, **lease: Any) -> object:
+            snapshot = authorize(gateway, **lease)
+            if reason == "documentation_coalesced":
+                self.register("pull_request", self.documentation_event("reopened"))
+            else:
+                with self.runtime.transaction() as connection:
+                    connection.execute(
+                        "UPDATE review_agent.github_webhook_deliveries "
+                        "SET lease_expires_at = last_heartbeat_at WHERE id = %s",
+                        (lease["delivery_id"],),
+                    )
+            return snapshot
+
+        for reason in ("documentation_coalesced", "delivery_lease_lost"):
+            self.register("pull_request", self.documentation_event("closed"))
+            with self.subTest(reason=reason), patch.object(
+                ReviewGitHubGateway, "authorize_review_delivery", delayed_close
+            ):
+                result = self.processor(github).process_next(lease_owner="late-close")
+                self.assertEqual(result.reason if result else None, reason)
+                with self.runtime.transaction() as connection:
+                    run = postgres_review_runs.get_run(connection, active.run_id)
+                self.assertEqual(run.status, "running")
+
     def publish_documentation(self) -> tuple[int, int]:
         from dataclasses import replace
         from review_agent.domain.documentation_review import DocumentationOutcome

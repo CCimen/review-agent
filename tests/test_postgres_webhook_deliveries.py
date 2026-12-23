@@ -3,9 +3,12 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from threading import Barrier
+from uuid import uuid4
 
 import psycopg
 
@@ -335,6 +338,38 @@ class PostgreSQLWebhookDeliveryTests(unittest.TestCase):
         self.assertEqual(exhausted[0].status, webhook_deliveries.DeliveryStatus.FAILED)
         self.assertIsNone(exhausted[0].normalized_payload)
         self.assertEqual(exhausted[0].failure_code, "processing_lease_expired")
+
+    def test_concurrent_claims_serialize_only_overlapping_review_targets(self) -> None:
+        # A check rerun has no known PR until GitHub authorization.
+        targets = (
+            ("code", 42), ("code", 42), ("code", 43),
+            ("documentation", None), ("documentation", 42), ("code", None), ("code", 44),
+        )
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            for purpose, number in targets:
+                definition = replace(
+                    self.definition(delivery_guid=str(uuid4())),
+                    normalized_payload={"purpose": purpose, "pr_number": number},
+                )
+                webhook_deliveries.register_delivery(
+                    connection, definition=definition, max_attempts=2
+                )
+
+        ready = Barrier(4, timeout=10)
+
+        def claim(worker: int) -> tuple[str, int | None] | None:
+            with psycopg.connect(DSN) as connection, connection.transaction():
+                ready.wait()
+                delivery = webhook_deliveries.claim_next_delivery(
+                    connection, lease_owner=f"worker-{worker}", lease_duration=timedelta(minutes=1)
+                )
+                return (delivery.review_purpose, delivery.pr_number) if delivery else None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            claims = list(pool.map(claim, range(4)))
+        self.assertCountEqual(
+            claims, [("code", 42), ("code", 43), ("documentation", None), None]
+        )
 
     def test_claim_skips_a_locked_delivery(self) -> None:
         with psycopg.connect(DSN) as setup:

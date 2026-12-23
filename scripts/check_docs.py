@@ -96,7 +96,6 @@ def validate_built_routes(build_directory: Path, documents: list[str]) -> list[s
     if not build_directory.is_dir():
         return [f"{build_directory}: documentation build directory does not exist"]
 
-    # The local-search theme owns one public, prerendered search page.
     expected = {"/", "/404", "/search"}
     try:
         document_routes = {document_route(document) for document in documents}
@@ -119,7 +118,6 @@ def validate_built_routes(build_directory: Path, documents: list[str]) -> list[s
 def validate_search_index(
     build_directory: Path, expected_routes: set[str]
 ) -> list[str]:
-    # docusaurus-search-local 0.55.3 emits [{"documents": [{"u": ...}]}].
     index_path = build_directory / "search-index.json"
     if not index_path.is_file():
         return ["built documentation is missing search-index.json"]

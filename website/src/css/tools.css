@@ -1,0 +1,35 @@
+.standalone {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: clamp(2rem, 6vw, 4rem) 1rem;
+  min-height: 60vh;
+  overflow-wrap: anywhere;
+}
+
+#results { padding-inline-start: 1.5rem; }
+#results a { display: inline-block; font-size: 1.1rem; font-weight: bold; padding-block: 0.6rem; }
+#results li { border-top: 1px solid var(--ifm-toc-border-color); }
+#results p { color: var(--ifm-color-emphasis-700); }
+
+.code-block { margin: 0; }
+figcaption { font-weight: bold; overflow-wrap: anywhere; }
+.copy {
+  display: block;
+  margin-inline-start: auto;
+  padding: 0.5rem;
+  min-height: 44px;
+  color: var(--ifm-color-primary);
+  font-size: 0.875rem;
+  font-weight: bold;
+}
+.copy:hover { text-decoration: underline; }
+
+.token.comment { color: var(--ifm-color-emphasis-700); }
+.token.keyword, .token.function, .token.key, .token.property, .token.variable {
+  color: var(--ifm-color-primary);
+}
+.token.string, .token.boolean, .token.number { color: light-dark(#7d3350, #f8b4cf); }
+
+@media print {
+  .copy { display: none; }
+}

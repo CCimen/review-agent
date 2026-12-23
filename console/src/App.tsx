@@ -154,6 +154,9 @@ function Repositories({ current }: { current: Account }) {
   });
   const { compact, ref } = useTableLayout(854);
   const totals = query.data?.totals;
+  function showPage(next: number) {
+    update({ offset: String(next) }, { preventScrollReset: false });
+  }
   function historyURL(repository: string, status = "all") {
     // Repository totals include both code and documentation reviews.
     return `/history?${new URLSearchParams({ repository, ...period, status, purpose: "" })}`;
@@ -432,19 +435,17 @@ function Repositories({ current }: { current: Account }) {
           <Button
             label={"Previous"}
             variant="secondary"
-            type="submit"
-
+            type="button"
             isDisabled={offset === 0}
-            onClick={() => update({ offset: String(Math.max(0, offset - 50)) })}
+            onClick={() => showPage(Math.max(0, offset - 50))}
           />
           <Text>Page {Math.floor(offset / 50) + 1}</Text>
           <Button
             label={"Next"}
             variant="secondary"
-            type="submit"
-
+            type="button"
             isDisabled={!query.data.has_more || offset >= 10000}
-            onClick={() => update({ offset: String(offset + 50) })}
+            onClick={() => showPage(offset + 50)}
           />
         </HStack>
       )}

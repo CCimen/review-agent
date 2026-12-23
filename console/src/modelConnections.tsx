@@ -248,11 +248,11 @@ function ConnectionEditor({
     save.reset();
     const next = { ...draft, ...values };
     const changed = Object.keys(changes(base, next)).length > 0;
-    // Returning to the original value neither accepts a new revision nor
-    // releases a model row while its controls still have focus.
+    // A name or number can pass through its original value between keystrokes.
+    // Keep the revision until focus leaves the editor or the user reconciles it.
     const pinned = connection && (
       revision !== connection.revision ||
-      choiceList.current?.contains(document.activeElement)
+      nameInput.current?.form?.contains(document.activeElement)
     );
     setEdit(changed || pinned ? { base, revision, draft: changed ? next : base } : null);
   }
@@ -278,6 +278,15 @@ function ConnectionEditor({
     choices.every((choice) => choice.model && choice.reasoning_efforts.length > 0);
   return (
     <Form
+      onBlur={(event) => {
+        // Touch selection can blur the picker before its option commits.
+        if (
+          !conflict &&
+          event.target.getAttribute("aria-expanded") !== "true" &&
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          setEdit((active) => active?.base === active?.draft ? null : active);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!canSave) return;
@@ -417,15 +426,6 @@ function ConnectionEditor({
               // into this row. Bind the choice to the revision the user saw.
               if (connection && !edit)
                 setEdit({ base: saved, draft: saved, revision: connection.revision });
-            }}
-            onBlur={(event) => {
-              // Touch selection can blur the picker before its option commits.
-              if (
-                !conflict &&
-                event.target.getAttribute("aria-expanded") !== "true" &&
-                !event.currentTarget.contains(event.relatedTarget)
-              )
-                setEdit((active) => active?.base === active?.draft ? null : active);
             }}
           >
             <legend>Model {index + 1}</legend>

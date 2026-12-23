@@ -235,6 +235,37 @@ async function verify(browser, width) {
       assert.deepEqual(writes.splice(0), [
         { name: "Renamed", allowed_routes: savedRoutes, expected_revision: revision, max_concurrency: 6 },
       ]);
+
+      // A newer revision can arrive between removing and replacing a suffix.
+      await name.fill("Renamed-old");
+      for (let i = 0; i < 4; i++) await name.press("Backspace");
+      assert(await submit.isDisabled());
+      connection.revision++;
+      connection.name = "Latest";
+      await page.clock.fastForward(10_001);
+      await keep.waitFor();
+      await name.pressSequentially("-new");
+      assert.equal(await name.inputValue(), "Renamed-new");
+      assert(await submit.isDisabled());
+      await click(btn("Use saved values"));
+      await keep.waitFor({ state: "hidden" });
+
+      const limit = page.getByRole("spinbutton", { name: /Maximum concurrent jobs/ });
+      await limit.fill("7");
+      connection.revision++;
+      connection.name = "Updated";
+      await page.clock.fastForward(10_001);
+      await keep.waitFor();
+      assert.equal(await limit.inputValue(), "7");
+      await click(keep);
+      await keep.waitFor({ state: "hidden" });
+      assert.equal(await name.inputValue(), "Updated");
+      assert.equal(writes.length, 0);
+      await click(submit);
+      await page.getByText("Connection saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [
+        { name: "Updated", allowed_routes: savedRoutes, expected_revision: revision + 3, max_concurrency: 7 },
+      ]);
     }
   }
   const limit = page.getByRole("spinbutton");

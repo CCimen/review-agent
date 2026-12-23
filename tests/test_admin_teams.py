@@ -302,6 +302,14 @@ class AdminTeamTests(unittest.TestCase):
         report = self.client.get("/api/quality")
         self.assertEqual(report.status_code, 200, report.text)
         self.assertEqual(report.json()["completed_reviews"], 1)
+        window = {"start": "2000-01-01T00:00:00Z", "end": "2000-01-02T00:00:00Z"}
+        historical = self.client.get("/api/quality", params=window)
+        self.assertEqual(historical.status_code, 200, historical.text)
+        self.assertEqual(historical.json()["completed_reviews"], 0)
+        self.assertEqual(
+            self.client.get("/api/quality", params={"start": window["start"]}).status_code,
+            422,
+        )
         self.assertEqual(report.json()["published_findings"], 1)
         self.assertEqual(report.json()["triage_backlog"], 1)
         self.assertEqual(

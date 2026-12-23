@@ -79,15 +79,19 @@ class AdminQualityAPITests(unittest.TestCase):
             "review_agent.console.api.quality.console_application.decide_finding",
             return_value=result,
         ) as decide:
-            response = self.client.post(
-                f"/api/findings/{'a' * 64}/decisions",
-                json={
-                    "repository": "owner/repository",
-                    "occurrence_id": 42,
-                    "decision": "false_positive",
-                    "reason": "The guard disproves this occurrence.",
-                },
-            )
+            url = f"/api/findings/{'a' * 64}/decisions"
+            payload = {
+                "repository": "owner/repository",
+                "occurrence_id": 42,
+                "decision": "false_positive",
+                "reason": "The guard disproves this occurrence.",
+            }
+            for field in ("occurrence_id", "expires_days"):
+                with self.subTest(field=field):
+                    rejected = self.client.post(url, json={**payload, field: True})
+                    self.assertEqual(rejected.status_code, 422)
+            decide.assert_not_called()
+            response = self.client.post(url, json=payload)
         self.assertEqual(response.status_code, 200, response.text)
         request = decide.call_args.args[1]
         self.assertEqual(request.occurrence_id, 42)

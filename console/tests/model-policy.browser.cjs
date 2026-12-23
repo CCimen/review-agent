@@ -354,6 +354,14 @@ async function verify(browser, width) {
   await limit.fill("9");
   await limit.press("Tab");
   const dialog = page.getByRole("dialog", { name: "Discard model policy changes?" });
+  await click(btn("Members"));
+  await click(dialog.getByRole("button", { name: "Keep editing" }));
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).searchParams.get("tab"), "models");
+  assert.equal(await btn("Model and account").getAttribute("aria-current"), "true");
+  assert.equal(await limit.inputValue(), "9");
+  assert.equal(puts.length, 2);
+
   await click(btn("Sign out"));
   await dialog.or(btn("Sign in")).first().waitFor();
   assert.equal(logouts, 0);

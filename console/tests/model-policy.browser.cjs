@@ -65,8 +65,15 @@ async function verify(browser, width) {
       return route.fulfill({ json: { id: settingsPage.revision, settings: saved } });
     }
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
-      connection.allowed_routes = req.postDataJSON().allowed_routes;
-      writes.push(connection.allowed_routes);
+      const { name, allowed_routes, expected_revision, max_concurrency } = req.postDataJSON();
+      writes.push({ name, allowed_routes, expected_revision, max_concurrency });
+      if (connection.revision === 2) {
+        connection.revision++;
+        connection.max_concurrency = 6;
+        return route.fulfill({ status: 409, json: { detail: "Connection changed" } });
+      }
+      Object.assign(connection, { name, allowed_routes, max_concurrency });
+      connection.revision++;
     }
     const data = {
       "/api/settings": settingsPage,
@@ -133,13 +140,28 @@ async function verify(browser, width) {
       new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.request().method()));
     await click(submit);
     await result;
-    const expected = url === "/settings"
-      ? ["anthropic", "replacement", 2]
-      : [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
-    assert.deepEqual(writes.splice(0), [expected]);
     if (url === "/settings") {
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2]]);
       await page.getByText("Review settings saved.").waitFor();
       assert(await twoPerRepository.isChecked());
+    } else {
+      const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
+      const keep = btn("Keep my changes");
+      await keep.waitFor();
+      assert(await submit.isDisabled());
+      assert.deepEqual(writes.splice(0), [
+        { name: "Shared", allowed_routes, expected_revision: 2, max_concurrency: 4 },
+      ]);
+      await click(keep);
+      await keep.waitFor({ state: "hidden" });
+      assert.equal(await page.getByRole("spinbutton").inputValue(), "6");
+      assert(await btn("replacement").isVisible());
+      assert.equal(writes.length, 0);
+      await click(submit);
+      await page.getByText("Connection saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [
+        { name: "Shared", allowed_routes, expected_revision: 3, max_concurrency: 6 },
+      ]);
     }
   }
   const limit = page.getByRole("spinbutton");

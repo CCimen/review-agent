@@ -181,16 +181,23 @@ async function verify(browser, width) {
   assert.equal(await profileInput.inputValue(), "Invalid");
   await profileInput.fill("corrected");
 
-  // Another admin enabled a different profile before this save.
+  // Another admin's profile can appear after a conflict or a lost response.
   await page.route("**/7/enable", r => {
+    writes.push(r.request().postDataJSON());
     Object.assign(repository, { enabled: true, profile: "other-profile", revision: "d".repeat(64) });
-    return r.fulfill({ status: 409, json: { detail: "Repository access changed." } });
-  }, { times: 1 });
+    return r.fulfill(touch ? { status: 504 } : { status: 409, json: { detail: "Repository access changed." } });
+  });
   await click(btn("Enable reviews").nth(1));
   await page.getByText(/other-profile/).waitFor();
-  await page.getByRole("alert").getByText(/Cancel this confirmation/).waitFor();
+  await page.getByRole("alert").getByText(touch ? /It may still complete/ : /Cancel this confirmation/).waitFor();
   assert.equal(await profileInput.inputValue(), "corrected");
   assert(await btn("Enable reviews").nth(1).isDisabled());
+  await profileInput.press("Enter");
+  await click(btn(touch ? "Close" : "Cancel"));
+  await disable.waitFor();
+  assert.deepEqual(writes.splice(0), [
+    { profile: "corrected", expected_revision: "c".repeat(64), reason: "Enable reviews" },
+  ]);
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [

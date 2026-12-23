@@ -584,11 +584,12 @@ function RepositoryAction({
       canConfirm={canConfirm && !!opened}
       conflict={opened && opened.revision !== repository.revision ? "Repository access changed." : undefined}
       onError={(error) => {
-        // The change can outlive a gateway timeout. This list does not poll.
-        if (isTemporaryFailure(error)) setOpened(undefined);
+        // Disabling has no draft. When enabling, keep the draft to compare
+        // with the profile another admin may have saved after a timeout.
+        if (enabled && isTemporaryFailure(error)) setOpened(undefined);
         void client.invalidateQueries({ queryKey: ["access", "repositories"] });
       }}
-      recovery="Choose Refresh repositories to check before trying again."
+      recovery="Use Refresh repositories to check the saved status and profile. Close to see available actions."
       path={`/api/access/repositories/${repository.repository_id}/${enabled ? "disable" : "enable"}`}
       body={{
         expected_revision: opened?.revision,
@@ -604,7 +605,7 @@ function RepositoryAction({
     >
       {!enabled && (
         <TextInput
-          label="Profile"
+          label="Profile draft"
           isRequired
           value={profile}
           onChange={setProfile}
@@ -673,7 +674,7 @@ function repositoryColumns(controls: RepositoryControls): TableColumn<Repository
           </>
         )}
         <RepositoryAction
-          key={`${repository.repository_id}:${repository.access}`}
+          key={`${repository.repository_id}:${repository.access}:${!!repository.revision}`}
           repository={repository}
           {...controls}
         />

@@ -1041,16 +1041,15 @@ def pr_file(args: dict[str, Any], **context: Any) -> str:
             )
         )
         snapshot, run_file = file_context
-        pull = snapshot.pull
         run_snapshot = snapshot.run
         revision = (
             run_snapshot.head_sha if side == "head" else run_snapshot.base_sha
         )
         if not SHA_RE.fullmatch(revision):
             raise ToolInputError("GitHub did not provide a valid requested revision")
-        # Prefer the run-owned changed-file snapshot so each bounded source read does
-        # not re-enumerate the PR. Fall back to GitHub only for an incomplete legacy
-        # snapshot. Unchanged context is absent from a complete index but readable at head.
+        # A partial index is still the run's inventory. Only legacy runs without
+        # a registration need a GitHub listing for source reads.
+        index_complete = run_file.registration_complete
         run_file_item = run_file.item
         info: JsonObject | None
         if run_file_item is not None and run_file_item.is_changed_path:
@@ -1058,13 +1057,17 @@ def pr_file(args: dict[str, Any], **context: Any) -> str:
                 "status": run_file_item.change_status,
                 "previous_path": run_file_item.previous_path or None,
             }
-        elif run_file.registration_complete:
+        elif index_complete or run_file.changed_files_reported is not None:
             info = None
         else:
-            changed = {
-                str(item["path"]): item
-                for item in load_changed_files(source)
-            }
+            changed = {str(item["path"]): item for item in load_changed_files(source)}
+            # GitHub paginates by PR number. A push can replace the listing
+            # without changing its size, so revalidate before trusting any path.
+            refreshed = review_run_snapshot(
+                source=source, repository=repository, pr_number=number, phase="reviewing"
+            )
+            reported = parse_int(refreshed.get("changed_files"))
+            index_complete = reported > 0 and len(changed) == reported
             info = changed.get(path)
         read_path = path
         if info is not None:
@@ -1122,10 +1125,14 @@ def pr_file(args: dict[str, Any], **context: Any) -> str:
                 side="base",
                 revision=revision,
                 file_state="side_unavailable",
-                valid_side="head",
+                valid_side="head" if index_complete else None,
                 next_action=(
                     "Unchanged context has no PR-specific base entry. Read this path at "
                     "side: head. Do not retry side: base."
+                    if index_complete
+                    else "The changed-file index is incomplete. This path's change status is "
+                    "unknown. If you have not tried side: head, read it once for context. "
+                    "Keep coverage incomplete. Do not retry side: base."
                 ),
             )
         try:

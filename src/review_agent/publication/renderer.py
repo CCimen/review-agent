@@ -80,6 +80,7 @@ class ReviewCoverageSummary(TypedDict):
     examples: tuple[DiffCoverageExample, ...]
     # Directories with incomplete diffs, largest gap first; absent when complete.
     groups: NotRequired[tuple[DiffCoverageGroup, ...]]
+    assigned_to_parts: NotRequired[int]
 
 
 class RepositoryDecisionSummary(TypedDict):
@@ -431,7 +432,7 @@ def lifecycle_summary(
 
 
 def coverage_summary_line(coverage: ReviewCoverageSummary | None) -> str:
-    if coverage is None or coverage["state"] == "unknown":
+    if coverage is None:
         return (
             "**Coverage unknown:** Complete changed-file coverage could not be "
             "established. Findings may be missing."
@@ -440,12 +441,33 @@ def coverage_summary_line(coverage: ReviewCoverageSummary | None) -> str:
         files = count_label(coverage["changed_paths"], "changed file", "changed files")
         return f"**Diff coverage:** Complete diffs were available for all {files}."
     reported = coverage["changed_files_reported"]
-    total = reported if reported is not None else coverage["changed_paths"]
-    return (
-        "**Partial coverage:** Complete diffs were available for "
-        f"{coverage['changed_paths_with_diff']} of {total} changed files. "
-        "Findings may be missing."
-    )
+    registered = coverage["changed_files_registered"]
+    gaps: list[str] = []
+    if reported is None or coverage["state"] == "unknown":
+        warning = "**Coverage unknown:** The changed-file count was not reported."
+        files = count_label(registered, "registered file", "registered files")
+    else:
+        warning = "**Partial coverage:**"
+        files = count_label(reported, "changed file", "changed files")
+        if reported > registered:
+            gaps.append(f"{reported - registered} missing from the file inventory")
+        elif not coverage["changed_file_registration_complete"]:
+            gaps.append("File inventory not confirmed")
+    if registered or reported:
+        complete = coverage["changed_paths_with_diff"]
+        warning += f" Tools returned complete diffs for {complete} of {files}."
+    for count, label in (
+        (coverage["diff_unseen"], "not fetched"),
+        (coverage["diff_truncated"], "partially fetched"),
+        (coverage["unavailable"], "unavailable"),
+    ):
+        if count:
+            gaps.append(f"{count} {label}")
+    if gaps:
+        warning += f" {' · '.join(gaps)}."
+    if assigned := coverage.get("assigned_to_parts"):
+        warning += f" Review parts were assigned {assigned} of {registered} registered files."
+    return f"{warning} Findings may be missing."
 
 
 def _directory_cell(directory: str) -> str:
@@ -481,24 +503,6 @@ def coverage_details(
         closing.extend(["", decision_line])
     closing.extend(["", "</details>"])
     if coverage is not None:
-        reported = coverage["changed_files_reported"]
-        if reported is not None and not coverage["changed_file_registration_complete"]:
-            lines.extend(
-                [
-                    "",
-                    f"Changed-file inventory: {coverage['changed_files_registered']} "
-                    f"of {reported} files registered. The inventory is incomplete.",
-                ]
-            )
-        if coverage["state"] == "incomplete":
-            lines.extend(
-                [
-                    "",
-                    f"**Incomplete diffs:** {coverage['diff_unseen']} not fetched · "
-                    f"{coverage['diff_truncated']} partially fetched · "
-                    f"{coverage['unavailable']} unavailable.",
-                ]
-            )
         source_reads: list[str] = []
         if coverage["changed_paths_with_source_reads"]:
             source_reads.append(
@@ -1043,25 +1047,25 @@ def render_review(
             f"(https://github.com/{urllib.parse.quote(repository, safe='/')}/commit/"
             f"{urllib.parse.quote(head_sha, safe='')})"
         ),
-        "",
-        lifecycle_summary(
-            findings=current,
-            closed=closed,
-            still_present=still_present,
-            partially_resolved=partially_resolved,
-            new_refs=new_refs,
-            not_checked_refs=not_checked_refs,
-            returned_refs=returned_refs,
-            previous_review_number=previous_review_number,
-            previous_head_sha=previous_head_sha,
-        ),
     ]
+    result = lifecycle_summary(
+        findings=current,
+        closed=closed,
+        still_present=still_present,
+        partially_resolved=partially_resolved,
+        new_refs=new_refs,
+        not_checked_refs=not_checked_refs,
+        returned_refs=returned_refs,
+        previous_review_number=previous_review_number,
+        previous_head_sha=previous_head_sha,
+    )
     coverage_line = coverage_summary_line(coverage)
-    if coverage_line:
-        header_lines.extend(["", coverage_line])
-    if not current and (
-        not_checked_refs or coverage is None or coverage["state"] != "complete"
-    ):
+    limited = coverage is None or coverage["state"] != "complete"
+    if limited and not current:
+        header_lines.extend(["", coverage_line, "", result])
+    else:
+        header_lines.extend(["", result, "", coverage_line])
+    if not current and (not_checked_refs or limited):
         next_actions: list[str] = []
         if coverage is None or coverage["state"] == "unknown":
             next_actions.append(
@@ -1081,6 +1085,8 @@ def render_review(
         elif (
             coverage is not None
             and coverage["state"] == "incomplete"
+            and coverage["changed_file_registration_complete"]
+            and not coverage.get("assigned_to_parts")
             and not coverage["unavailable"]
         ):
             next_actions.append("Post `/review` again to request another review.")

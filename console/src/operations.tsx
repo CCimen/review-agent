@@ -227,7 +227,7 @@ function Queue({ queue }: { queue: QueueStatus }) {
       : !hasLiveWorker
         ? "No live worker"
         : backlog
-          ? "Ready"
+          ? "Due now"
           : queue.leased > 0
             ? "In progress"
             : queue.waiting
@@ -249,7 +249,7 @@ function Queue({ queue }: { queue: QueueStatus }) {
           <MetadataListItem label="Waiting">
             {number.format(queue.waiting)}
           </MetadataListItem>
-          <MetadataListItem label="Ready to start">
+          <MetadataListItem label="Due now">
             {number.format(queue.due)}
           </MetadataListItem>
           <MetadataListItem label="Delayed">
@@ -265,6 +265,22 @@ function Queue({ queue }: { queue: QueueStatus }) {
             {number.format(queue.failed)}
           </MetadataListItem>
         </MetadataList>
+      )}
+      {queue.paused_due > 0 && (
+        <VStack>
+          <Text as="p">
+            {queue.due === 1
+              ? "The job due now"
+              : `${number.format(queue.paused_due)} of ${number.format(queue.due)} due jobs`}{" "}
+            {queue.paused_due === 1 ? "is" : "are"} blocked by a paused model
+            connection.
+          </Text>
+          <AstryxLink href="/model-connections" hasUnderline isStandalone>
+            <HStack as="span" vAlign="center" minHeight={44}>
+              View model connections
+            </HStack>
+          </AstryxLink>
+        </VStack>
       )}
       {Number.isFinite(queue.live_workers) &&
       Number.isFinite(queue.worker_capacity) ? (
@@ -451,7 +467,7 @@ export function OperationsPage() {
               attention={unresponsive > 0}
             />
             <Stat
-              label="Ready to start"
+              label="Due now"
               value={due}
               hint="Queued jobs whose delay has elapsed"
             />
@@ -472,7 +488,7 @@ export function OperationsPage() {
                 {waitingWithoutWorkers
                   .map(
                     (queue) =>
-                      `${queueLabels[queue.kind]}: ${number.format(queue.due)} ready`,
+                      `${queueLabels[queue.kind]}: ${number.format(queue.due)} due`,
                   )
                   .join("; ")}
                 . Check the worker services in your deployment platform.
@@ -524,10 +540,10 @@ export function OperationsPage() {
             >
               <VStack gap={4}>
                 <Text as="p">
-                  Ready jobs have passed their scheduled start time and any
+                  Due jobs have passed their scheduled start time and any
                   recorded quota wait. Team and connection capacity, repository
                   scheduling, and authorization can still delay them. Claimed
-                  jobs belong to a worker; an expired claim needs recovery.
+                  jobs belong to a worker. An expired claim needs recovery.
                 </Text>
                 <Text as="p">
                   {running === 0

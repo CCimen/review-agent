@@ -547,6 +547,9 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         with self.runtime.transaction() as connection:
             run = postgres_review_runs.get_run(connection, active.run_id)
             self.assertEqual(run.failure_code, "documentation_ineligible")
+            target = postgres_review_runs.failure_status_target(connection, active.run_id)
+            self.assertEqual(target.delivery_status, "suppressed")
+            self.assertEqual(target.delivery_attempt_count, 0)
             self.assertEqual(jobs.get_job(connection, active.job_id).status, jobs.ReviewJobStatus.FAILED)
             self.assertEqual(
                 connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 1

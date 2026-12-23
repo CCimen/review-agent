@@ -225,6 +225,7 @@ def _coverage(context: PublicationPreparationContext) -> ReviewCoverageSummary:
         "coverage_hash": hashlib.sha256(material.encode("utf-8")).hexdigest(),
         "examples": item.examples,
         "groups": item.groups,
+        "assigned_to_parts": item.assigned_to_parts,
     }
 
 

@@ -50,14 +50,7 @@ export function reviewStateLabel(item: HistoryItem): string {
   return stateLabels[item.state];
 }
 
-/** What the state column cannot already say.
- *
- *  Four of the eight states had a progress cell that only re-worded the state
- *  beside it — "Superseded" next to "A newer request or commit replaced this
- *  review" — and those four are the states most rows settle in, so a table of
- *  fifty requests carried fifty sentences that added nothing. A transient
- *  state says what it is waiting on, a failure says its cause, an incomplete
- *  review says how incomplete, and the rest say nothing. */
+/** Only show progress beyond the state label when the cause is known. */
 export function ReviewProgress({ item }: { item: HistoryItem }) {
   let detail: string | null;
   switch (item.state) {
@@ -66,7 +59,7 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
         ? "Waiting for account quota"
         : item.next_attempt_at
           ? "Review attempt scheduled"
-          : "Waiting for a worker";
+          : null;
       break;
     case "running":
       detail =

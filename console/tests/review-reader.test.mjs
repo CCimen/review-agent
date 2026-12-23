@@ -304,12 +304,19 @@ test("queue health uses all worker reports and explains capacity waits with a tr
         last_progress_at: "2026-09-09T11:49:00Z",
         last_terminal_reason: "review_permission_denied",
         last_terminal_at: "2026-09-09T11:48:00Z",
+      }, {
+        kind: "review", waiting: 3, due: 3, paused_due: 1, delayed: 0, leased: 0,
+        expired_leases: 0, failed: 0, live_workers: 1, worker_capacity: 4,
       }],
     },
   ]]);
   assert.match(html, /Work is waiting without an online worker report/);
   assert.match(html, /Waiting for review capacity: 1/);
   assert.match(html, /Oldest due since/);
+  assert.match(html, /Due now/);
+  assert.match(html, /1 of 3 due jobs is blocked by a paused model connection/);
+  assert.match(html, /href="\/model-connections"/);
+  assert.doesNotMatch(html, /Ready to start/);
   assert.match(html, /Retained failures/);
   assert.doesNotMatch(html, /Worker list incomplete/);
 });
@@ -605,10 +612,17 @@ test("teams follow requests to their outcome while the platform queue starts wit
 });
 
 test("settings expose saved operational defaults and distinguish older startup observations", () => {
+  const settings = { ...settingsDefaults, model: "gpt-demo", job_retry_seconds: 47 };
   const data = {
-    settings: { ...settingsDefaults, model: "gpt-demo", job_retry_seconds: 47 },
+    settings,
     revision: 2,
-    history: [],
+    history: [{
+      id: 2,
+      actor: "owner",
+      reason: "Updated retry delay",
+      created_at: "2026-09-08T09:00:00Z",
+      settings,
+    }],
     next_before_id: null,
     startup_loads: [
       {
@@ -621,7 +635,6 @@ test("settings expose saved operational defaults and distinguish older startup o
   };
   const html = renderConsolePage(createElement(SettingsPage), [
     [["deployment-settings"], data],
-    [["deployment-settings-history", null], data],
     [
       ["provider-models"],
       {
@@ -639,6 +652,7 @@ test("settings expose saved operational defaults and distinguish older startup o
   assert.match(html, /gpt-demo/);
   assert.match(html, /Suggestions are the models Hermes lists/);
   assert.match(html, /Older settings loaded/);
+  assert.match(html, /Updated retry delay/);
   assert.match(html, /No unsaved changes/);
 });
 
@@ -650,10 +664,7 @@ test("settings keep the saved model visible while Hermes lists no models", () =>
     next_before_id: null,
     startup_loads: [],
   };
-  const pages = [
-    [["deployment-settings"], data],
-    [["deployment-settings-history", null], data],
-  ];
+  const pages = [[["deployment-settings"], data]];
   const loading = renderConsolePage(createElement(SettingsPage), pages);
   assert.match(loading, /retired-model/);
   assert.match(loading, /Loading the models Hermes lists/);
@@ -1049,7 +1060,7 @@ test("queued reviews expose contextual admin actions without premature coverage 
     audit: [],
   });
   const html = await renderReader(client, "admin");
-  assert.match(html, /Waiting for a worker/);
+  assert.doesNotMatch(html, /Waiting for a worker/);
   assert.doesNotMatch(html, /0 of 0 attempts/);
   assert.doesNotMatch(
     html,

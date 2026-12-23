@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
     from ..domain.review import ReviewRunId
-    from ..postgres.publications import HistoricalPublication
+    from ..postgres.publications import HistoricalPublication, StoredPublication
     from ..postgres.runtime import PostgreSQLRuntime
 
 from ..domain import failure_codes
@@ -105,6 +105,27 @@ class PreparedPublication:
     suggestions_count: int
     resolved_count: int
     ignored_previous_verdicts: tuple[str, ...]
+
+
+def _publication_outcome(
+    publication: StoredPublication,
+    *,
+    recovered_parts: int = 0,
+    supersession: SupersessionOutcome | None = None,
+) -> PublicationOutcome:
+    return PublicationOutcome(
+        publication_id=publication.id,
+        status=publication.status.value,
+        published_parts=tuple(
+            PublishedPart(part.part_type, part.external_id)
+            for part in publication.parts
+            if part.external_id is not None
+        ),
+        recovered_parts=recovered_parts,
+        superseded_publication_id=supersession.publication_id if supersession else None,
+        supersession_rendered=supersession.rendered if supersession else None,
+        supersession_failure_code=supersession.failure_code if supersession else None,
+    )
 
 
 def prepare_review_publication(
@@ -631,36 +652,9 @@ def publish_publication(
             scan_markers=False,
             purpose=publication.purpose,
         )
-        return PublicationOutcome(
-            publication_id=publication_id,
-            status=PublicationStatus.POSTED.value,
-            published_parts=tuple(
-                PublishedPart(part.part_type, part.external_id)
-                for part in publication.parts
-                if part.external_id is not None
-            ),
-            recovered_parts=0,
-            superseded_publication_id=(
-                supersession.publication_id if supersession is not None else None
-            ),
-            supersession_rendered=(
-                supersession.rendered if supersession is not None else None
-            ),
-            supersession_failure_code=(
-                supersession.failure_code if supersession is not None else None
-            ),
-        )
+        return _publication_outcome(publication, supersession=supersession)
     if not claim.acquired:
-        return PublicationOutcome(
-            publication_id=publication_id,
-            status=publication.status.value,
-            published_parts=tuple(
-                PublishedPart(part.part_type, part.external_id)
-                for part in publication.parts
-                if part.external_id is not None
-            ),
-            recovered_parts=0,
-        )
+        return _publication_outcome(publication)
     resolved_lease_owner = publication.delivery_lease_owner
     if resolved_lease_owner is None:
         raise postgres_publications.InvalidPublicationTransition(
@@ -767,16 +761,7 @@ def publish_publication(
                     failure_code=exc.code,
                     findings_count=findings_count,
                 )
-        return PublicationOutcome(
-            publication_id=publication_id,
-            status=failed.status.value,
-            published_parts=tuple(
-                PublishedPart(part.part_type, part.external_id)
-                for part in failed.parts
-                if part.external_id is not None
-            ),
-            recovered_parts=recovered,
-        )
+        return _publication_outcome(failed, recovered_parts=recovered)
 
     def terminalize_stale(failure_code: str) -> PublicationOutcome:
         if check_external_id is not None:
@@ -1019,25 +1004,7 @@ def publish_publication(
         superseding_publication_id=publication_id,
         max_comment_bytes=max_comment_bytes,
     )
-    return PublicationOutcome(
-        publication_id=publication_id,
-        status=posted.status.value,
-        published_parts=tuple(
-            PublishedPart(part.part_type, part.external_id)
-            for part in posted.parts
-            if part.external_id is not None
-        ),
-        recovered_parts=recovered,
-        superseded_publication_id=(
-            supersession.publication_id if supersession is not None else None
-        ),
-        supersession_rendered=(
-            supersession.rendered if supersession is not None else None
-        ),
-        supersession_failure_code=(
-            supersession.failure_code if supersession is not None else None
-        ),
-    )
+    return _publication_outcome(posted, recovered_parts=recovered, supersession=supersession)
 
 
 def issue_comments_by_part(

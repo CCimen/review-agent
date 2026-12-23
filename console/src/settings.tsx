@@ -20,19 +20,20 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { List, ListItem } from "@astryxdesign/core/List";
+import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { SettingsTabs } from "./accounts";
-import { read, write } from "./api";
+import { APIError, read, write } from "./api";
 import type { components } from "./api.generated";
 import { DeploymentLink } from "./deployment";
 import { EmailDelivery } from "./email";
 import { ModelField, effortOptions, providerOptions } from "./modelField";
 import { Providers } from "./providers";
-import { Freshness, Prose, time } from "./ui";
+import { Freshness, Prose, Saved, time } from "./ui";
 import { useTableLayout } from "./useTableLayout";
 
 type Settings = components["schemas"]["DeploymentSettings"];
@@ -186,6 +187,8 @@ type ModelPage = components["schemas"]["ProviderModelPage"];
 export function SettingsPage() {
   const query = useQuery({
     queryKey: ["deployment-settings"],
+    networkMode: "always",
+    refetchOnReconnect: true,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }) => read<Page>("/api/settings", signal),
@@ -206,7 +209,16 @@ export function SettingsPage() {
         <EmailDelivery />
       </Collapsible>
       <Freshness query={query} interval={false} />
-      {query.data && <SettingsEditor data={query.data} />}
+      {query.data && (
+        <SettingsEditor
+          data={query.data}
+          reload={async () => {
+            const result = await query.refetch({ throwOnError: true });
+            if (!result.data) throw new Error("Could not reload settings.");
+            return result.data;
+          }}
+        />
+      )}
     </>
   );
 }
@@ -235,7 +247,13 @@ function SettingsGroup({
   );
 }
 
-function SettingsEditor({ data }: { data: Page }) {
+function SettingsEditor({
+  data,
+  reload,
+}: {
+  data: Page;
+  reload: () => Promise<Page>;
+}) {
   const client = useQueryClient();
   const { compact, ref } = useTableLayout(760);
   const policyStatus = (revision: number | null) =>
@@ -250,17 +268,25 @@ function SettingsEditor({ data }: { data: Page }) {
     refetchInterval: false,
     staleTime: 300_000,
   });
-  const history = useQuery({
+  const older = useQuery({
+    enabled: before !== null,
+    networkMode: "always",
+    refetchOnReconnect: true,
     refetchInterval: false,
     refetchOnWindowFocus: false,
-    queryKey: ["deployment-settings-history", before],
+    queryKey: ["deployment-settings", before],
     queryFn: ({ signal }) =>
-      read<Page>(
-        `/api/settings${before ? `?before_id=${before}` : ""}`,
-        signal,
-      ),
+      read<Page>(`/api/settings?before_id=${before}`, signal),
   });
+  const history = before === null ? data : older.data;
+  function apply(saved: Page) {
+    setOriginal(saved);
+    setDraft(saved.settings);
+    setRestoredRevision(null);
+  }
   const save = useMutation({
+    // A disconnected browser must not queue a settings write for a later session.
+    networkMode: "always",
     mutationFn: () =>
       write<Revision>("/api/settings", "PUT", {
         expected_revision: original.revision,
@@ -270,28 +296,28 @@ function SettingsEditor({ data }: { data: Page }) {
             ? "Deployment settings updated"
             : `Settings restored from revision ${restoredRevision}`,
       }),
-    onSuccess: async (revision) => {
-      setOriginal({
-        ...data,
-        settings: revision.settings,
-        revision: revision.id,
-      });
-      setDraft(revision.settings);
-      setRestoredRevision(null);
-      await client.invalidateQueries({ queryKey: ["deployment-settings"] });
-      await client.invalidateQueries({
-        queryKey: ["deployment-settings-history"],
-      });
+    onSuccess: (revision) => {
+      apply({ ...data, settings: revision.settings, revision: revision.id });
+      void client.invalidateQueries({ queryKey: ["deployment-settings"] });
     },
   });
+  const refresh = useMutation({
+    networkMode: "always",
+    mutationFn: reload,
+    onSuccess: (saved) => {
+      apply(saved);
+      save.reset();
+    },
+  });
+  const pending = save.isPending || refresh.isPending;
+  const conflict = save.error instanceof APIError && save.error.status === 409;
   const dirty = JSON.stringify(draft) !== JSON.stringify(original.settings);
   useEffect(() => {
-    if (!dirty && data.revision > original.revision) {
-      setOriginal(data);
-      setDraft(data.settings);
-      setRestoredRevision(null);
-    }
-  }, [data, original.revision, dirty]);
+    if (dirty || pending || data.revision <= original.revision) return;
+    apply(data);
+    save.reset();
+    refresh.reset();
+  }, [data, original.revision, dirty, pending, save.reset, refresh.reset]);
   function numericInputs(fields: readonly NumericField[]) {
     return fields.map(([key, label, hint]) => (
       <VStack gap={2} key={key}>
@@ -323,10 +349,12 @@ function SettingsEditor({ data }: { data: Page }) {
       </VStack>
     ));
   }
-  const canSave = dirty && !!draft.model.trim() && !save.isPending;
+  const canSave = dirty && !!draft.model.trim() && !pending && !conflict;
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (canSave) save.mutate();
+    if (!canSave) return;
+    refresh.reset();
+    save.mutate();
   }
   return (
     <>
@@ -343,33 +371,30 @@ function SettingsEditor({ data }: { data: Page }) {
           <Banner
             status="info"
             title="When changes take effect"
-            description="Model changes apply to new requests. Queued reviews keep their selected model. Documentation availability applies when requests are admitted. Other settings take effect after the relevant services restart."
+            description="Model changes apply to new requests. Queued reviews keep their selected model. Documentation settings take effect on save. The repository limit applies when a worker takes the next job. Other settings take effect after the relevant services restart."
           />
           <SettingsGroup
             title="Documentation reviews"
             description="Control availability across all teams and repositories. Team defaults and repository overrides select the operating mode."
-            disabled={save.isPending}
+            disabled={pending}
           >
             <CheckboxInput
               label="Enable documentation reviews"
+              description="Saving with this option off immediately cancels queued and running documentation reviews across all teams. Team modes and repository rules are preserved."
               value={draft.documentation_review_enabled}
-              isDisabled={save.isPending}
+              isDisabled={pending}
               onChange={(value) => setDraft({ ...draft, documentation_review_enabled: value })}
             />
-            <Text as="p" color="secondary">
-              Disabling this takes precedence over every team and repository mode.
-              Saved modes and repository rules are retained.
-            </Text>
           </SettingsGroup>
           <SettingsGroup
             title="Review model"
             description="Choose the provider, model, and reasoning effort for new requests."
-            disabled={save.isPending}
+            disabled={pending}
           >
             <Selector
               label="Provider"
               value={draft.model_provider}
-              isDisabled={save.isPending}
+              isDisabled={pending}
               options={providerOptions}
               onChange={(value) =>
                 setDraft({
@@ -393,12 +418,12 @@ function SettingsEditor({ data }: { data: Page }) {
                     ? "unavailable"
                     : "listed"
               }
-              isDisabled={save.isPending}
+              isDisabled={pending}
             />
             <Selector
               label="Reasoning effort"
               value={draft.reasoning_effort}
-              isDisabled={save.isPending}
+              isDisabled={pending}
               options={effortOptions}
               onChange={(value) =>
                 setDraft({
@@ -411,21 +436,41 @@ function SettingsEditor({ data }: { data: Page }) {
           <Divider />
           <SettingsGroup
             title="Workload and delivery"
-            description="Control review capacity, timeouts, and publication attempts."
-            disabled={save.isPending}
+            description="Set review capacity, timeouts, and publication attempts for this deployment. One review can use several jobs."
+            disabled={pending}
           >
+            <RadioList
+              label="Concurrent pull requests per repository"
+              description="Code and documentation reviews run one at a time on each pull request. After a push, a new review waits for earlier model calls to stop."
+              value={String(draft.repository_concurrency)}
+              onChange={(value) =>
+                setDraft({ ...draft, repository_concurrency: Number(value) })
+              }
+              isDisabled={pending}
+            >
+              <RadioListItem
+                label="One at a time (default)"
+                value="1"
+                description="Lowering the limit lets running jobs finish."
+              />
+              <RadioListItem
+                label="Up to two"
+                value="2"
+                description="Team and connection limits still apply. Two reviews on the same model connection need at least three slots. One stays available for other repositories."
+              />
+            </RadioList>
             {numericInputs(numericFields)}
           </SettingsGroup>
           <Divider />
           <SettingsGroup
             title="Feedback and repository context"
             description="Choose which feedback and repository context reviews can use."
-            disabled={save.isPending}
+            disabled={pending}
           >
             <CheckboxInput
               label="Include feedback instructions in reviews"
               value={draft.feedback_enabled}
-              isDisabled={save.isPending}
+              isDisabled={pending}
               onChange={(value) =>
                 setDraft({ ...draft, feedback_enabled: value })
               }
@@ -433,7 +478,7 @@ function SettingsEditor({ data }: { data: Page }) {
             <CheckboxInput
               label="Include repository code relationships"
               value={draft.code_graph_enabled}
-              isDisabled={save.isPending}
+              isDisabled={pending}
               onChange={(value) =>
                 setDraft({ ...draft, code_graph_enabled: value })
               }
@@ -441,7 +486,7 @@ function SettingsEditor({ data }: { data: Page }) {
             <Selector
               label="Code graph embeddings"
               value={draft.code_graph_embeddings}
-              isDisabled={save.isPending}
+              isDisabled={pending}
               description="Requires the code graph service; OpenAI embeddings also require its gateway API key."
               options={[
                 { value: "none", label: "None" },
@@ -476,7 +521,7 @@ function SettingsEditor({ data }: { data: Page }) {
                     key={group.title}
                     title={group.title}
                     description="Saved deployment defaults for this service."
-                    disabled={save.isPending}
+                    disabled={pending}
                   >
                     {numericInputs(group.fields)}
                   </SettingsGroup>
@@ -488,20 +533,17 @@ function SettingsEditor({ data }: { data: Page }) {
           {save.error && (
             <Banner
               status="error"
-              title="Could not save settings"
-              description={save.error.message}
-              endContent={
-                <Button
-                  label="Reload saved settings and discard edits"
-                  onClick={() => {
-                    setOriginal(data);
-                    setDraft(data.settings);
-                    setRestoredRevision(null);
-                    void client.invalidateQueries({
-                      queryKey: ["deployment-settings"],
-                    });
-                  }}
-                />
+              title={
+                refresh.error
+                  ? "Could not reload settings"
+                  : "Could not save settings"
+              }
+              description={
+                refresh.error
+                  ? "Your edits are still here. Try again."
+                  : save.error instanceof APIError
+                    ? save.error.message
+                    : "The server may have saved your changes. Try again or reload the saved settings."
               }
             />
           )}
@@ -513,17 +555,33 @@ function SettingsEditor({ data }: { data: Page }) {
               isDisabled={!canSave}
               isLoading={save.isPending}
             />
-            <Button
-              label="Discard edits"
-              isDisabled={!dirty || save.isPending}
-              onClick={() => {
-                setDraft(original.settings);
-                setRestoredRevision(null);
-              }}
-            />
-            <Text type="supporting" role="status">
-              {dirty ? "Changes ready to save" : "No unsaved changes"}
-            </Text>
+            {!save.error ? (
+              <Button
+                label="Discard edits"
+                isDisabled={!dirty || pending}
+                onClick={() => {
+                  apply(original);
+                  save.reset();
+                  refresh.reset();
+                }}
+              />
+            ) : (
+              <Button
+                label="Discard and reload"
+                isDisabled={pending}
+                isLoading={refresh.isPending}
+                onClick={() => refresh.mutate()}
+              />
+            )}
+            {!dirty && save.isSuccess ? (
+              <Saved>Review settings saved.</Saved>
+            ) : !dirty && refresh.isSuccess ? (
+              <Saved>Saved settings loaded.</Saved>
+            ) : (
+              <Text type="supporting" role="status">
+                {dirty ? "Unsaved changes" : "No unsaved changes"}
+              </Text>
+            )}
           </HStack>
         </VStack>
       </Form>
@@ -597,8 +655,8 @@ function SettingsEditor({ data }: { data: Page }) {
           <Heading level={2}>Settings history</Heading>
         </HStack>
         <VStack gap={4}>
-          <Freshness query={history} interval={false} />
-          {history.data?.history.map((revision) => (
+          {before !== null && <Freshness query={older} interval={false} />}
+          {history?.history.map((revision) => (
             <HStack gap={3} wrap="wrap" vAlign="center" key={revision.id}>
               <VStack gap={3}>
                 <strong>Revision {revision.id}</strong>
@@ -611,8 +669,11 @@ function SettingsEditor({ data }: { data: Page }) {
                 label={"Restore to editor"}
                 variant="secondary"
                 type="button"
-                isDisabled={revision.id === data.revision || save.isPending}
+                isDisabled={revision.id === data.revision || pending || save.isError}
                 onClick={() => {
+                  // Restore against the latest known revision, even if the
+                  // selected settings match the draft's previous baseline.
+                  if (data.revision > original.revision) setOriginal(data);
                   setDraft(revision.settings);
                   setRestoredRevision(revision.id);
                   window.scrollTo({ top: 0, behavior: "instant" });
@@ -620,7 +681,7 @@ function SettingsEditor({ data }: { data: Page }) {
               />
             </HStack>
           ))}
-          {history.data?.history.length === 0 && (
+          {history?.history.length === 0 && (
             <Text as="p" color="secondary">
               Saving a policy creates its first revision.
             </Text>
@@ -637,8 +698,8 @@ function SettingsEditor({ data }: { data: Page }) {
               label={"Older"}
               variant="secondary"
               type="submit"
-              isDisabled={!history.data?.next_before_id}
-              onClick={() => setBefore(history.data?.next_before_id ?? null)}
+              isDisabled={!history?.next_before_id}
+              onClick={() => setBefore(history?.next_before_id ?? null)}
             />
           </HStack>
         </VStack>

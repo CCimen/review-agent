@@ -187,6 +187,7 @@ class QueueStatus:
     kind: WorkerKind
     waiting: int
     due: int
+    paused_due: int
     delayed: int
     leased: int
     expired_leases: int
@@ -270,7 +271,8 @@ def queue_status(
                     job.attempt_count >= job.max_attempts AS exhausted,
                     job.created_at, GREATEST(job.available_at, account.quota_wait_until) AS available_at,
                     job.lease_expires_at, job.started_at, job.last_heartbeat_at,
-                    job.completed_at, job.failure_code, account.quota_wait_until AS cooldown_until
+                    job.completed_at, job.failure_code, account.quota_wait_until AS cooldown_until,
+                    subject.model_connection_id
                 FROM review_agent.review_jobs job
                 JOIN review_agent.review_runs run ON run.id = job.review_run_id
                 JOIN review_agent.review_subjects subject ON subject.id = run.review_subject_id
@@ -284,7 +286,7 @@ def queue_status(
                     delivery_attempt_count >= delivery_max_attempts,
                     generated_at, delivery_available_at, delivery_lease_expires_at,
                     posting_started_at, delivery_last_heartbeat_at,
-                    delivery_completed_at, failure_code, NULL::timestamptz
+                    delivery_completed_at, failure_code, NULL::timestamptz, NULL::bigint
                 FROM review_agent.publications
                 UNION ALL
                 SELECT 'publisher', 'failure_status', id,
@@ -296,13 +298,13 @@ def queue_status(
                     failure_status_delivery_lease_expires_at, NULL::timestamptz,
                     failure_status_delivery_last_heartbeat_at,
                     failure_status_delivery_completed_at, failure_status_delivery_failure_code,
-                    NULL::timestamptz
+                    NULL::timestamptz, NULL::bigint
                 FROM review_agent.review_runs WHERE failure_status_delivery_status <> 'not_required'
                 UNION ALL
                 SELECT 'webhook', 'delivery', id, status = 'received', status = 'processing',
                     status = 'failed', false, false, attempt_count >= max_attempts,
                     received_at, available_at, lease_expires_at, started_at,
-                    last_heartbeat_at, processed_at, failure_code, NULL::timestamptz
+                    last_heartbeat_at, processed_at, failure_code, NULL::timestamptz, NULL::bigint
                 FROM review_agent.github_webhook_deliveries
             ), workers AS (
                 SELECT kind, count(*) AS live_workers, sum(capacity)::bigint AS capacity
@@ -318,6 +320,12 @@ def queue_status(
             SELECT kinds.kind,
                 count(*) FILTER (WHERE w.waiting AND NOT w.failed) AS waiting,
                 count(*) FILTER (WHERE w.waiting AND NOT w.failed AND available_at <= %(now)s) AS due,
+                count(*) FILTER (
+                    WHERE w.waiting AND NOT w.failed AND available_at <= %(now)s
+                      AND w.model_connection_id IN (
+                          SELECT id FROM review_agent.model_connections WHERE state = 'disabled'
+                      )
+                ) AS paused_due,
                 count(*) FILTER (WHERE w.waiting AND NOT w.failed AND available_at > %(now)s) AS delayed,
                 count(*) FILTER (WHERE w.leased) AS leased,
                 count(*) FILTER (WHERE w.leased AND lease_expires_at <= %(now)s) AS expired_leases,

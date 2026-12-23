@@ -10,7 +10,7 @@ from typing import Annotated, Literal, cast
 from pydantic import Field
 
 from .domain.model_connections import MODEL_PROVIDER_IDS
-from .review.contract import REASONING_EFFORTS
+from .review.contract import REASONING_EFFORTS, ReasoningEffort
 from .settings import (
     DEFAULT_PUBLISH_MAX_BYTES,
     MAX_PUBLISH_MAX_BYTES,
@@ -54,9 +54,7 @@ class DeploymentSettings:
     code_graph_enabled: bool = False
     code_graph_embeddings: Literal["none", "openai"] = "none"
     model_provider: Literal["openai-codex", "anthropic"] = "openai-codex"
-    reasoning_effort: Literal[
-        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
-    ] = "xhigh"
+    reasoning_effort: ReasoningEffort = "xhigh"
 
     def __post_init__(self) -> None:
         if (
@@ -238,12 +236,7 @@ class DeploymentSettings:
             code_graph_embeddings=cast(Literal["none", "openai"], embeddings),
             model_provider=cast(Literal["openai-codex", "anthropic"], provider),
             model=env.get("REVIEW_AGENT_MODEL", "").strip(),
-            reasoning_effort=cast(
-                Literal[
-                    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
-                ],
-                effort,
-            ),
+            reasoning_effort=cast(ReasoningEffort, effort),
         )
 
 

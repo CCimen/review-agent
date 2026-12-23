@@ -19,7 +19,9 @@ async function verify(browser, width) {
   const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
     revision: 2, max_concurrency: 4, allowed_routes: [] };
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
-  let dedicated = { ...shared, id: 2, name: "Dedicated", team_id: 1, runtime_key: "dedicated", revision: 7 };
+  const choice = { provider: "openai-codex", model: "example", reasoning_efforts: ["high", "low"] };
+  let dedicated = { ...shared, id: 2, name: "Dedicated", team_id: 1, runtime_key: "dedicated",
+    revision: 7, allowed_routes: [choice] };
   let policy = { team_id: 1, connection: shared, connection_id: null, revision: 5, max_concurrency: 4,
     provider: null, model: null, reasoning_effort: null, effective_provider: "openai-codex",
     effective_model: "example", effective_reasoning_effort: "high" };
@@ -48,10 +50,12 @@ async function verify(browser, width) {
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
       if (puts.length === 1) {
-        dedicated = { ...dedicated, revision: 8, max_concurrency: 2 };
+        dedicated = { ...dedicated, revision: 8, max_concurrency: 2,
+          allowed_routes: [{ ...choice, reasoning_efforts: ["low"] }] };
         return route.fulfill({ status: 409, json: { detail: "Connection changed" } });
       }
-      policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6 };
+      policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6,
+        provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
     }
     if (api === "/api/settings" && req.method() === "PUT") {
       const saved = req.postDataJSON().settings;
@@ -146,6 +150,7 @@ async function verify(browser, width) {
   await capacity.waitFor();
   await click(page.getByRole("button", { name: /Change the team's model policy/ }));
   await selectLast(selected, /Dedicated/);
+  await selectLast(page.getByRole("combobox", { name: "Model", exact: true }), /example/);
   if (touch) await limit.tap();
   else await limit.focus();
   await limit.fill("6");
@@ -156,6 +161,7 @@ async function verify(browser, width) {
   await btn("Keep my changes").waitFor();
   assert.equal(puts.length, 1);
   assert.equal(puts[0].connection_id, 2);
+  assert.equal(puts[0].reasoning_effort, "high");
   assert.equal(puts[0].expected_revision, 5);
   assert.equal(puts[0].expected_connection_revision, 7);
   assert.equal(puts[0].max_concurrency, 6);
@@ -166,6 +172,16 @@ async function verify(browser, width) {
   await click(btn("Keep my changes"));
   await btn("Discard changes").waitFor();
   assert.equal(puts.length, 1);
+  assert(await save.isDisabled());
+  const effort = page.getByRole("combobox", { name: /^Reasoning/ });
+  assert(await effort.evaluate(el => document.activeElement === el));
+  await click(effort);
+  const low = page.getByRole("option", { name: "Low", exact: true });
+  await low.waitFor();
+  assert.equal(await page.getByRole("option").count(), 1);
+  if (touch) await low.tap();
+  else await page.keyboard.press("Enter");
+  await low.waitFor({ state: "hidden" });
   assert(await save.isEnabled());
   assert.equal(await limit.inputValue(), "6");
   assert.match(await selected.innerText(), /Dedicated/);
@@ -173,7 +189,7 @@ async function verify(browser, width) {
   await click(save);
   await page.getByText("Team model policy saved.").waitFor();
   await page.getByText("2 parallel jobs shared by its teams", { exact: true }).waitFor();
-  assert.deepEqual(puts, [puts[0], { ...puts[0], expected_connection_revision: 8 }]);
+  assert.deepEqual(puts, [puts[0], { ...puts[0], expected_connection_revision: 8, reasoning_effort: "low" }]);
 
   if (touch) await limit.tap();
   else await limit.focus();

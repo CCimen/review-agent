@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 from types import MappingProxyType
-from typing import cast, Protocol
+from typing import Literal, Protocol, cast, get_args
 
 from ..domain.model_connections import MODEL_PROVIDER_IDS
 
@@ -36,9 +36,10 @@ _DEPLOYMENT_ENVIRONMENT_NAMES = (
     "REVIEW_AGENT_REASONING_EFFORT",
 )
 # Hermes configuration reference, validated again by the installed runtime.
-REASONING_EFFORTS = frozenset(
-    {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-)
+ReasoningEffort = Literal[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
+]
+REASONING_EFFORTS: frozenset[str] = frozenset(get_args(ReasoningEffort))
 
 
 class ReviewContractError(ValueError):

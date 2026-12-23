@@ -185,10 +185,26 @@ class GitHubPublicationError(RuntimeError):
         self.retry_at = retry_at
 
 
+def _extends_past_half(data: bytes) -> bool:
+    # Scheduling hint only. The last UTF-8 character or object can be cut.
+    # Never accept a comment or retain a body from an incomplete response.
+    text = data.decode("utf-8", errors="replace")
+    decoder = json.JSONDecoder()
+    cursor = 0
+    try:
+        for _ in range(50):
+            _, cursor = decoder.raw_decode(text, text.index("{", cursor))
+    except (ValueError, RecursionError):
+        return False
+    # At exactly the byte cap we may see only the separator before row 51.
+    return text.find(",", cursor) >= 0
+
+
 class _OversizedCommentPage(GitHubPublicationError):
-    def __init__(self, link: str | None) -> None:
+    def __init__(self, link: str | None, past_half: bool = False) -> None:
         super().__init__("github_response_too_large", operation="list_issue_comments")
         self.link = link
+        self.past_half = past_half
 
 
 class GitHubPublicationAuthorityLost(GitHubPublicationError):
@@ -368,6 +384,7 @@ class GitHubIssueCommentGateway:
         payload: dict[str, object] | None,
         max_bytes: int,
         operation: str,
+        probe_half: bool = False,
     ) -> tuple[object, int, str | None]:
         if not endpoint.startswith("/") or "//" in endpoint:
             raise GitHubPublicationError("invalid_github_endpoint")
@@ -431,7 +448,7 @@ class GitHubIssueCommentGateway:
                 ) from exc
             if len(data) > max_bytes:
                 if operation == "list_issue_comments":
-                    raise _OversizedCommentPage(link_header)
+                    raise _OversizedCommentPage(link_header, probe_half and _extends_past_half(data))
                 raise GitHubPublicationError(
                     "github_response_too_large",
                     operation=operation,
@@ -541,8 +558,8 @@ class GitHubIssueCommentGateway:
         chunks_per_page = page_size // smaller[page_size]
         seen_through = 0
 
-        def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
-            nonlocal remaining, seen_through
+        def fetch(number: int, size: int, *, probe_half: bool = False) -> tuple[list[IssueComment] | None, int]:
+            nonlocal remaining, seen_through, halve_tail
             if remaining == 0:
                 raise GitHubPublicationError(
                     "github_comment_scan_budget_too_small", operation="list_issue_comments"
@@ -556,12 +573,15 @@ class GitHubIssueCommentGateway:
                     payload=None,
                     max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
                     operation="list_issue_comments",
+                    probe_half=probe_half,
                 )
             except _OversizedCommentPage as exc:
                 if size == 1 or not remaining:
                     raise
                 # Preserve discovery even when the response body was capped.
                 link = exc.link
+                if probe_half:
+                    halve_tail = exc.past_half
                 raw = None
                 oversized = True
             else:
@@ -601,7 +621,10 @@ class GitHubIssueCommentGateway:
             small = smaller[size]
             # A full window needs all its chunks. If quarters cannot fit
             # alongside the older pages and boundary recheck, try halves.
-            if newest_first and number < last and size == page_size and 2 <= available < chunks_per_page:
+            if size == page_size and (
+                halve_tail and number == last
+                or newest_first and number < last and 2 <= available < chunks_per_page
+            ):
                 small = size // 2
             count = size // small
             first = (number - 1) * count + 1
@@ -649,6 +672,7 @@ class GitHubIssueCommentGateway:
                 chunks.append(chunk)
             return [item for chunk in reversed(chunks) for item in chunk]
 
+        halve_tail = False
         first_page, last_page = fetch(1, page_size)
         first_page_reads = chunks_per_page if first_page is None else 1
         if newest_first and last_page > 1 and max_pages < 2:
@@ -669,7 +693,16 @@ class GitHubIssueCommentGateway:
             # can otherwise hide the comment that moved from page two to one.
             # A split scan must fit the recheck in the original request budget.
             recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
-            if page == 1 and (first_page is None or not recheck):
+            # Reserve one read for every older page, including the recheck.
+            # With only two reads left for the tail, skip the full-size probe.
+            # With three, an overflow spanning >50 comments needs both halves;
+            # a shorter one needs quarters because its first half is too big.
+            tail = newest_first and page == last_page and page > 1 and first_page is not None
+            available = remaining - (page - 1)
+            if tail and available == 2:
+                halve_tail = True
+                items, last = None, last_page
+            elif page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page
             elif (
                 newest_first and 1 < page < last_page
@@ -679,7 +712,7 @@ class GitHubIssueCommentGateway:
                 # recheck page one after splitting the interior windows.
                 items, last = None, last_page
             else:
-                items, last = fetch(page, page_size)
+                items, last = fetch(page, page_size, probe_half=tail and available == 3)
                 if newest_first and (last < page or last > last_page or items == []):
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             if items is None:
@@ -688,6 +721,8 @@ class GitHubIssueCommentGateway:
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
                 items = split(page, page_size, last, reserved)
+                if tail and not items:
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
             comments.extend(reversed(items) if newest_first else items)
             if not newest_first and (
                 len(items) < page_size or (not remaining and last == page)

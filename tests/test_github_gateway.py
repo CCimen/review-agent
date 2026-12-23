@@ -423,17 +423,23 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertEqual([item.comment_id for item in comments], list(range(135, 1, -1)))
 
     def test_summary_can_overflow_the_last_comment_page_before_continuation(self) -> None:
-        items = [{"id": i, "body": "x" * 25_000 if i > 500 else "", "user": {}} for i in range(1, 580)]
-        opener = Mock(spec=urllib.request.OpenerDirector)
-        opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
-        gateway = GitHubIssueCommentGateway("token", opener=opener)
-        for total in (579, 580):
-            if total == 580:
-                items.append({"id": total, "body": "s" * 40_000, "user": {}})
-            opener.open.reset_mock()
-            comments = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
-            self.assertEqual([item.comment_id for item in comments], list(range(total, 0, -1)))
-            self.assertLessEqual(opener.open.call_count, 10)
+        # Short replies, then a tail that crosses the byte cap on posting.
+        for short, count, size in ((500, 79, 25_000), (600, 79, 25_000), (600, 32, 61_500), (700, 79, 25_000)):
+            with self.subTest(short=short, count=count):
+                items = [
+                    {"id": i, "body": "x" * size if i > short else "", "user": {}}
+                    for i in range(1, short + count + 1)
+                ]
+                opener = Mock(spec=urllib.request.OpenerDirector)
+                opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
+                gateway = GitHubIssueCommentGateway("token", opener=opener)
+                for summary in (False, True):
+                    if summary:
+                        items.append({"id": len(items) + 1, "body": "s" * 40_000, "user": {}})
+                    opener.open.reset_mock()
+                    comments = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
+                    self.assertEqual([item.comment_id for item in comments], list(range(len(items), 0, -1)))
+                    self.assertLessEqual(opener.open.call_count, 10)
 
     def test_summary_after_two_oversized_pages_leaves_room_to_scan_for_a_continuation(self) -> None:
         body = "x" * 25_000

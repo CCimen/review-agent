@@ -13,6 +13,7 @@ from starlette.types import Message, Receive, Scope, Send
 from cryptography.fernet import Fernet
 
 from tests import test_admin_api
+from review_agent.console.accounts import RegistrationPolicy
 from review_agent.console.email import SMTPSettings
 
 
@@ -429,6 +430,11 @@ class RegistrationAPITests(unittest.TestCase):
     def test_public_response_finishes_before_email_delivery(self) -> None:
         self.enable_registration()
         events: list[str] = []
+        allows = RegistrationPolicy.allows
+
+        def check_recipient(policy: RegistrationPolicy, email: str) -> bool:
+            events.append(f"checked {email}")
+            return allows(policy, email)
 
         async def observed_app(scope: Scope, receive: Receive, send: Send) -> None:
             async def observe(message: Message) -> None:
@@ -437,20 +443,24 @@ class RegistrationAPITests(unittest.TestCase):
                     events.append("response sent")
             await self.fixture.app(scope, receive, observe)
 
-        async def submit() -> int:
+        async def submit(email: str) -> int:
             async with httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=observed_app),
                 base_url=test_admin_api.ORIGIN,
                 headers={"Origin": test_admin_api.ORIGIN},
             ) as client:
-                response = await client.post("/api/auth/register", json={"email": "staff@example.org"})
+                response = await client.post("/api/auth/register", json={"email": email})
                 return response.status_code
 
         sender = self.smtp.return_value.__enter__.return_value.send_message
         sender.side_effect = lambda _message: events.append("email sent")
         assert self.client.portal is not None
-        self.assertEqual(self.client.portal.call(submit), 202)
-        self.assertEqual(events, ["response sent", "email sent"])
+        with patch.object(RegistrationPolicy, "allows", check_recipient):
+            self.assertEqual(self.client.portal.call(submit, "staff@example.org"), 202)
+            self.assertEqual(events, ["response sent", "checked staff@example.org", "email sent"])
+            events.clear()
+            self.assertEqual(self.client.portal.call(submit, "blocked@example.com"), 202)
+            self.assertEqual(events, ["response sent", "checked blocked@example.com"])
 
     def test_delivery_failure_and_resends_preserve_limits_and_replace_old_links(
         self,

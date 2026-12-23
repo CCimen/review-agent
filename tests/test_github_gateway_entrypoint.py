@@ -37,6 +37,7 @@ from review_agent.github.publication_gateway import (  # noqa: E402
     ReviewPublicationGateway,
 )
 from review_agent.github.publication import (  # noqa: E402
+    GitHubPublicationError,
     InlineReviewComment,
     IssueComment,
     PullRequestReview,
@@ -410,6 +411,24 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.assertIsNone(request.lease_owner)
         self.assertIsNone(request.lease_generation)
         self.assertEqual(request.operation, "list_issue_comments")
+
+    def test_publication_comments_preserve_unicode_within_the_byte_limit(self) -> None:
+        gateway = ReviewGitHubGatewayClient(self.base_url).for_posted_publication(
+            publication_id=71
+        )
+        comment = IssueComment(81, "å🙂" * 100 + "\ud800", "review-agent[bot]")
+        self.publication_gateway.execute.return_value = [comment]
+        with patch.object(gateway_client, "_MAX_PUBLICATION_RESPONSE_BYTES", 1024):
+            self.assertEqual(
+                gateway.list_issue_comments("CCimen/review-agent", 42), [comment]
+            )
+            self.publication_gateway.execute.return_value = [
+                comment, IssueComment(82, comment.body, comment.author_login)
+            ]
+            with self.assertRaisesRegex(
+                GitHubPublicationError, "github_gateway_invalid_response"
+            ):
+                gateway.list_issue_comments("CCimen/review-agent", 42)
 
     def test_publication_operations_round_trip_through_http_codec(self) -> None:
         client = ReviewGitHubGatewayClient(self.base_url)

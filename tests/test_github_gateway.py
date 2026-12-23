@@ -354,6 +354,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             (150, 101, 150, large, 4), (100, 1, 100, large, 5), (12, 1, 12, "界" * 61_500, 7),
             (101, 1, 101, large, 6), (135, 1, 135, large, 8), (136, 1, 136, large, 8),
             (200, 1, 200, "x" * 25_000, 10), (100, 26, 50, "界" * 40_000, 10),
+            (501, 101, 200, "x" * 25_000, 10),
         )
         for total, start, end, body, requests in cases:
             items = [
@@ -361,7 +362,10 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 for i in range(1, total + 1)
             ]
             for newest in (False, True):
-                budget = requests + int(start > 100 and newest)
+                budget = min(
+                    requests + int(start > 100 and newest),
+                    publication_module.PUBLICATION_REQUEST_MAX_PAGES,
+                )
                 with self.subTest(start=start, newest=newest, total=total):
                     opener = Mock(spec=urllib.request.OpenerDirector)
                     opener.open.side_effect = lambda request, **_: self.comment_page(request, items)

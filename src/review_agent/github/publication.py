@@ -636,6 +636,7 @@ class GitHubIssueCommentGateway:
             return [item for chunk in reversed(chunks) for item in chunk]
 
         first_page, last_page = fetch(1, page_size)
+        first_page_reads = chunks_per_page if first_page is None else 1
         if newest_first and last_page > 1 and max_pages < 2:
             raise GitHubPublicationError("github_comment_scan_budget_too_small")
         lowest = 1
@@ -657,11 +658,11 @@ class GitHubIssueCommentGateway:
             if page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page
             elif (
-                newest_first and first_page is None and 1 < page < last_page
-                and remaining == page * chunks_per_page
+                newest_first and 1 < page < last_page
+                and remaining == (page - 1) * chunks_per_page + first_page_reads
             ):
-                # Save the probe so every full window fits if the next one
-                # also exceeds the byte limit.
+                # A full-size probe could spend the last read needed to
+                # recheck page one after splitting the interior windows.
                 items, last = None, last_page
             else:
                 items, last = fetch(page, page_size)
@@ -670,9 +671,8 @@ class GitHubIssueCommentGateway:
             if items is None:
                 split_tail = True
                 reserved = page - lowest if newest_first else 0
-                if reserved and lowest == 1 and first_page is None:
-                    # The first page is already known to need splitting.
-                    reserved += chunks_per_page - 1
+                if reserved and lowest == 1:
+                    reserved += first_page_reads - 1
                 items = split(page, page_size, last, reserved)
             comments.extend(reversed(items) if newest_first else items)
             if not newest_first and (

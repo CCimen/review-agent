@@ -1185,6 +1185,9 @@ def fail_run(
         raise ReviewRunNotFound("review run does not exist")
     if run.status is not ReviewStatus.RUNNING:
         raise InvalidReviewTransition("only an active review run can fail")
+    # Closing a PR or returning it to draft cancels an ineligible docs run.
+    # This is expected, even if the PR reopens before a publisher can see it.
+    suppressed = run.purpose is ReviewPurpose.DOCUMENTATION and code == failure_codes.DOCUMENTATION_INELIGIBLE
     with connection.cursor(row_factory=class_row(_ReviewRunRow)) as cursor:
         row = cursor.execute(
             f"""
@@ -1193,8 +1196,9 @@ def fail_run(
                 failure_detail = %s,
                 findings_count = %s, completed_at = statement_timestamp(),
                 last_heartbeat_at = statement_timestamp(),
-                failure_status_delivery_status = 'pending',
-                failure_status_delivery_available_at = statement_timestamp()
+                failure_status_delivery_status = %s,
+                failure_status_delivery_available_at = CASE WHEN NOT %s THEN statement_timestamp() END,
+                failure_status_delivery_completed_at = CASE WHEN %s THEN statement_timestamp() END
             WHERE id = %s AND status = 'running'
             RETURNING {_RUN_COLUMNS}
             """,
@@ -1202,6 +1206,9 @@ def fail_run(
                 code,
                 failure_codes.failure_detail(failure_detail),
                 findings_count,
+                FailureStatusDelivery.SUPPRESSED.value if suppressed else FailureStatusDelivery.PENDING.value,
+                suppressed,
+                suppressed,
                 run_id,
             ),
         ).fetchone()

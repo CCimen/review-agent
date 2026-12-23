@@ -86,7 +86,8 @@ Activity and Pull requests share state, PR number and repository filters.
 Those filters affect the list, while the top figures describe the team and
 purpose. Paging moves focus to the results. Keep wide comparison tables on
 desktop. With less room use Astryx List for activity and usage and combine
-related information in a single column for pull requests and repositories. Measure the available panel as the navigation rail changes.
+related information in a single column for pull requests, repositories, teams
+and membership. Measure the available panel as the navigation rail changes.
 
 Keep bounded page content aligned with the start of the console body on wide
 screens. Operational settings pair section descriptions with one column of controls,
@@ -104,6 +105,13 @@ scope in the page introduction.
 Application integrations share Settings navigation with users and roles. State
 the platform scope, distinguish aggregate and published-content grants, and show
 expiry and revocation without an editable permission matrix.
+
+Keep model policy drafts isolated to the team and the current access context.
+Compare original, saved and draft values when a refresh detects a conflict.
+Require a separate save after resolving it. Confirm before leaving with unsaved
+changes. State capacity in parallel jobs because one review can use several jobs.
+Keep account credentials out of the model picker. A provider change clears the
+model name and requires a new selection or an exact name.
 
 Use Astryx motion for controls, dialogs and disclosures. The only extra animation
 is a brief confirmation fade when motion is allowed. Keep focus and error text

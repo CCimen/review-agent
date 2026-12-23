@@ -426,6 +426,16 @@ Review Agent owns permission checks, assignment, scheduling and audit; Hermes
 owns authentication, credential refresh and provider calls. The browser never
 receives OAuth access or refresh tokens.
 
+In **Teams → Model and account**, maintainers can inherit the deployment
+model or choose a model and reasoning level allowed by the connection.
+Admins can also set the team's limit on parallel jobs. A review can use
+more than one job. Queued and running reviews keep their model.
+
+If the saved policy changes while editing, compare the original, saved
+and draft values. **Keep my changes** reapplies edited fields to the latest
+policy for inspection. Select **Save model policy** to commit the result.
+**Use saved values** discards the draft.
+
 ### Enable provider control
 
 Include `compose.providers.yaml` after `compose.admin.yaml`, set a separate

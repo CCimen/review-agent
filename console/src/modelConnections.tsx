@@ -33,7 +33,13 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { TeamPage } from "./api";
 import { read, write } from "./api";
 import type { components } from "./api.generated";
-import { ModelField } from "./modelField";
+import {
+  ModelField,
+  defaultProvider,
+  effortOptions,
+  providerOptions,
+  providerNames,
+} from "./modelField";
 import { ConnectionQuota } from "./modelQuota";
 import { ScopedLink as Link, useScope } from "./scope";
 import { ConfirmAction } from "./teams";
@@ -46,10 +52,6 @@ type ProviderModel = components["schemas"]["ProviderModel"];
 type ModelLogin = components["schemas"]["ModelLogin"];
 type Runtime = components["schemas"]["ConnectionRuntime"];
 
-const providerNames = {
-  "openai-codex": "OpenAI Codex",
-  anthropic: "Anthropic",
-};
 const stateNames: Record<Connection["state"], string> = {
   enabled: "Enabled",
   disabled: "Paused",
@@ -57,16 +59,6 @@ const stateNames: Record<Connection["state"], string> = {
   needs_attention: "Needs attention",
   retired: "Retired",
 };
-const effortChoices = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-];
 
 function useConnectionRefresh() {
   const client = useQueryClient();
@@ -186,7 +178,7 @@ function ConnectionEditor({
 
       <NumberInput
         isIntegerOnly
-        label={"Maximum concurrent reviews"}
+        label={"Maximum concurrent jobs"}
         isRequired={true}
         min={1}
         max={2147483647}
@@ -223,8 +215,7 @@ function ConnectionEditor({
             A platform operator provisions each runtime and its private
             credential storage first.
           </Text>
-          {runtimes.data &&
-          !runtimes.data.some((key) => key !== "shared") ? (
+          {runtimes.data && !runtimes.data.some((key) => key !== "shared") ? (
             <Text as="p">
               No additional runtime is configured.{" "}
               <AstryxLink
@@ -248,9 +239,7 @@ function ConnectionEditor({
             } satisfies InputHTMLAttributes<HTMLInputElement>)}
           />
 
-          {teamSearch.trim().length >= 2 ? (
-            <Freshness query={teams} />
-          ) : null}
+          {teamSearch.trim().length >= 2 ? <Freshness query={teams} /> : null}
           <Selector
             label={"Connection owner"}
             options={[
@@ -285,28 +274,23 @@ function ConnectionEditor({
       ) : null}
       <Heading level={3}>Allowed team choices</Heading>
       <Text as="p">
-        Teams may inherit the deployment model or choose one of these models
-        and reasoning levels.
+        Teams may inherit the deployment model or choose one of these models and
+        reasoning levels.
       </Text>
       <VStack gap={4}>
         {choices.map((choice, index) => (
           <fieldset key={index}>
             <VStack gap={4}>
               <legend>Model {index + 1}</legend>
-              <Grid
-                gap={4}
-                columns={{ minWidth: 240, max: 4, repeat: "fit" }}
-              >
+              <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
                 <Selector
                   label={"Provider"}
-                  options={[
-                    { value: "openai-codex", label: "OpenAI Codex" },
-                    { value: "anthropic", label: "Anthropic" },
-                  ]}
+                  options={providerOptions}
                   value={choice.provider}
                   onChange={(value) =>
                     updateChoice(index, {
                       provider: value as ModelChoice["provider"],
+                      model: value === choice.provider ? choice.model : "",
                     })
                   }
                 />
@@ -326,25 +310,25 @@ function ConnectionEditor({
                   }
                 />
               </Grid>
-              <VStack gap={4}>
-                {effortChoices.map((effort) => (
-                  <VStack gap={2} key={effort}>
-                    <CheckboxInput
-                      label={effort}
-                      value={choice.reasoning_efforts.includes(effort)}
-                      onChange={(value) =>
-                        updateChoice(index, {
-                          reasoning_efforts: value
-                            ? [...choice.reasoning_efforts, effort]
-                            : choice.reasoning_efforts.filter(
-                                (value) => value !== effort,
-                              ),
-                        })
-                      }
-                    />
-                  </VStack>
+              <Text weight="medium">Allowed reasoning levels</Text>
+              <Grid columns={{ minWidth: 134, max: 4, repeat: "fit" }} gap={3}>
+                {effortOptions.map(({ value: effort, label }) => (
+                  <CheckboxInput
+                    key={effort}
+                    label={label}
+                    value={choice.reasoning_efforts.includes(effort)}
+                    onChange={(value) =>
+                      updateChoice(index, {
+                        reasoning_efforts: value
+                          ? [...choice.reasoning_efforts, effort]
+                          : choice.reasoning_efforts.filter(
+                              (value) => value !== effort,
+                            ),
+                      })
+                    }
+                  />
                 ))}
-              </VStack>
+              </Grid>
               <Button
                 label={"Remove model"}
                 variant="secondary"
@@ -368,7 +352,10 @@ function ConnectionEditor({
           setChoices((items) => [
             ...items,
             {
-              provider: "openai-codex",
+              provider:
+                items.at(-1)?.provider ??
+                connection?.accounts[0]?.provider ??
+                defaultProvider,
               model: "",
               reasoning_efforts: ["high"],
             },
@@ -400,7 +387,8 @@ function ConnectionEditor({
           save.isPending ||
           (!connection && !runtimeKey) ||
           choices.some(
-            (choice) => choice.model === "" || choice.reasoning_efforts.length === 0,
+            (choice) =>
+              choice.model === "" || choice.reasoning_efforts.length === 0,
           )
         }
       />
@@ -749,7 +737,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
           <MetadataListItem label="Status">
             {stateNames[connection.state]}
           </MetadataListItem>
-          <MetadataListItem label="Concurrent reviews">
+          <MetadataListItem label="Concurrent jobs">
             {connection.max_concurrency}
           </MetadataListItem>
           {connection.queued_jobs !== null && (

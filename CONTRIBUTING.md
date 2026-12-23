@@ -57,6 +57,7 @@ docker run --detach --name review-agent-dev-db --publish 127.0.0.1:55432:5432 \
 
 export PYTHONPATH=src
 export REVIEW_AGENT_ADMIN_PUBLIC_URL=http://127.0.0.1:5173
+export REVIEW_AGENT_MODEL=demo-model
 export REVIEW_AGENT_RUNTIME_DATABASE_URL=postgresql://review_agent_runtime:local-runtime-password@127.0.0.1:55432/postgres
 
 REVIEW_AGENT_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/postgres \
@@ -66,6 +67,10 @@ export REVIEW_AGENT_DATABASE_URL=$REVIEW_AGENT_RUNTIME_DATABASE_URL
 python3 -m review_agent.console.auth --email admin@example.com
 uvicorn review_agent.console.app:app_from_environment --factory --port 8090
 ```
+
+The placeholder model lets you open Settings without a connected account. To run
+reviews, select a supported provider (`openai-codex` or `anthropic`), connect
+its account and configure an exact model name available to that account.
 
 Only `database prepare` receives the owner URL. The account command and the API
 connect as the restricted runtime role, as `review-admin` does in

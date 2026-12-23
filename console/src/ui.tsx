@@ -16,7 +16,11 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Check, Copy as CopyIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams, type SetURLSearchParams } from "react-router-dom";
+import {
+  useSearchParams,
+  type NavigateOptions,
+  type SetURLSearchParams,
+} from "react-router-dom";
 import { APIError } from "./api";
 
 export function dateTimeValue(date: Date): ISODateTimeString {
@@ -115,7 +119,7 @@ export function reportFilters(params: URLSearchParams, setParams: SetURLSearchPa
       : { days: String(days) };
   const update = (
     values: Record<string, string>,
-    options?: { replace?: boolean; preventScrollReset?: boolean },
+    options?: NavigateOptions,
   ) => {
     const next = new URLSearchParams(params);
     next.delete("before_id");

@@ -2647,12 +2647,22 @@ dates (UTC)**. Both selected dates are included. Sort by requests, recorded
 tokens or published reviews. **Refresh** updates the current report on demand.
 Maintainers, global viewers and integration credentials cannot read it.
 
+In **Teams**, choose **Current team** to group usage by the repository's owner
+today. Choose **At request time** to keep earlier usage with the team recorded
+when each request was accepted. This view shows current team names, groups
+missing records under **Unknown team at admission** and has no drilldown links.
+
+The team filter always selects repositories the team owns today. After a
+transfer, the new owner's report can include requests from the previous team.
+Choose **Show all teams** to remove that filter and compare historical usage
+across teams. Other filters stay in place.
+
 Choosing a GitHub user filters every grouping until cleared. **Reset filters**
 keeps the team and returns to the last 30 days. To compare individual pull
-requests, follow the repository link. It keeps the exact reporting period
-and includes all requesters. Review quality also accepts a paired `start`
-and `end` with time zone offsets for the report. The feedback inbox is separate
-from that period.
+requests, open a repository in **Repositories** and choose **View pull requests**.
+The link keeps the exact reporting period and includes all requesters. Review
+quality also accepts a paired `start` and `end` with time zone offsets for the
+report. The feedback inbox is separate from that period.
 
 - Requests are selected by start time (`[start, end)`). Each accepted request
   counts once; ignored triggers and duplicate deliveries add nothing. Published
@@ -2662,9 +2672,8 @@ from that period.
 - Totals cover all matching groups before pagination. Repository and user counts
   are distinct within the scope, so do not sum them across groups. Requests
   without a saved login form an explicit unknown group.
-- Team attribution follows current repository ownership: a transfer moves the
-  repository's retained usage. Logins are grouped case-insensitively; a renamed
-  GitHub account can appear under several logins.
+- Logins are grouped case-insensitively. A renamed GitHub account can appear
+  under several logins.
 
 ## Audit log
 
@@ -3026,7 +3035,7 @@ ones.
 | --- | --- | --- |
 | `GET /api/version` | Signed-in users | Release version and full source revision. |
 | `GET /api/overview` | Team reader or global role | Lifetime and period totals, UTC daily publications, publication latency, recent failure reasons, workers and capacity. |
-| `GET /api/usage` | Owner or admin | Grouped usage and totals. Supports `team_id`, `repository`, case-insensitive exact `requester`, `days` or `start`/`end`, `dimension=team\|repository\|requester`, `sort=requests\|total_tokens\|published_requests`, literal `search`, `limit` and `offset`. |
+| `GET /api/usage` | Owner or admin | Grouped usage and totals. Supports `team_id`, `repository`, case-insensitive exact `requester`, `days` or `start`/`end`, `dimension=team\|admission_team\|repository\|requester`, `sort=requests\|total_tokens\|published_requests`, literal `search`, `limit` and `offset`. |
 | `GET /api/repositories` | Team reader or global role | Paginated repositories with documentation modes, `total` and aggregate `totals`. |
 | `GET /api/pull-requests` | Team reader or global role | Paginated PR groups with matching and lifetime request counts and the latest matching request. |
 | `GET /api/history` | Team reader or global role | Paginated requests, `total` before the cursor, token usage and quota waits. |

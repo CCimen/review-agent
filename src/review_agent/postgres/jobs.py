@@ -915,17 +915,6 @@ def finish_model_execution(
     )
 
 
-def active_model_executions(
-    connection: psycopg.Connection[TupleRow], *, connection_id: int
-) -> int:
-    row = connection.execute(
-        "SELECT count(*) FROM review_agent.model_executions WHERE connection_id = %s AND finished_at IS NULL",
-        (connection_id,),
-    ).fetchone()
-    assert row is not None
-    return int(row[0])
-
-
 def heartbeat_job(
     connection: psycopg.Connection[TupleRow],
     *,

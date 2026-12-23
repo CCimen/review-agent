@@ -185,7 +185,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         ) -> None:
             with self.fixture.runtime.transaction() as connection:
                 self.reserved_at_registration.append(
-                    jobs.active_model_executions(connection, connection_id=1)
+                    self.fixture.shared_reservations(connection)
                 )
             register(job_id, lease_generation, window)
 
@@ -264,9 +264,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 self.session.job_id, self.session.lease_generation
             )
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 0
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
         response = await self.client.post(
             MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
         )
@@ -316,9 +314,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 400)
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 0
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
 
     async def test_cancelled_native_handler_retains_execution_reservation(self) -> None:
         self.cancel_handler = True
@@ -328,9 +324,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(self.calls, 1)
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 1
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 1)
         # Cancellation does not prove inference stopped, so its tools keep the window.
         self.assertEqual(
             review_tool_runtime.execution_window(
@@ -352,9 +346,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         # The tool call succeeded, so the 500 is the handler's own failure.
         self.assertEqual(self.windows_seen, [self.window])
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 1
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 1)
         # An unexpected failure does not prove inference stopped either.
         self.assertEqual(
             review_tool_runtime.execution_window(
@@ -376,9 +368,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 self.session.job_id, self.session.lease_generation
             )
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 0
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
 
     async def test_unrecorded_completion_keeps_the_reservation_and_drops_the_window(
         self,
@@ -414,9 +404,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 self.session.job_id, self.session.lease_generation
             )
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 1
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 1)
 
     async def test_unresolved_model_window_admits_nothing(self) -> None:
         self.resolve_window.side_effect = hermes_window.ModelWindowError(
@@ -428,9 +416,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 503)
         self.assertEqual(self.calls, 0)
         with self.fixture.runtime.transaction() as connection:
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 0
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
         with self.assertRaises(review_tool_runtime.ToolInputError):
             review_tool_runtime.execution_window(
                 self.session.job_id, self.session.lease_generation
@@ -450,9 +436,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             current = jobs.get_job(connection, self.session.job_id)
             self.assertEqual(current.status, jobs.ReviewJobStatus.QUEUED)
             self.assertEqual(current.attempt_count, 0)
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 0
-            )
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
 
     async def test_exhausted_account_waits_without_attempts_until_fresh_quota_allows_work(
         self,
@@ -500,9 +484,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 )
                 assert detail is not None
                 self.assertIsNotNone(detail.item.quota_wait_until)
-                self.assertEqual(
-                    jobs.active_model_executions(connection, connection_id=1), 0
-                )
+                self.assertEqual(self.fixture.shared_reservations(connection), 0)
                 self.assertIsNone(
                     self.fixture.claim_job(
                         connection,

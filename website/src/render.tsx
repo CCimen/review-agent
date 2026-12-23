@@ -34,7 +34,8 @@ function inspectPage(page: Page, html: string) {
       if (inArticle && id && ['h2', 'h3'].includes(node.tagName)) {
         const heading = page.headings!.find(heading => heading.id === id)!;
         sections.push({u: base + page.url, h: '#' + id, page: page.title, title: heading.title, text: ''});
-        return;
+        // Check links in the heading without copying its title into the excerpt.
+        inArticle = false;
       }
     }
     if ('childNodes' in node) for (const child of node.childNodes) visit(child, inArticle);

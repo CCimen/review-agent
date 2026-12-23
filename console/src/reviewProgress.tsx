@@ -24,13 +24,18 @@ const phaseLabels: Record<string, string> = {
   publishing: "Preparing publication",
 };
 
+// Documentation evidence describes the selected scope independently of code diffs.
+function incompleteCodeCoverage(item: HistoryItem) {
+  return item.purpose === "code" && item.coverage.state !== "complete";
+}
+
 /** The status dot hue for a request, shared by every place a state is named
  *  so a list row and the reader agree on what "Incomplete" looks like. */
 export function reviewStateTone(
   item: HistoryItem,
 ): "success" | "warning" | "error" | "accent" | "neutral" {
   if (item.state === "published")
-    return item.coverage.state === "complete" ? "success" : "warning";
+    return incompleteCodeCoverage(item) ? "warning" : "success";
   if (item.state === "stalled") return "warning";
   if (item.state === "failed") return "error";
   if (item.state === "running" || item.state === "publishing") return "accent";
@@ -38,7 +43,7 @@ export function reviewStateTone(
 }
 
 export function reviewStateLabel(item: HistoryItem): string {
-  if (item.state === "published" && item.coverage.state !== "complete")
+  if (item.state === "published" && incompleteCodeCoverage(item))
     return "Incomplete";
   if (item.state === "publishing" && item.next_attempt_at)
     return "Waiting to publish";
@@ -85,7 +90,7 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
       break;
     case "published":
       detail =
-        item.coverage.state === "complete"
+        !incompleteCodeCoverage(item)
           ? null
           : item.coverage.changed_files_reported === null
             ? "Coverage was not established"

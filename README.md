@@ -23,6 +23,11 @@ which parts are code and which are the model.
 
 ## Start here
 
+**Try the console.** With Node.js 24 and a checkout, open the
+[interactive Activity preview](console/preview/README.md) with sample data.
+It runs locally without PostgreSQL, GitHub credentials or a model account.
+For a writable console, follow the [local setup](CONTRIBUTING.md#run-the-console-locally).
+
 **Request a review.** If Review Agent already serves your repository, add a new
 top-level comment to an open pull request whose branch is in the same
 repository:
@@ -38,7 +43,8 @@ reviews. Others can be allowed per repository in the console. The
 **Run it for your organization.** Register the GitHub App, deploy the service
 with the App's credentials, then install the App and approve the installation.
 [Getting started](docs/GETTING_STARTED.md) walks through that order and the two
-ways repositories are enabled.
+ways repositories are enabled. On an existing installation, start with
+[backup and upgrade](docs/DEPLOYMENT.md#upgrade-and-roll-back-production).
 
 **Assess it.** The [security model](docs/SECURITY.md) covers trust boundaries
 and data handling, and [Capabilities](docs/ROADMAP.md) lists what is and is not

@@ -10,7 +10,8 @@ stack. The separate API reference retains its bundled IBM Plex assets.
 mobile drawer. Page content starts beside the rail and stops growing at 1440 CSS
 pixels. The page scrolls normally so route scroll restoration and review anchors
 retain their existing behavior. Search, team context, account access, and build
-status stay available from the shell.
+status stay available from the shell. Keep focused controls and anchor targets
+below the mobile header.
 
 Use `xds` MCP to inspect components, templates, and best practices before adding
 new UI. The Login Card and Settings Form templates supply the login and settings
@@ -73,8 +74,11 @@ Use rolling periods or select whole UTC dates in Usage. The last selected date
 is included. An exact link can also start or end partway through a day.
 Keep its original instants until the reader changes the reporting period.
 Requests count by start time. Their outcomes and recorded attempts can change
-later. Team attribution uses current ownership. Statistics measures publications
-and tokens at event time.
+later. In Teams, compare current ownership with the team recorded when each
+request was accepted. Missing team records stay unknown. Both views filter
+repositories by their current owner. Historical rows are aggregates and never
+link to a team’s present repositories. Statistics measures publications and
+tokens at event time.
 
 The URL carries the team, reporting period and review purpose. Reset in Usage
 clears the filters and returns to 30 days within the current team. Opening a
@@ -85,9 +89,10 @@ clear that Pull requests includes all requesters.
 Activity and Pull requests share state, PR number and repository filters.
 Those filters affect the list, while the top figures describe the team and
 purpose. Paging moves focus to the results. Keep wide comparison tables on
-desktop. With less room use Astryx List for activity and usage and combine
-related information in a single column for pull requests, repositories, teams
-and membership. Measure the available panel as the navigation rail changes.
+desktop. With less room use Astryx List for activity, usage and service starts.
+Combine related information in a single column for pull requests, repositories,
+teams and membership. Account for text size and the available panel width as
+the navigation rail changes.
 
 Keep bounded page content aligned with the start of the console body on wide
 screens. Operational settings pair section descriptions with one column of controls,

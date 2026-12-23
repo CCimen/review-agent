@@ -21,6 +21,17 @@ from review_agent.postgres.migrations import runner  # noqa: E402
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 
 
+def access_events(
+    connection: psycopg.Connection, installation_id: int
+) -> list[tuple[int, str, bool]]:
+    return connection.execute(
+        """SELECT repository_id, event_kind, enabled
+           FROM review_agent.github_app_repository_access_events
+           WHERE installation_id = %s ORDER BY recorded_at, id""",
+        (installation_id,),
+    ).fetchall()
+
+
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
 class PostgreSQLGitHubAppTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -67,17 +78,14 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                     actor="github-app:installation_repositories",
                     reason="redelivered repository selection",
                 )
-                events = github_app.list_repository_access_events(
-                    connection, access.repository_id
-                )
+                events = access_events(connection, installation.id)
 
         self.assertEqual(access.access_state, github_app.RepositoryAccess.AVAILABLE)
         self.assertFalse(access.enabled)
         self.assertEqual(repeated, access)
         self.assertEqual(access.trigger_mode, github_app.TriggerMode.MANUAL)
         self.assertIsNone(access.profile_key)
-        self.assertEqual(events[0].event_kind, github_app.AccessEvent.GRANTED)
-        self.assertFalse(events[0].enabled)
+        self.assertEqual(events, [(access.repository_id, "granted", False)])
 
     def test_approved_automatic_installation_enables_only_the_verified_repository(
         self,
@@ -462,18 +470,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                 new_after = github_app.get_repository_access_by_provider_id(
                     connection, 9003
                 )
-                first_event_counts = {
-                    repository_id: len(
-                        github_app.list_repository_access_events(
-                            connection, repository_id
-                        )
-                    )
-                    for repository_id in (
-                        retained_after.repository_id,
-                        removed_after.repository_id,
-                        new_after.repository_id,
-                    )
-                }
+                first_events = access_events(connection, installation.id)
                 repeated = github_app.reconcile_selected_installation(
                     connection,
                     definition=definition,
@@ -482,14 +479,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                     actor="operator:ccimen",
                     reason="repair selected installation inventory",
                 )
-                repeated_event_counts = {
-                    repository_id: len(
-                        github_app.list_repository_access_events(
-                            connection, repository_id
-                        )
-                    )
-                    for repository_id in first_event_counts
-                }
+                repeated_events = access_events(connection, installation.id)
 
         self.assertEqual(result.repositories_seen, 2)
         self.assertEqual(result.repositories_removed, 1)
@@ -502,7 +492,9 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         )
         self.assertFalse(new_after.enabled)
         self.assertEqual(new_after.trigger_mode, github_app.TriggerMode.AUTOMATIC)
-        self.assertEqual(first_event_counts, repeated_event_counts)
+        self.assertIn((removed_after.repository_id, "removed", False), first_events)
+        self.assertIn((new_after.repository_id, "granted", False), first_events)
+        self.assertEqual(first_events, repeated_events)
 
     def test_inventory_reconciliation_rejects_another_installation_owner(
         self,
@@ -820,27 +812,17 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                 restored = github_app.get_repository_access(
                     connection, enabled.repository_id
                 )
-                installation_events = github_app.list_installation_events(
-                    connection, installation.id
-                )
+                transitions = connection.execute(
+                    """SELECT previous_status, status
+                       FROM review_agent.github_app_installation_events
+                       WHERE installation_id = %s ORDER BY recorded_at, id""",
+                    (installation.id,),
+                ).fetchall()
 
         self.assertEqual(restored.access_state, github_app.RepositoryAccess.AVAILABLE)
         self.assertFalse(restored.enabled)
         self.assertEqual(
-            tuple(
-                (event.previous_status, event.status)
-                for event in installation_events
-            ),
-            (
-                (
-                    github_app.InstallationStatus.ACTIVE,
-                    github_app.InstallationStatus.SUSPENDED,
-                ),
-                (
-                    github_app.InstallationStatus.SUSPENDED,
-                    github_app.InstallationStatus.ACTIVE,
-                ),
-            ),
+            transitions, [("active", "suspended"), ("suspended", "active")]
         )
 
     def test_enabled_repository_can_be_disabled_and_reenabled(self) -> None:
@@ -883,9 +865,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                     actor="operator:ccimen",
                     reason="resume reviews",
                 )
-                events = github_app.list_repository_access_events(
-                    connection, access.repository_id
-                )
+                events = access_events(connection, installation.id)
 
         self.assertFalse(disabled.enabled)
         self.assertIsNotNone(disabled.disabled_at)
@@ -893,13 +873,13 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertTrue(reenabled.enabled)
         self.assertIsNone(reenabled.disabled_at)
         self.assertEqual(
-            tuple(event.event_kind for event in events),
-            (
-                github_app.AccessEvent.GRANTED,
-                github_app.AccessEvent.ENABLED,
-                github_app.AccessEvent.DISABLED,
-                github_app.AccessEvent.ENABLED,
-            ),
+            events,
+            [
+                (access.repository_id, "granted", False),
+                (access.repository_id, "enabled", True),
+                (access.repository_id, "disabled", False),
+                (access.repository_id, "enabled", True),
+            ],
         )
 
     def test_unavailable_repository_cannot_be_enabled(self) -> None:
@@ -943,9 +923,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                 still_removed = github_app.get_repository_access(
                     connection, access.repository_id
                 )
-                events = github_app.list_repository_access_events(
-                    connection, access.repository_id
-                )
+                events = access_events(connection, installation.id)
                 with self.assertRaisesRegex(
                     github_app.GitHubAppStateError,
                     "repository access is not available",
@@ -963,8 +941,11 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
             still_removed.access_state, github_app.RepositoryAccess.REMOVED
         )
         self.assertEqual(
-            tuple(event.event_kind for event in events),
-            (github_app.AccessEvent.GRANTED, github_app.AccessEvent.REMOVED),
+            events,
+            [
+                (access.repository_id, "granted", False),
+                (access.repository_id, "removed", False),
+            ],
         )
 
     def test_deletion_preserves_when_installation_was_suspended(self) -> None:

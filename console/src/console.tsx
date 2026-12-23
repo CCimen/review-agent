@@ -18,6 +18,7 @@ import {
   SideNavItem,
   SideNavSection,
   useSideNavCollapse,
+  useSideNavRenderMode,
 } from "@astryxdesign/core/SideNav";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -136,6 +137,19 @@ const sections = [
 
 function ExpandedRailContent({ children }: { children: ReactNode }) {
   return useSideNavCollapse().isCollapsed ? null : children;
+}
+
+function ConsoleHeading() {
+  const topBar = useSideNavRenderMode() === "topbar";
+  return (
+    <SideNavHeading
+      heading="Review Agent"
+      subheading={topBar ? undefined : "Operator console"}
+      headingHref="/"
+      as={ScopedAnchor}
+      icon={<GitPullRequest size="1em" aria-hidden="true" />}
+    />
+  );
 }
 
 export function ConsoleLayout({
@@ -286,15 +300,7 @@ export function ConsoleLayout({
           <SideNav
             aria-label="Console sections"
             collapsible
-            header={
-              <SideNavHeading
-                heading="Review Agent"
-                subheading="Operator console"
-                headingHref="/"
-                as={ScopedAnchor}
-                icon={<GitPullRequest {...iconProps} />}
-              />
-            }
+            header={<ConsoleHeading />}
             topContent={
               <ExpandedRailContent>
                 <Section variant="transparent" padding={2}>
@@ -308,7 +314,7 @@ export function ConsoleLayout({
                   <VStack gap={3}>
                     <VStack gap={1}>
                       <Text type="supporting">Deployment</Text>
-                      <Text weight="medium">
+                      <Text weight="medium" maxLines={6}>
                         {typeof window === "undefined"
                           ? "Review Agent"
                           : window.location.hostname}
@@ -327,7 +333,7 @@ export function ConsoleLayout({
                       </VStack>
                     )}
                     <VStack gap={1}>
-                      <AstryxLink as={ScopedAnchor} href="/account">
+                      <AstryxLink as={ScopedAnchor} href="/account" maxLines={6}>
                         {current.email}
                       </AstryxLink>
                       <Text type="supporting">

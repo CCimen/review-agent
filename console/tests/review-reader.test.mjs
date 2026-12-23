@@ -212,6 +212,30 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
   }
 });
 
+test("usage groups by the team at request time without opening its current repositories", async (t) => {
+  const team = [["team", "12", "test-account:owner:0"], { id: 12, name: "Platform", role: "maintainer" }];
+  const entry = "/usage?team_id=12&dimension=admission_team&repository=example/api";
+  const request = await listRequest(t, UsagePage, entry, "usage", [team]);
+  assert.equal(request.searchParams.get("team_id"), "12");
+  assert.equal(request.searchParams.get("dimension"), "admission_team");
+  request.searchParams.delete("team_id");
+  const row = { ...usage.items[0], repository: null };
+  const report = {
+    ...usage, dimension: "admission_team",
+    items: [
+      { ...row, key: "admission_team:8", label: "Payments", team_id: 8 },
+      { ...row, key: "unknown_admission_team", label: "Unknown team at admission" },
+    ],
+  };
+  const html = renderConsolePage(createElement(UsagePage), [
+    team, [["usage", request.searchParams.toString(), "scoped", "test-account:owner:0:12:maintainer"], report],
+  ], entry);
+  assert.match(textContent(html), /currently owned by Platform/);
+  assert.match(html, /Payments/);
+  assert.match(html, /Unknown team at admission/);
+  assert.doesNotMatch(html, /href="\/(usage|history)\?/);
+});
+
 test("usage hides cached private data from global viewers and distinguishes loading from empty", async (t) => {
   const page = { dimension: "repository", sort: "requests", search: "", offset: "0", limit: "25" };
   const params = new URLSearchParams({ days: "30", ...page }).toString();
@@ -929,6 +953,7 @@ test("review destination leads with publication and coverage, preserves filters 
   );
   assert.match(html, /#issuecomment-123/);
   assert.match(html, /Incomplete/);
+  assert.match(textContent(html), /Complete diffs for 213 of 237 changed files/);
   assert.match(html, /Some changes may not have been reviewed/);
   assert.match(html, /46 min 24 s/);
   assert.match(html, /Recorded tokens/);
@@ -1702,6 +1727,9 @@ test("documentation reader distinguishes incomplete assessment and links the rec
   const html = await renderReader(client);
   assert.match(textContent(html), /Documentation review · Request #24/);
   assert.match(html, /Documentation review incomplete/);
+  const rows = textContent(elements(html, "tbody")[0]);
+  assert.match(rows, /Published/);
+  assert.doesNotMatch(rows, /Incomplete|Complete diffs/);
   assert.match(html, /comparison unavailable/);
   assert.match(html, /No model-assisted assessment was used/);
   assert.match(html, /Documentation scope and evidence/);

@@ -969,9 +969,25 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         from review_agent.console import application as console_application
         from review_agent.postgres import jobs
         from review_agent.postgres.team_access import AccessRequest
+        from review_agent.review import contract as review_contract
+        from tests.test_postgres_jobs import TEST_REVIEW_CONTRACT
 
         first_repository = self.repository
-        alice = self.start(pr_number=180, request_suffix="usage-alice")
+        original = console_application.create_team(
+            self.runtime,
+            access=self.admin_access,
+            name="Original",
+            description="",
+            reason="Usage report fixture",
+        )
+        alice = self.start(
+            pr_number=180,
+            request_suffix="usage-alice",
+            resolved_config=review_contract.resolved_config(
+                TEST_REVIEW_CONTRACT,
+                model_route=review_contract.ModelRoute(original.id, 1, 1, 1),
+            ),
+        )
         failed = self.start(pr_number=181, request_suffix="usage-alice-failed")
         self.repository = "other-org/usage-repository"
         self.provider_repository_id = 931
@@ -1028,7 +1044,12 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         start = datetime(2026, 9, 1, tzinfo=timezone.utc)
         end = datetime(2026, 9, 3, tzinfo=timezone.utc)
         # Usage arrives after this request period. It still belongs to these requests.
-        for dimension, groups in (("team", 2), ("repository", 2), ("requester", 3)):
+        for dimension, groups in (
+            ("team", 2),
+            ("admission_team", 2),
+            ("repository", 2),
+            ("requester", 3),
+        ):
             report = console_application.usage(
                 self.runtime,
                 access=self.admin_access,
@@ -1164,7 +1185,30 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         self.assertEqual(
             (beyond.items, beyond.totals.requests, beyond.has_more), ((), 4, False)
         )
-        # Historical usage follows current repository ownership, like console scope.
+        # Current ownership still limits the cohort. One request had a different
+        # team at admission, while the other predates admission metadata.
+        historical = console_application.usage(
+            self.runtime,
+            access=AccessRequest(self.admin_access.user_id, team.id),
+            start=start,
+            end=end,
+            dimension="admission_team",
+            sort="total_tokens",
+        )
+        self.assertEqual(
+            [
+                (row.team_id, row.label, row.requests, row.total_tokens)
+                for row in historical.items
+            ],
+            [
+                (original.id, "Original", 1, 40),
+                (None, "Unknown team at admission", 1, None),
+            ],
+        )
+        for row in historical.items:
+            self.assertIsNone(row.repository)
+            self.assertIsNone(row.requester)
+        # The team grouping follows current ownership.
         with self.runtime.transaction() as connection:
             connection.execute(
                 "INSERT INTO review_agent.team_repositories (repository_id, team_id, assigned_by) "

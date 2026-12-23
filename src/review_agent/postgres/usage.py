@@ -1,4 +1,4 @@
-"""Administrative usage by request period and current repository ownership."""
+"""Administrative usage by request period, within current repository scope."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,7 +13,7 @@ from .history import ReviewUsage
 from .team_access import AccessScope, repository_source
 
 
-UsageDimension = Literal["team", "repository", "requester"]
+UsageDimension = Literal["team", "admission_team", "repository", "requester"]
 UsageSort = Literal["requests", "total_tokens", "published_requests"]
 
 
@@ -53,13 +53,24 @@ class UsageReport:
     has_more: bool
 
 
+# The selected team always scopes current repositories. Attribution is separate:
+# only the admission breakdown uses the team captured with the review subject.
+_CURRENT_TEAM = sql.SQL("""
+    LEFT JOIN review_agent.team_repositories ownership ON ownership.repository_id = repo.id
+    LEFT JOIN review_agent.teams team ON team.id = ownership.team_id
+""")
+_ADMISSION_TEAM = sql.SQL("""
+    JOIN review_agent.review_subjects subject ON subject.id = run.review_subject_id
+    LEFT JOIN review_agent.teams team ON team.id = subject.admission_team_id
+""")
+
 # Restrict the cohort before reading telemetry. Aggregate attempts once per
 # review so retries and review parts cannot multiply requests, publications, or
 # distinct repositories.
 _REQUESTS = sql.SQL("""
     WITH cohort AS MATERIALIZED (
         SELECT run.id, run.status, repo.id AS repository_id,
-            repo.full_name AS repository, ownership.team_id, team.name AS team_name,
+            repo.full_name AS repository, team.id AS team_id, team.name AS team_name,
             lower(nullif(btrim(run.trigger_user), '')) AS requester,
             (pub.posted_at IS NOT NULL) AS published,
             (SELECT coalesce(sum(job.lease_generation), 0)::bigint
@@ -67,8 +78,7 @@ _REQUESTS = sql.SQL("""
         FROM review_agent.review_runs run
         JOIN review_agent.pull_requests pr ON pr.id = run.pull_request_id
         JOIN {repositories} repo ON repo.id = pr.repository_id
-        LEFT JOIN review_agent.team_repositories ownership ON ownership.repository_id = repo.id
-        LEFT JOIN review_agent.teams team ON team.id = ownership.team_id
+        {team_join}
         LEFT JOIN review_agent.publications pub ON pub.review_run_id = run.id
         WHERE run.started_at >= %(start)s AND run.started_at < %(end)s
           AND (%(repository)s::text IS NULL OR lower(repo.full_name) = lower(%(repository)s))
@@ -130,6 +140,13 @@ def usage(
             "NULL::text",
             "NULL::text",
         ),
+        "admission_team": (
+            "coalesce('admission_team:' || team_id::text, 'unknown_admission_team')",
+            "coalesce(team_name, 'Unknown team at admission')",
+            "team_id",
+            "NULL::text",
+            "NULL::text",
+        ),
         "repository": (
             "'repository:' || repository_id::text",
             "repository",
@@ -149,7 +166,10 @@ def usage(
     # this line rebinds the name.
     key, label, team_id, repository_column, requester_column = dimensions[dimension]
     requested_by = requester.lower() if requester else None
-    requests = _REQUESTS.format(repositories=repository_source(scope))
+    requests = _REQUESTS.format(
+        repositories=repository_source(scope),
+        team_join=_ADMISSION_TEAM if dimension == "admission_team" else _CURRENT_TEAM,
+    )
     matching = sql.SQL(
         " FROM requests WHERE position(lower(%(search)s) IN lower({label})) > 0 "
     ).format(label=sql.SQL(label))

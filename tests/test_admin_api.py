@@ -276,9 +276,10 @@ class AdminAPITests(unittest.TestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         self.login("usage-admin@example.com")
-        self.assertEqual(
-            self.client.get("/api/usage?dimension=requester").status_code, 200
-        )
+        for dimension in ("requester", "admission_team"):
+            response = self.client.get(f"/api/usage?dimension={dimension}")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["dimension"], dimension)
         # A session created while privileged must not retain access after demotion.
         with psycopg.connect(DSN) as connection:
             connection.execute(
@@ -286,6 +287,9 @@ class AdminAPITests(unittest.TestCase):
                 (created.json()["id"],),
             )
         self.assertEqual(self.client.get("/api/usage").status_code, 403)
+        self.assertEqual(
+            self.client.get("/api/usage?dimension=admission_team").status_code, 403
+        )
 
     def test_disabling_or_resetting_account_revokes_sessions_and_preserves_last_admin(
         self,

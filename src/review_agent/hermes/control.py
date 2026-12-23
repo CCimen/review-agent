@@ -32,7 +32,8 @@ MAX_RESPONSE_BYTES = 256 * 1024
 MANAGED_REVIEW_PATH = "/v1/review-agent/review"
 TIMEOUT_SECONDS = 20.0
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{22,80}$")
-_PROVIDERS = {"openai-codex", "anthropic"}
+# Only adapters with explicit authentication and quota handling belong here.
+HERMES_PROVIDERS = (ModelProvider.CODEX, ModelProvider.ANTHROPIC)
 
 
 class HermesControlError(RuntimeError):
@@ -459,7 +460,7 @@ class HermesControlClient:
             if not isinstance(raw, dict):
                 continue
             item = cast(dict[object, object], raw)
-            if item.get("id") not in _PROVIDERS:
+            if item.get("id") not in HERMES_PROVIDERS:
                 continue
             provider = str(item["id"])
             status = item.get("status")
@@ -495,9 +496,9 @@ class HermesControlClient:
                 ),
                 expires_at=expires_at,
             )
-        if set(found) != _PROVIDERS:
+        if len(found) != len(HERMES_PROVIDERS):
             raise HermesControlError("Hermes provider status is incomplete")
-        return tuple(found[item] for item in ("openai-codex", "anthropic"))
+        return tuple(found[item] for item in HERMES_PROVIDERS)
 
     def runtime_status(self) -> HermesRuntimeStatus:
         return _runtime_status(self._request("GET", "/api/runtime"))
@@ -516,7 +517,7 @@ class HermesControlClient:
                 raise HermesControlError("Hermes model options are invalid")
             item = cast(dict[object, object], row)
             provider = item.get("slug", item.get("id", item.get("provider")))
-            if provider not in _PROVIDERS:
+            if provider not in HERMES_PROVIDERS:
                 continue
             values = item.get("models")
             if not isinstance(values, list):
@@ -542,6 +543,8 @@ class HermesControlClient:
         return _managed_status(self._request("GET", "/api/managed-runtime"))
 
     def quota(self, provider: ModelProvider, *, refresh: bool = False) -> ManagedQuota:
+        if not any(provider is supported for supported in HERMES_PROVIDERS):
+            raise HermesControlError("unsupported provider for Hermes quota")
         path = f"/api/quota/{provider.value}" + ("?refresh=true" if refresh else "")
         return _managed_quota(self._request("GET", path), provider)
 
@@ -639,11 +642,12 @@ class HermesRuntimeClient:
         return _managed_status(self._get("/v1/review-agent/status"))
 
     def quota(self, provider: ModelProvider, *, refresh: bool = False) -> ManagedQuota:
-        path = (
-            "/v1/review-agent/quota/openai-codex"
-            if provider is ModelProvider.CODEX
-            else "/v1/review-agent/quota/anthropic"
-        )
+        if provider is ModelProvider.CODEX:
+            path = "/v1/review-agent/quota/openai-codex"
+        elif provider is ModelProvider.ANTHROPIC:
+            path = "/v1/review-agent/quota/anthropic"
+        else:
+            raise HermesControlError("unsupported provider for Hermes quota")
         return _managed_quota(self._get(path, refresh=refresh), provider)
 
     def status(self) -> HermesRuntimeStatus:

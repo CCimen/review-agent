@@ -5,6 +5,7 @@ import { Grid, GridSpan } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Link } from "@astryxdesign/core/Link";
 import { List, ListItem } from "@astryxdesign/core/List";
+import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Token } from "@astryxdesign/core/Token";
@@ -24,7 +25,7 @@ import {
   type RefObject,
   type InputHTMLAttributes,
 } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigationType } from "react-router-dom";
 import type { UsageReport, UsageRow } from "./api";
 import { read } from "./api";
 import { ReviewPurposeFilter, selectedReviewPurpose } from "./reviewPurpose";
@@ -45,7 +46,7 @@ import {
 } from "./ui";
 import { useTableLayout } from "./useTableLayout";
 
-const dimensions = [
+const groupings = [
   { value: "team", label: "Teams", noun: "teams", column: "Team" },
   {
     value: "repository",
@@ -107,14 +108,17 @@ export function UsagePage() {
 function UsageContent() {
   const scope = useScope();
   const { params, period, update } = useFilters();
-  const { ref, compact } = useTableLayout(840);
+  const { ref, compact, textScale } = useTableLayout(840);
   const dates = calendarFilter(period, update);
   const searchField = useRef<HTMLInputElement>(null);
   const purpose = selectedReviewPurpose(params.get("purpose"));
-  const grouping =
-    dimensions.find((item) => item.value === params.get("dimension")) ??
-    dimensions[1];
-  const dimension = grouping.value;
+  const requested = params.get("dimension");
+  const historical = requested === "admission_team";
+  const tab = historical ? "team" : requested;
+  const grouping = groupings.find((item) => item.value === tab) ?? groupings[1];
+  const dimension = historical ? "admission_team" : grouping.value;
+  const { state } = useLocation();
+  const navigation = useNavigationType();
   const requestedSort = params.get("sort");
   const sort =
     requestedSort === "total_tokens" || requestedSort === "published_requests"
@@ -166,6 +170,12 @@ function UsageContent() {
   useEffect(() => {
     document.title = "Review Agent · Usage";
   }, []);
+  // Changing team remounts this page. Focus the new tab after navigation,
+  // leaving the browser's back and forward scroll restoration alone.
+  useEffect(() => {
+    if (navigation === "PUSH" && state?.focusUsageTab)
+      document.getElementById(`usage-tab-${grouping.value}`)?.focus();
+  }, [navigation, state, grouping.value]);
 
   function clear(filters: Record<string, string>) {
     update(filters);
@@ -178,8 +188,10 @@ function UsageContent() {
   }
 
   function goToPage(next: number) {
-    update({ offset: next ? String(next) : "" });
-    document.getElementById(`usage-tab-${dimension}`)?.focus();
+    update(
+      { offset: next ? String(next) : "" },
+      { state: { focusUsageTab: true } },
+    );
   }
 
   return (
@@ -198,7 +210,12 @@ function UsageContent() {
           )}
         </HStack>
       </HStack>
-      <Grid columns={compact ? 2 : 4} maxWidth={840} gap={3} align="end">
+      <Grid
+        columns={{ minWidth: 136 * textScale, max: compact ? 2 : 4 }}
+        maxWidth={840 * textScale}
+        gap={3}
+        align="end"
+      >
         <Period
           period={period}
           showDates={!dates.value}
@@ -208,10 +225,10 @@ function UsageContent() {
           value={purpose}
           onChange={(value) => update({ purpose: value })}
         />
-        <GridSpan columns={2}>
+        <GridSpan columns={compact ? "full" : 2}>
           <DateRangeInput
             label="Custom dates (UTC)"
-            placeholder="Choose a start and end date"
+            placeholder="Start and end"
             width="100%"
             numberOfMonths={compact ? 1 : 2}
             maxRangeSpan={366}
@@ -223,9 +240,11 @@ function UsageContent() {
         <HStack gap={3} wrap="wrap" vAlign="center">
           {scope.teamId && (
             <Button
-              label="All teams"
+              label="Show all teams"
               variant="ghost"
-              onClick={() => clear({ team_id: "", repository: "" })}
+              onClick={() =>
+                update({ team_id: "" }, { state: { focusUsageTab: true } })
+              }
             />
           )}
           {repository && (
@@ -242,7 +261,7 @@ function UsageContent() {
               description="GitHub user filter"
             />
           )}
-          {repository && data && (
+          {repository && data && !historical && (
             <Link
               as={ScopedAnchor}
               href={`/history?${new URLSearchParams({
@@ -262,7 +281,7 @@ function UsageContent() {
         <Grid
           gap={4}
           columns={{
-            minWidth: wideFigures ? 198 : 134,
+            minWidth: (wideFigures ? 198 : 134) * textScale,
             max: compact ? 2 : 4,
             repeat: "fit",
           }}
@@ -290,7 +309,9 @@ function UsageContent() {
               <Stat
                 label="Repositories"
                 value={totals?.repository_count}
-                hint="By current team"
+                hint={
+                  historical ? "Each repository counted once" : "By current team"
+                }
               />
               <Stat
                 label="Known GitHub users"
@@ -338,10 +359,13 @@ function UsageContent() {
               excluded.
             </Text>
             <Text as="p">
-              Teams follow current repository ownership. Moving a repository
-              moves its retained usage to its current team. GitHub users are
-              grouped by login, ignoring letter case. Login changes may appear
-              as separate users.
+              By default, usage follows the repository’s current owner. Select
+              “At request time” to see the team recorded when each request was
+              accepted. Missing team records stay unknown.
+            </Text>
+            <Text as="p">
+              GitHub users are grouped by login, ignoring letter case. Login
+              changes may appear as separate users.
             </Text>
             <Text as="p">
               <Link as={ScopedAnchor} href="/overview">
@@ -356,14 +380,15 @@ function UsageContent() {
       <TabList
         role="tablist"
         aria-label="Group usage by"
-        value={dimension}
+        value={grouping.value}
         onChange={(value) => {
+          if (value === grouping.value) return;
           setDraft("");
           update({ dimension: value, search: "" });
         }}
         hasDivider
       >
-        {dimensions.map((item) => (
+        {groupings.map((item) => (
           <Tab
             key={item.value}
             id={`usage-tab-${item.value}`}
@@ -373,20 +398,43 @@ function UsageContent() {
           />
         ))}
       </TabList>
-      {dimensions.map((item) => (
+      {groupings.map((item) => (
         <section
           key={item.value}
           id={`usage-panel-${item.value}`}
           role="tabpanel"
           aria-labelledby={`usage-tab-${item.value}`}
-          hidden={dimension !== item.value}
+          hidden={grouping.value !== item.value}
           tabIndex={0}
         >
-          {dimension === item.value && (
+          {grouping.value === item.value && (
             <VStack gap={3}>
+              {item.value === "team" && (
+                <VStack gap={2}>
+                  <RadioList
+                    label="Repository ownership"
+                    orientation="horizontal"
+                    value={dimension}
+                    onChange={(value) => update({ dimension: value })}
+                  >
+                    <RadioListItem value="team" label="Current team" />
+                    <RadioListItem
+                      value="admission_team"
+                      label="At request time"
+                    />
+                  </RadioList>
+                  {historical && (
+                    <Text type="supporting" maxLines={8}>
+                      {scope.teamId
+                        ? `Only repositories currently owned by ${scope.team?.name ?? "the selected team"}. Earlier requests may belong to other teams.`
+                        : "Across all teams, each request stays with the team that owned the repository when it was accepted."}
+                    </Text>
+                  )}
+                </VStack>
+              )}
               <Grid
                 gap={3}
-                columns={{ minWidth: 136, max: 3, repeat: "fit" }}
+                columns={{ minWidth: 136 * textScale, max: 3, repeat: "fit" }}
                 align="end"
               >
                 <TextInput
@@ -437,9 +485,15 @@ function UsageContent() {
                   />
                   <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center">
                     <Text type="supporting" role="status">
-                      {number.format(offset + 1)}–
-                      {number.format(offset + data.items.length)} of{" "}
-                      {number.format(data.totals.groups)} {grouping.noun}
+                      {data.totals.groups === 1 ? (
+                        "1 result"
+                      ) : (
+                        <>
+                          {number.format(offset + 1)}–
+                          {number.format(offset + data.items.length)} of{" "}
+                          {number.format(data.totals.groups)} {grouping.noun}
+                        </>
+                      )}
                     </Text>
                     <HStack gap={2}>
                       <Button
@@ -500,12 +554,12 @@ function UsageRows({
   params,
 }: {
   data: UsageReport;
-  grouping: (typeof dimensions)[number];
+  grouping: (typeof groupings)[number];
   compact: boolean;
   offset: number;
   params: URLSearchParams;
 }) {
-  const { value: dimension } = grouping;
+  const { dimension } = data;
   function groupHref(row: UsageRow) {
     const next = new URLSearchParams();
     if (dimension === "team" && row.team_id !== null) {
@@ -548,7 +602,8 @@ function UsageRows({
   const columns: TableColumn<UsageRow>[] = [
     {
       key: "label",
-      header: grouping.column,
+      header:
+        dimension === "admission_team" ? "Team at request time" : grouping.column,
       width: proportional(2, { minWidth: 220 }),
       renderCell: (row) => (
         <VStack gap={1}>
@@ -627,7 +682,9 @@ function GroupName({
       {row.label}
     </Link>
   ) : (
-    <Text weight="medium">{row.label}</Text>
+    <Text weight="medium" maxLines={6}>
+      {row.label}
+    </Text>
   );
 }
 
@@ -654,7 +711,7 @@ function UsageItem({
       description={
         <VStack gap={1}>
           <Text type="supporting">{groupDetails(row, dimension)}</Text>
-          <Text hasTabularNumbers>
+          <Text hasTabularNumbers maxLines={6}>
             {number.format(row.requests)}{" "}
             {row.requests === 1 ? "request" : "requests"} ({share}) ·{" "}
             {row.total_tokens === null

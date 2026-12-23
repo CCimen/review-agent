@@ -149,6 +149,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         pr = self.pull_request(provider_id=934, number=1)
         subject = self.subject(pr, head_character="a")
         run, _ = self.accept_job(pr, subject, request_key="remote-execution")
+        newer = self.subject(pr, head_character="c")
         instance = uuid4()
         with self.runtime.transaction() as connection:
             claimed = self.claim_job(
@@ -156,6 +157,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             )
             self.assertIsNotNone(claimed)
             session = jobs.WorkerLeaseSession(claimed.id, claimed.lease_generation)
+        with self.runtime.transaction() as connection:
             jobs.begin_model_execution(
                 connection,
                 session=session,
@@ -167,6 +169,19 @@ class PostgreSQLJobTests(unittest.TestCase):
                 identity_sha256="a" * 64,
                 quota=None,
             )
+            # Supersession cannot release the lease while the reservation is
+            # invisible to a worker using a different model connection.
+            with (
+                self.assertRaises(psycopg.errors.LockNotAvailable),
+                self.runtime.transaction() as push,
+            ):
+                push.execute("SET LOCAL lock_timeout = '50ms'")
+                review_runs.start_run_in_transaction(
+                    push,
+                    pull_request_id=pr.id,
+                    review_subject_id=newer.id,
+                    request_key="new-head",
+                )
             connection.execute(
                 "UPDATE review_agent.review_jobs SET last_heartbeat_at = started_at, lease_expires_at = statement_timestamp() WHERE id = %s",
                 (claimed.id,),

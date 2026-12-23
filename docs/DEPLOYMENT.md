@@ -540,10 +540,10 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Migrations 040 through 044
+#### Migrations 040 through 045
 
 Drain review and publication work and stop all application writers, including
-the GitHub App workers. Apply migrations 040 through 044 in order. Upgrade all
+the GitHub App workers. Apply migrations 040 through 045 in order. Upgrade all
 services to the same revision before resuming work. Start the new GitHub gateway
 before the workers and publisher. An older gateway cannot restore a cancelled
 check after an interrupted GitHub response.
@@ -555,12 +555,16 @@ a new delivery ID can start a review of a later commit. Migration 041 indexes
 unresolved reruns. Follow the [rollback boundary](#rollback-boundary) after
 the request migration.
 
-Migration 042 gives each new job claim its own source credentials. If a
+Migration 042 stores repository concurrency on the settings revision. Existing
+settings and older clients default to one active review per repository. Keep
+that default until workers have been upgraded and capacity has been checked.
+
+Migration 043 gives each new job claim its own source credentials. If a
 lease expires, the worker can reclaim the job through normal recovery.
-With migration 043, the publisher obtains a grant for each pending historical
+With migration 044, the publisher obtains a grant for each pending historical
 comment rewrite on its first attempt. A successful rewrite retires the grant.
 
-Migration 044 indexes stored check IDs for reruns. Allow time for an index
+Migration 045 indexes stored check IDs for reruns. Allow time for an index
 build over the publication history during the same maintenance window.
 Only a check with one known owner can narrow the scheduling lock to a
 single pull request. The gateway rechecks the owner and requester before
@@ -734,10 +738,12 @@ digest has been retired as a rollback target.
 
 Each worker process runs up to `REVIEW_AGENT_WORKER_CONCURRENCY` review jobs at
 once (`4` by default) and claims work only when a slot is free. PostgreSQL
-lets one review run per repository at a time (the part jobs of one split review
-may overlap), while priority aging lets older ready jobs advance. Increase the
-per-process value while CPU, memory, and provider capacity remain healthy; add
-replicas when you need more capacity or failure isolation:
+allows one active review per repository by default. Parts of one review can
+overlap. If jobs wait on the repository limit while workers and model slots
+are free, an owner can allow [two different pull requests](./ADMIN_PANEL.md#save-and-apply-policy)
+across the deployment. Priority aging lets older ready jobs advance. Increase
+the per-process value while CPU, memory, and provider capacity remain healthy.
+Add replicas when you need more capacity or failure isolation.
 
 ```bash
 # In the deployment environment (.env or the platform's secret store):

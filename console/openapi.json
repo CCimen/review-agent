@@ -9901,6 +9901,13 @@
             "title": "Worker Concurrency",
             "default": 4
           },
+          "repository_concurrency": {
+            "type": "integer",
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Repository Concurrency",
+            "default": 1
+          },
           "job_max_attempts": {
             "type": "integer",
             "title": "Job Max Attempts",

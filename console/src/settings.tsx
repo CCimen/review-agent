@@ -371,7 +371,7 @@ function SettingsEditor({
           <Banner
             status="info"
             title="When changes take effect"
-            description="Model and documentation changes apply to new requests. Queued reviews keep their selected model. The repository limit applies when a worker takes the next job. Other settings take effect after the relevant services restart."
+            description="Model changes apply to new requests. Queued reviews keep their selected model. Documentation settings take effect on save. The repository limit applies when a worker takes the next job. Other settings take effect after the relevant services restart."
           />
           <SettingsGroup
             title="Documentation reviews"
@@ -380,14 +380,11 @@ function SettingsEditor({
           >
             <CheckboxInput
               label="Enable documentation reviews"
+              description="Saving with this option off immediately cancels queued and running documentation reviews across all teams. Team modes and repository rules are preserved."
               value={draft.documentation_review_enabled}
               isDisabled={pending}
               onChange={(value) => setDraft({ ...draft, documentation_review_enabled: value })}
             />
-            <Text as="p" color="secondary">
-              Disabling this takes precedence over every team and repository mode.
-              Saved modes and repository rules are retained.
-            </Text>
           </SettingsGroup>
           <SettingsGroup
             title="Review model"

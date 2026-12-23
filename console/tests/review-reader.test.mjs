@@ -152,7 +152,12 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
     assert.match(html, /26–26 of 26 repositories/);
     assert.match(html, /aria-rowcount="26"/);
     assert.match(html, /aria-rowindex="26"/);
-    assert.match(elements(html, "a").join("\n"), /href="\/usage\?dimension=requester&amp;repository=example%2Fapi&amp;days=7"/);
+    const drill = elements(html, "a").find((a) => textContent(a) === "example/api");
+    const link = new URL(drill.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&"), "https://console.invalid");
+    assert.equal(link.pathname, "/usage");
+    assert.deepEqual(Object.fromEntries(link.searchParams), {
+      dimension: "requester", repository: "example/api", days: "7",
+    });
     assert.match(html, /role="tablist"/);
     assert.match(html, /aria-controls="usage-panel-requester"/);
     assert.match(button(html, "Next"), /disabled/);
@@ -189,6 +194,11 @@ test("usage hides cached private data from global viewers and distinguishes load
   ], "/usage?search=missing");
   assert.match(filtered, /No matching usage/);
   assert.ok(button(filtered, "Reset filters"));
+  const stalePage = renderConsolePage(createElement(UsagePage), [
+    [scopedKey(["usage", params.replace("offset=0", "offset=100")], "owner"), { ...usage, items: [] }],
+  ], "/usage?offset=100");
+  assert.ok(button(stalePage, "Go to first page"));
+  assert.doesNotMatch(stalePage, /Nothing recorded yet|No matching usage/);
 });
 
 test("queue health uses all worker reports and explains capacity waits with a truncated worker list", () => {

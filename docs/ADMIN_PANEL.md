@@ -278,11 +278,18 @@ including the actor and reason, in the run history.
 
 ### Usage by team, repository and GitHub user
 
-Owners and admins open **Administration → Usage** to rank review requests by
-team, repository or requesting GitHub login, over 7, 30 or 90 days, by requests,
-recorded tokens or published reviews. Choosing a GitHub user filters every
-grouping until cleared. **Refresh** updates the report; it does not poll.
+Owners and admins open **Administration → Usage** to group requests by team,
+repository or GitHub login. Choose a rolling 7, 30 or 90 days or select **Custom
+dates (UTC)**. Both selected dates are included. Sort by requests, recorded
+tokens or published reviews. **Refresh** updates the current report on demand.
 Maintainers, global viewers and integration credentials cannot read it.
+
+Choosing a GitHub user filters every grouping until cleared. **Reset filters**
+keeps the team and returns to the last 30 days. To compare individual pull
+requests, follow the repository link. It keeps the exact reporting period
+and includes all requesters. Review quality also accepts a paired `start`
+and `end` with time zone offsets for the report. The feedback inbox is separate
+from that period.
 
 - Requests are selected by start time (`[start, end)`). Each accepted request
   counts once; ignored triggers and duplicate deliveries add nothing. Published

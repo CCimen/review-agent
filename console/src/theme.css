@@ -126,24 +126,6 @@ abbr[title]:has(> .astryx-code) {
   color: var(--color-success);
 }
 
-/* The usage ranking bars. A grey fill on a grey track read as a disabled
-   control rather than as activity that was recorded, so the fill carries the
-   console's accent; the track keeps the border tone it sits on. Both come
-   from the theme, and the bar is sized by the row it is in. */
-.console-rank {
-  /* The reset lays media out as a flex box, which leaves an SVG's own
-     coordinate system unscaled; a graphic is a block. */
-  display: block;
-  inline-size: 100%;
-  block-size: var(--spacing-2);
-}
-.console-rank-track {
-  fill: var(--color-border-emphasized);
-}
-.console-rank-fill {
-  fill: var(--color-accent);
-}
-
 /* A grid item's automatic minimum size is its own content, so a region that
    holds a table refuses to become narrower than that table and pushes the
    layout past the screen. Nothing in the library's props expresses that

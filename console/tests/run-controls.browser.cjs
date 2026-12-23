@@ -1,0 +1,113 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+
+module.exports = async function verifyRunControls(browser, dist, width) {
+  const touch = width < 768;
+  const page = await browser.newPage({
+    baseURL: "http://console.test", viewport: { width, height: 850 }, hasTouch: touch, isMobile: touch,
+    locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(10000);
+  const run = "/api/history/24";
+  const delay = "2030-01-03T21:40:00Z";
+  const item = {
+    id: 24, repository: "org/api", pr_number: 1, purpose: "code", state: "queued", phase: "accepted",
+    started_at: "2030-01-03T07:00:00Z", posted_at: null, head_sha: "a".repeat(40), base_sha: "b".repeat(40),
+    is_latest: true, model_connection_paused: true, quota_wait_until: "2030-01-03T14:30:00Z",
+    coverage: { state: "partial" }, usage: { total_tokens: null, prompt_tokens: null, completion_tokens: null },
+  };
+  const controls = {
+    run: { id: 24, last_heartbeat_at: "2030-01-03T08:15:00Z" },
+    job: { id: 19, status: "queued", lease_generation: 2, available_at: delay,
+      last_heartbeat_at: touch ? null : "2030-01-03T09:20:00Z" },
+    actions: { release_retry: { available: false }, cancel: { available: true }, mark_stalled: { available: true } },
+    audit: [],
+  };
+  const data = {
+    "/api/me": { id: "admin", email: "admin@example.test", active: true, role: "admin", access_revision: 1 },
+    "/api/teams": { items: [], total: 0 }, "/api/version": { version: "development" },
+    [run]: { can_maintain: true, item, requests: [item], markdown: null, next_cursor: null },
+    [run + "/controls"]: controls, [run + "/findings"]: { items: [], total: 0 },
+  };
+  const posts = [];
+  await page.route("**/*", route => {
+    const req = route.request(), { origin, pathname } = new URL(req.url());
+    if (origin !== "http://console.test") return route.abort();
+    if (pathname.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, pathname) });
+    if (!pathname.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
+    if (pathname === run + "/actions" && req.method() === "POST") {
+      posts.push(req.postDataJSON());
+      controls.actions.release_retry.available = false;
+      item.model_connection_paused = false;
+      item.quota_wait_until = "2030-01-03T17:35:00Z";
+      return route.fulfill({ status: 409, json: { detail: "The review job changed." } });
+    }
+    return route.fulfill({ json: data[pathname] || {} });
+  });
+  const dialog = page.getByRole("dialog");
+  const press = name => {
+    const button = page.getByRole("button", { name, exact: true, disabled: false });
+    return touch ? button.tap() : button.press("Enter");
+  };
+  const firstControls = page.waitForResponse("**" + run + "/controls");
+  await page.goto("/history/24");
+  await firstControls;
+  await page.getByText("The model connection is paused.", { exact: true }).first().waitFor();
+  // Controls finish first. The cached pause and quota must disappear in both views.
+  let detail = Promise.withResolvers();
+  await page.route("**" + run, route => detail.promise.then(() => route.fallback()));
+  item.model_connection_paused = false;
+  item.quota_wait_until = null;
+  controls.actions.release_retry.available = true;
+  await Promise.all([
+    page.waitForResponse("**" + run + "/controls", { timeout: 5000 }),
+    press("Review actions"),
+  ]);
+  const checking = dialog.getByText("Checking the waiting reason…");
+  const stale = dialog.getByText(/connection is paused|next quota check/);
+  await checking.waitFor();
+  assert.equal(await stale.count(), 0);
+  await press("Remove retry delay");
+  await dialog.getByText(/does not bypass a pause, quota limit or the worker queue/).waitFor();
+  assert(await checking.isVisible());
+  assert.equal(await stale.count(), 0);
+  detail.resolve();
+  await checking.waitFor({ state: "hidden" });
+  assert.equal(await stale.count(), 0);
+  await press("Go back");
+  await press("Advanced actions");
+  await press("Mark as stalled");
+  await dialog.getByText(/Last review heartbeat:.*8:15/).waitFor();
+  assert(await dialog.getByRole("button", { name: "Mark review as failed" }).isEnabled());
+  await press("Go back");
+  await press("Remove retry delay");
+  await dialog.getByRole("heading", { name: "Remove retry delay" }).waitFor();
+  await page.context().setOffline(true);
+  await dialog.getByText(/You’re offline/).waitFor();
+  assert(await dialog.getByRole("button", { name: "Remove retry delay" }).isDisabled());
+  item.model_connection_paused = true;
+  await page.context().setOffline(false);
+  await dialog.getByText(/connection is paused/).waitFor();
+  assert.equal(posts.length, 0);
+  detail = Promise.withResolvers();
+  const afterWrite = page.waitForRequest(
+    req => posts.length === 1 && new URL(req.url()).pathname === run,
+    { timeout: 5000 },
+  );
+  await press("Remove retry delay");
+  await afterWrite;
+  await dialog.getByText("The review job changed.").waitFor();
+  assert(await dialog.evaluate(el => el.contains(document.activeElement)));
+  await checking.waitFor();
+  assert.equal(await stale.count(), 0);
+  detail.resolve();
+  await dialog.getByText(/next quota check is due.*5:35/).waitFor();
+  await dialog.getByRole("button", { name: "Remove retry delay" }).waitFor({ state: "hidden" });
+  assert.doesNotMatch(await dialog.innerText(), /connection is paused/);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].action, "release_retry");
+  assert.equal(posts[0].expected_available_at, delay);
+  assert.equal(posts[0].expected_job_id, controls.job.id);
+  assert.equal(posts[0].expected_lease_generation, controls.job.lease_generation);
+  await page.close();
+};

@@ -300,6 +300,7 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
       "scoped",
       scope.key,
     ],
+    refetchOnReconnect: "always",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       read<ReviewDetail>(
@@ -376,7 +377,11 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                   <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center">
                     <Heading level={2}>Result</Heading>
                     {data.can_maintain && (
-                      <RunControls item={item} historyError={query.isRefetchError} />
+                      <RunControls
+                        item={item}
+                        historyError={query.isRefetchError || query.fetchStatus === "paused"}
+                        historyFetching={query.isFetching}
+                      />
                     )}
                   </HStack>
                   {/* The outcome is the one thing the reader came to learn, so

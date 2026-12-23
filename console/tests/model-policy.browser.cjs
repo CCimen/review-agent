@@ -614,6 +614,7 @@ async function verify(browser, width) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   try {
+    for (const width of [390, 1440]) await require("./run-controls.browser.cjs")(browser, dist, width);
     for (const width of [390, 1440]) await verify(browser, width);
   } finally {
     await browser.close();

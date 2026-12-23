@@ -205,6 +205,15 @@ The feedback commands and what each records are in
 
 ## Runbook
 
+### Admission at capacity
+
+Each accepted connection occupies a slot, even while the server waits for
+headers. At the connection limit, both `/ready` and `/health` can return 503.
+The Helm chart stops routing traffic to an unready pod and uses a separate
+TCP liveness probe. A sustained 503 warrants checking proxy timeouts, open
+connections and database availability before adding capacity. Keep probes
+internal and set request deadlines at the reverse proxy.
+
 ### Queue
 
 ```bash

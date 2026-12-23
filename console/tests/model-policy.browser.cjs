@@ -159,6 +159,14 @@ async function verify(browser, width) {
   await btn("Enable reviews").waitFor();
   assert(await btn("Refresh repositories").isEnabled());
   assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "a".repeat(64) }]);
+
+  // Older list responses must never offer an unconditional write.
+  const revision = repository.revision;
+  delete repository.revision;
+  await click(btn("Refresh repositories"));
+  await page.getByText(/Access version unavailable/).waitFor();
+  assert.equal(await disable.or(btn("Enable reviews")).count(), 0);
+  repository.revision = revision;
   repository.profile = "latest-profile";
   await click(btn("Refresh repositories"));
   await page.getByText(/latest-profile/).waitFor();
@@ -175,6 +183,11 @@ async function verify(browser, width) {
   await click(btn("Enable reviews"));
   const profileInput = page.getByRole("textbox", { name: /Profile/ });
   await profileInput.fill("Invalid");
+  const recheck = Promise.withResolvers();
+  await page.route("**/api/access/repositories?*", async route => {
+    await recheck.promise;
+    await route.fallback();
+  }, { times: 1 });
   await page.route("**/7/enable", r => r.fulfill({ status: 409, json: { detail: "Invalid profile" } }), { times: 1 });
   await click(btn("Enable reviews").nth(1));
   await page.getByText("Invalid profile", { exact: true }).waitFor();
@@ -187,7 +200,10 @@ async function verify(browser, width) {
     Object.assign(repository, { enabled: true, profile: "other-profile", revision: "d".repeat(64) });
     return r.fulfill(touch ? { status: 504 } : { status: 409, json: { detail: "Repository access changed." } });
   });
-  await click(btn("Enable reviews").nth(1));
+  const retry = btn("Enable reviews").nth(1);
+  assert(await retry.isDisabled());
+  recheck.resolve();
+  await click(retry.and(page.locator(":enabled")));
   await page.getByText(/other-profile/).waitFor();
   await page.getByRole("alert").getByText(touch ? /It may still complete/ : /Cancel this confirmation/).waitFor();
   assert.equal(await profileInput.inputValue(), "corrected");

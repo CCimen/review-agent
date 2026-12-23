@@ -3864,8 +3864,16 @@ export interface components {
         RepositoryChange: {
             /** Reason */
             reason: string;
-            /** Expected Revision */
+            /**
+             * Expected Revision
+             * @description Use this repository's revision from GET /api/access/repositories. A mismatch returns 409 without applying the change. Omitting the field skips the revision check. Null or malformed values return 422.
+             */
             expected_revision?: string;
+        };
+        /** RepositoryChangeConflict */
+        RepositoryChangeConflict: {
+            /** Detail */
+            detail: string;
         };
         /** RepositoryDocumentationPolicy */
         RepositoryDocumentationPolicy: {
@@ -3917,7 +3925,10 @@ export interface components {
         RepositoryEnablement: {
             /** Reason */
             reason: string;
-            /** Expected Revision */
+            /**
+             * Expected Revision
+             * @description Use this repository's revision from GET /api/access/repositories. A mismatch returns 409 without applying the change. Omitting the field skips the revision check. Null or malformed values return 422.
+             */
             expected_revision?: string;
             /** Profile */
             profile: string;
@@ -7479,6 +7490,15 @@ export interface operations {
                     "application/json": components["schemas"]["RepositoryAccessItem"];
                 };
             };
+            /** @description The expected revision no longer matches or the repository change cannot be applied. Refresh the repository list and review the current settings before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryChangeConflict"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -7512,6 +7532,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepositoryAccessItem"];
+                };
+            };
+            /** @description The expected revision no longer matches or the repository change cannot be applied. Refresh the repository list and review the current settings before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryChangeConflict"];
                 };
             };
             /** @description Validation Error */

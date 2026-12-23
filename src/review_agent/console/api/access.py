@@ -82,8 +82,14 @@ class InstallationApproval(AuditReason):
 
 
 class RepositoryChange(AuditReason):
-    # Older clients omit the field. An explicit null must never bypass the check.
-    expected_revision: AccessRevision | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    expected_revision: AccessRevision | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description=(
+            "Use this repository's revision from GET /api/access/repositories. "
+            "A mismatch returns 409 without applying the change. "
+            "Omitting the field skips the revision check. Null or malformed values return 422."
+        ),
+    )
 
     @field_validator("expected_revision")
     @classmethod
@@ -95,6 +101,10 @@ class RepositoryChange(AuditReason):
 
 class RepositoryEnablement(RepositoryChange):
     profile: Profile
+
+
+class RepositoryChangeConflict(BaseModel):
+    detail: str
 
 
 class RepositoryOnboarding(AuditReason):
@@ -563,14 +573,23 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
         approve_installation,
         methods=["POST"],
     )
+    repository_conflict = {
+        "model": RepositoryChangeConflict,
+        "description": (
+            "The expected revision no longer matches or the repository change cannot be applied. "
+            "Refresh the repository list and review the current settings before retrying."
+        ),
+    }
     router.add_api_route(
         "/repositories/{repository_id}/enable",
         enable_repository,
         methods=["POST"],
+        responses={409: repository_conflict},
     )
     router.add_api_route(
         "/repositories/{repository_id}/disable",
         disable_repository,
         methods=["POST"],
+        responses={409: repository_conflict},
     )
     return router

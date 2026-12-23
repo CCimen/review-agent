@@ -62,6 +62,14 @@ const stateNames: Record<Connection["state"], string> = {
   retired: "Retired",
 };
 
+const accountObservations: Record<components["schemas"]["AccountAvailability"], string> = {
+  available: "One credential found",
+  disconnected: "No credential found",
+  multiple_accounts: "Multiple credentials · Operator action required",
+  identity_unavailable: "Account identity unavailable",
+  isolation_required: "Private credential storage required",
+};
+
 function useConnectionRefresh() {
   const client = useQueryClient();
   return () =>
@@ -1039,65 +1047,43 @@ function ConnectionContent({ connection }: { connection: Connection }) {
       <VStack gap={4} as="section">
         <Heading level={2}>Provider accounts</Heading>
 
-        <Table aria-label="Provider account observations">
-          <TableHeader>
-            <TableRow>
-              <TableHeaderCell>Provider</TableHeaderCell>
-              <TableHeaderCell>Account record</TableHeaderCell>
-              <TableHeaderCell>Observed</TableHeaderCell>
+        {connection.accounts.map((account) => {
+          const status = runtime.data?.accounts.find(
+            (item) => item.provider === account.provider,
+          )?.availability;
+          return (
+            <MetadataList
+              key={account.provider}
+              columns="multi"
+              title={<Heading level={3}>{providerNames[account.provider]}</Heading>}
+            >
+              <MetadataListItem label="Account record">
+                {account.verified
+                  ? `Recorded · Revision ${account.revision}`
+                  : "No identity recorded"}
+                {account.label ? (
+                  <Text type="supporting" display="block">
+                    {account.label}
+                  </Text>
+                ) : null}
+              </MetadataListItem>
+              <MetadataListItem label="Last recorded check">
+                {account.observed_at ? time(account.observed_at) : "Unknown"}
+              </MetadataListItem>
               {connection.can_manage ? (
-                <TableHeaderCell>Runtime observation</TableHeaderCell>
+                <MetadataListItem label="Runtime observation">
+                  {status
+                    ? accountObservations[status]
+                    : runtime.isPending ? "Checking…" : "Unavailable"}
+                </MetadataListItem>
               ) : null}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {connection.accounts.map((account) => {
-              const observed = runtime.data?.accounts.find(
-                (item) => item.provider === account.provider,
-              );
-              const status = observed?.availability;
-              const descriptions = {
-                available: "One credential found",
-                disconnected: "No credential found",
-                multiple_accounts:
-                  "Multiple credentials · Operator action required",
-                identity_unavailable: "Account identity unavailable",
-                isolation_required: "Private credential storage required",
-              };
-              return (
-                <TableRow key={account.provider}>
-                  <TableHeaderCell scope="row">
-                    {providerNames[account.provider]}
-                    {account.label ? (
-                      <Text
-                        color="secondary"
-                        display="block"
-                        type="supporting"
-                      >
-                        {account.label}
-                      </Text>
-                    ) : null}
-                  </TableHeaderCell>
-                  <TableCell>
-                    {account.verified
-                      ? `Recorded · Revision ${account.revision}`
-                      : "No identity recorded"}
-                  </TableCell>
-                  <TableCell>{time(account.observed_at)}</TableCell>
-                  {connection.can_manage ? (
-                    <TableCell>
-                      {status ? descriptions[status] : "Unavailable"}
-                    </TableCell>
-                  ) : null}
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-
+            </MetadataList>
+          );
+        })}
         <Text as="p" color="secondary">
-          These observations describe local credentials. They do not confirm
-          provider availability or remaining quota.
+          {connection.accounts.length
+            ? "These observations describe local credentials. They do not confirm provider availability or remaining quota."
+            : "No provider account records are available for this connection."}
         </Text>
       </VStack>
       <ConnectionQuota connection={connection} />

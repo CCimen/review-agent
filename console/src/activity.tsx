@@ -19,11 +19,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
 import { useEffect, useRef } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import {
-  repositoryFilter,
-  useOverview,
-  useRequestFilters,
-} from "./activityQueries";
+import { useOverview, useRequestFilters } from "./activityQueries";
 import type { HistoryItem, HistoryPage } from "./api";
 import { read } from "./api";
 import { ReviewPurposeFilter, reviewPurposeLabel } from "./reviewPurpose";
@@ -42,6 +38,7 @@ import {
   Period,
   Stat,
   number,
+  repositoryFilter,
   since,
   time,
 } from "./ui";

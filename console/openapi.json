@@ -11324,6 +11324,17 @@
             "type": "boolean",
             "title": "Recovered"
           },
+          "model_connection_paused": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Connection Paused"
+          },
           "quota_wait_until": {
             "anyOf": [
               {
@@ -11390,6 +11401,7 @@
           "publication_superseded",
           "is_latest",
           "recovered",
+          "model_connection_paused",
           "quota_wait_until",
           "next_attempt_at",
           "publication_failure_code",

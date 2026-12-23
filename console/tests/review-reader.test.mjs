@@ -793,6 +793,7 @@ const request = {
   publication_failure_code: null,
   next_attempt_at: null,
   quota_wait_until: null,
+  model_connection_paused: null,
   recovered: false,
   is_latest: true,
   publication_superseded: false,
@@ -857,7 +858,7 @@ const renderReader = async (client, role = "viewer", revision = 0, entry = reade
   return new Response(stream).text();
 };
 
-test("queued review explains account quota waiting and the next check", async () => {
+test("a paused connection takes priority over quota and retry times", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
@@ -879,6 +880,14 @@ test("queued review explains account quota waiting and the next check", async ()
   assert.match(html, /Waiting for account quota/);
   assert.match(html, /next quota check is due/);
   assert.match(html, /provider confirms quota is available/);
+
+  const paused = { ...queued, model_connection_paused: true, next_attempt_at: "2026-09-10T12:00:00Z" };
+  client.setQueryData(scopedKey(["review", "24", null], "admin"), {
+    ...review, item: paused, markdown: null, requests: [paused],
+  });
+  const blocked = await renderReader(client, "admin");
+  assert.match(blocked, /model connection is paused/);
+  assert.doesNotMatch(blocked, /Next attempt due|next quota check|Work resumes/);
   client.clear();
 });
 
@@ -1650,7 +1659,7 @@ test("request usage distinguishes missing, partial and reported zero totals", as
       completion_tokens: null,
       total_tokens: null,
     }),
-    /Not reported0 of 1 attempts reported/,
+    /Tokens not reported0 of 1 attempts reported/,
   );
   assert.match(
     renderedUsage({

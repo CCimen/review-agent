@@ -279,6 +279,53 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         )
         self.assertEqual(expired.item.state, "stalled")
 
+    def test_waiting_review_reports_the_earliest_part_and_restricts_connection_status(self) -> None:
+        from review_agent.console import application as console_application
+        from review_agent.postgres import jobs
+        from review_agent.review import contract as review_contract
+        from tests.test_postgres_jobs import TEST_REVIEW_CONTRACT
+
+        run = self.start(
+            pr_number=95, request_suffix="waiting-parts",
+            resolved_config=review_contract.resolved_config(
+                TEST_REVIEW_CONTRACT, model_route=review_contract.ModelRoute(None, 1, 1, 1),
+            ),
+        )
+        with self.runtime.transaction() as connection:
+            main = jobs.enqueue_run(connection, review_run_id=run.run.id, priority=0,
+                                    max_attempts=3, active_job_limit=10)
+            jobs.enqueue_part_jobs(connection, main=main.job, parts=2)
+            connection.execute(
+                "UPDATE review_agent.review_jobs SET available_at = created_at + interval '1 hour' WHERE part = 1"
+            )
+
+        def waiting():
+            return console_application.history(self.runtime, access=self.admin_access).items[0]
+
+        self.assertIsNone(waiting().next_attempt_at)  # Part 2 is ready now.
+        with self.runtime.transaction() as connection:
+            earliest = connection.execute(
+                "UPDATE review_agent.review_jobs SET available_at = created_at + interval '5 minutes' "
+                "WHERE part = 2 RETURNING available_at"
+            ).fetchone()[0]
+        self.assertEqual(waiting().next_attempt_at, earliest)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                """UPDATE review_agent.review_jobs SET status = 'dead_letter', attempt_count = max_attempts,
+                       completed_at = statement_timestamp(), failure_code = 'review_failed' WHERE part = 1"""
+            )
+            connection.execute("UPDATE review_agent.model_connections SET state = 'disabled' WHERE id = 1")
+        item = waiting()
+        self.assertEqual(item.next_attempt_at, earliest)
+        self.assertTrue(item.model_connection_paused)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                """UPDATE review_agent.admin_users SET is_platform_owner = false,
+                       is_superuser = false, is_global_viewer = true WHERE id = %s""",
+                (self.admin_access.user_id,),
+            )
+        self.assertIsNone(waiting().model_connection_paused)
+
     @staticmethod
     def record_model_start(
         connection: psycopg.Connection, job_id: int, generation: int, *, finished: bool

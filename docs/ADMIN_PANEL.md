@@ -247,6 +247,13 @@ requests for that PR. Execution details list the base commit, attempts,
 timestamps, failure codes and diff inventory. A later success marks an earlier
 failure as recovered. Publication does not mean the PR is approved.
 
+For a waiting review split into parts, the next attempt reflects the earliest
+queued part and any recorded quota wait. It does not guarantee a start time.
+If the model connection assigned when the request was accepted is paused, owners
+and administrators see the pause in place of retry times. The history field
+`model_connection_paused` is null for other readers, including integrations,
+and when the request is no longer waiting.
+
 The reader shows the stored original publication only after every part was
 delivered, with links to the GitHub review comments and any suggested changes.
 Later GitHub edits are not reflected. The body is bounded at 200,000 characters

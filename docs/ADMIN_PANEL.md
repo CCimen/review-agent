@@ -278,11 +278,18 @@ including the actor and reason, in the run history.
 
 ### Usage by team, repository and GitHub user
 
-Owners and admins open **Administration → Usage** to rank review requests by
-team, repository or requesting GitHub login, over 7, 30 or 90 days, by requests,
-recorded tokens or published reviews. Choosing a GitHub user filters every
-grouping until cleared. **Refresh** updates the report; it does not poll.
+Owners and admins open **Administration → Usage** to group requests by team,
+repository or GitHub login. Choose a rolling 7, 30 or 90 days or select **Custom
+dates (UTC)**. Both selected dates are included. Sort by requests, recorded
+tokens or published reviews. **Refresh** updates the current report on demand.
 Maintainers, global viewers and integration credentials cannot read it.
+
+Choosing a GitHub user filters every grouping until cleared. **Reset filters**
+keeps the team and returns to the last 30 days. To compare individual pull
+requests, follow the repository link. It keeps the exact reporting period
+and includes all requesters. Review quality also accepts a paired `start`
+and `end` with time zone offsets for the report. The feedback inbox is separate
+from that period.
 
 - Requests are selected by start time (`[start, end)`). Each accepted request
   counts once; ignored triggers and duplicate deliveries add nothing. Published
@@ -418,6 +425,22 @@ to a team ([what this means for teams](TEAM_ACCESS_AND_MODEL_ACCOUNTS.md)).
 Review Agent owns permission checks, assignment, scheduling and audit; Hermes
 owns authentication, credential refresh and provider calls. The browser never
 receives OAuth access or refresh tokens.
+
+In **Teams → Model and account**, maintainers can inherit the deployment
+model or choose a model and reasoning level allowed by the connection.
+Admins can also set the team's limit on parallel jobs. A review can use
+more than one job. Queued and running reviews keep their model.
+
+When the policy or selected connection changes, check the connection ID,
+revision and capacity before continuing. **Keep my changes** reapplies
+edited fields to the latest policy for inspection. **Save model policy**
+checks both revisions before committing. **Use saved values** discards
+the draft.
+
+API clients can send `expected_connection_revision` with `expected_revision`
+when updating a team's model policy. Use the revision of the connection
+being assigned. An outdated revision returns HTTP 409. Clients that omit
+the connection revision keep the previous policy-only version check.
 
 ### Enable provider control
 

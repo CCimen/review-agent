@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from datetime import datetime, timedelta
 
 import psycopg
 
@@ -302,6 +303,14 @@ class AdminTeamTests(unittest.TestCase):
         report = self.client.get("/api/quality")
         self.assertEqual(report.status_code, 200, report.text)
         self.assertEqual(report.json()["completed_reviews"], 1)
+        window = {"start": "2000-01-01T00:00:00Z", "end": "2000-01-02T00:00:00Z"}
+        historical = self.client.get("/api/quality", params=window)
+        self.assertEqual(historical.status_code, 200, historical.text)
+        self.assertEqual(historical.json()["completed_reviews"], 0)
+        self.assertEqual(
+            self.client.get("/api/quality", params={"start": window["start"]}).status_code,
+            422,
+        )
         self.assertEqual(report.json()["published_findings"], 1)
         self.assertEqual(report.json()["triage_backlog"], 1)
         self.assertEqual(
@@ -366,8 +375,9 @@ class AdminTeamTests(unittest.TestCase):
         decision = {
             "repository": "example/payments",
             "occurrence_id": int(item.occurrence_id),
-            "decision": "resolved",
-            "reason": "The exact occurrence was fixed",
+            "decision": "false_positive",
+            "reason": "The guard covers this context",
+            "expires_days": 30,
         }
         self.assertEqual(self.client.post(url, json=decision).status_code, 403)
         self.assertEqual(
@@ -393,6 +403,38 @@ class AdminTeamTests(unittest.TestCase):
         result = self.client.post(url, json=decision)
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["actor"], f"team-maintainer:{user['id']}")
+        decided_at = datetime.fromisoformat(result.json()["created_at"])
+        later = helper.start(pr_number=3, request_suffix="changed-context")
+        changed = helper.record_finding(later, context_hash="d" * 40)
+        helper.publish_run(later, changed, key_character="3")
+        with helper.runtime.transaction() as connection:
+            changed_at = connection.execute(
+                "SELECT observed_at FROM review_agent.finding_occurrences WHERE id = %s",
+                (changed.items[0].occurrence_id,),
+            ).fetchone()[0]
+        for end, expected in (
+            (decided_at, (0, 0)),
+            (changed_at, (1, 0)),
+            (changed_at + timedelta(days=2), (0, 1)),
+            (datetime.fromisoformat(result.json()["expires_at"]), (0, 0)),
+        ):
+            with self.subTest(end=end):
+                snapshot = self.client.get(
+                    "/api/quality",
+                    params={
+                        "start": (end - timedelta(days=1)).isoformat(),
+                        "end": end.isoformat(),
+                    },
+                )
+                self.assertEqual(snapshot.status_code, 200, snapshot.text)
+                totals = snapshot.json()
+                self.assertEqual(
+                    (
+                        totals["active_suppressions"],
+                        totals["suppressions_invalidated_by_context"],
+                    ),
+                    expected,
+                )
         foreign = batches[1].items[0]
         self.assertEqual(
             self.client.post(

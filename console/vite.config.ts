@@ -5,6 +5,7 @@ const target = "http://127.0.0.1:8090";
 
 export default defineConfig({
   plugins: [react()],
+  resolve: { dedupe: ["react", "react-dom"] },
   build: {
     rolldownOptions: { input: ["index.html", "api-docs.html"] },
   },

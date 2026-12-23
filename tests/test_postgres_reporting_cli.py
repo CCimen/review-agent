@@ -945,6 +945,24 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         )
         self.assertNotEqual(unknown.run.id, run.run.id)
 
+    def test_admin_usage_does_not_prepare_totals_or_page_queries(self) -> None:
+        from review_agent.postgres.team_access import resolve_scope
+        from review_agent.postgres.usage import usage
+
+        start = self.start(pr_number=184, request_suffix="usage-plan").run.started_at
+        end = start + timedelta(days=1)
+        prepared = "SELECT name FROM pg_prepared_statements ORDER BY name"
+        with psycopg.connect(DSN, prepare_threshold=0) as connection:
+            scope = resolve_scope(connection, self.admin_access)
+            before = connection.execute(prepared, prepare=False).fetchall()
+            usage(
+                connection, scope=scope, start=start, end=end, now=end,
+                dimension="repository", sort="requests", repository=None,
+                search="", offset=0, limit=25,
+            )
+            after = connection.execute(prepared, prepare=False).fetchall()
+            self.assertEqual(after, before)
+
     def test_admin_usage_attributes_requests_and_all_reported_attempts_without_fanout(
         self,
     ) -> None:

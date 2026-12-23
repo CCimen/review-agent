@@ -229,14 +229,14 @@ function FeedbackRow({
 
 export function QualityPage() {
   const scope = useScope();
-  const { params, days, update } = useFilters();
+  const { params, period, update } = useFilters();
   const purpose = selectedReviewPurpose(params.get("purpose")) || "code";
   const repository = params.get("repository") ?? "";
   const feedbackOffset = Math.max(
     0,
     Number(params.get("feedback_offset")) || 0,
   );
-  const reportParams = new URLSearchParams({ days: String(days) });
+  const reportParams = new URLSearchParams(period);
   const feedbackParams = new URLSearchParams({
     limit: "50",
     offset: String(feedbackOffset),
@@ -279,6 +279,9 @@ export function QualityPage() {
     document.title = "Review Agent · Quality";
   }, []);
   const data = report.data;
+  function showFeedbackPage(next: number) {
+    update({ feedback_offset: String(next) }, { preventScrollReset: false });
+  }
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
@@ -289,7 +292,7 @@ export function QualityPage() {
           </Text>
         </VStack>
         <Link
-          to={`/history?${new URLSearchParams({ days: String(days), status: "published", purpose, ...(repository ? { repository } : {}) })}`}
+          to={`/history?${new URLSearchParams({ ...period, status: "published", purpose, ...(repository ? { repository } : {}) })}`}
         >
           Browse published reviews
         </Link>
@@ -297,7 +300,7 @@ export function QualityPage() {
       <HStack gap={3} wrap="wrap" vAlign="center">
         <ReviewPurposeFilter value={purpose} allowAll={false} onChange={(value) => update({ purpose: value, feedback_offset: "" })} />
         <Period
-          days={days}
+          period={period}
           change={(value) => update({ days: value, feedback_offset: "" })}
         />
       </HStack>
@@ -399,11 +402,7 @@ export function QualityPage() {
                     type="button"
                     isDisabled={feedback.data.offset === 0}
                     onClick={() =>
-                      update({
-                        feedback_offset: String(
-                          Math.max(0, feedback.data!.offset - 50),
-                        ),
-                      })
+                      showFeedbackPage(Math.max(0, feedback.data!.offset - 50))
                     }
                   />
                   <Text color="secondary" display="block" type="supporting">
@@ -422,11 +421,7 @@ export function QualityPage() {
                     type="button"
                     isDisabled={feedback.data.next_offset === null}
                     onClick={() =>
-                      update({
-                        feedback_offset: String(
-                          feedback.data!.next_offset ?? 0,
-                        ),
-                      })
+                      showFeedbackPage(feedback.data!.next_offset ?? 0)
                     }
                   />
                 </HStack>

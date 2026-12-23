@@ -7,9 +7,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from typing import Literal, Protocol, cast
 
 from ..domain.publication import CHECK_OUTPUT_MAX_BYTES, CheckConclusion, CheckRunDelivery
@@ -179,6 +180,12 @@ class GitHubPublicationError(RuntimeError):
         self.retry_at = retry_at
 
 
+class _OversizedCommentPage(GitHubPublicationError):
+    def __init__(self, link: str | None) -> None:
+        super().__init__("github_response_too_large", operation="list_issue_comments")
+        self.link = link
+
+
 class GitHubPublicationAuthorityLost(GitHubPublicationError):
     """The durable authority for an in-flight publication is no longer live."""
 
@@ -337,8 +344,6 @@ class GitHubIssueCommentGateway:
         max_bytes: int = PROVIDER_RESPONSE_MAX_BYTES,
         operation: str = "",
     ) -> object:
-        if not endpoint.startswith("/") or "//" in endpoint:
-            raise GitHubPublicationError("invalid_github_endpoint")
         result, _, _ = self._request_json_with_token(
             method,
             endpoint,
@@ -359,6 +364,8 @@ class GitHubIssueCommentGateway:
         max_bytes: int,
         operation: str,
     ) -> tuple[object, int, str | None]:
+        if not endpoint.startswith("/") or "//" in endpoint:
+            raise GitHubPublicationError("invalid_github_endpoint")
         body = None
         headers = {
             "Accept": "application/vnd.github+json",
@@ -418,6 +425,8 @@ class GitHubIssueCommentGateway:
                     "github_unreachable", operation=operation, retryable=True
                 ) from exc
             if len(data) > max_bytes:
+                if operation == "list_issue_comments":
+                    raise _OversizedCommentPage(link_header)
                 raise GitHubPublicationError(
                     "github_response_too_large",
                     operation=operation,
@@ -518,82 +527,147 @@ class GitHubIssueCommentGateway:
         max_pages: int = PUBLICATION_DEFAULT_MAX_PAGES,
         newest_first: bool = False,
     ) -> list[IssueComment]:
-        def comments_from_page(
-            page_items: list[object], *, reverse: bool = False
-        ) -> list[IssueComment]:
-            comments: list[IssueComment] = []
-            items = reversed(page_items) if reverse else iter(page_items)
-            for item in items:
-                if isinstance(item, dict):
-                    comment = cast(Mapping[str, object], item)
-                    comments.append(
-                        IssueComment(
-                            comment_id=_positive_int(
-                                comment.get("id"), "github_bad_comments_response"
-                            ),
-                            body=str(comment.get("body", "")),
-                            author_login=str(
-                                _json_object(
-                                    comment.get("user"), "github_bad_comments_response"
-                                ).get("login", "")
-                            ),
-                        )
-                    )
-            return comments
+        endpoint = f"/repos/{_owner_repo(repository)}/issues/{issue_number}/comments"
+        if type(max_pages) is not int or not 1 <= max_pages <= PUBLICATION_REQUEST_MAX_PAGES:
+            raise GitHubPublicationError("invalid_comment_scan_bound")
+        remaining = max_pages
+        page_size = 100
+        smaller = {100: 25, 25: 5, 5: 1}
+        seen_through = 0
 
-        endpoint = (
-            f"/repos/{_owner_repo(repository)}/issues/{issue_number}/comments"
-        )
-        if not newest_first:
-            comments: list[IssueComment] = []
-            for page in range(1, max_pages + 1):
-                page_items = _json_list(
-                    self._request_json(
-                        "GET",
-                        f"{endpoint}?per_page=100&page={page}",
-                        operation="list_issue_comments",
-                    ),
-                    "github_bad_comments_response",
+        def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
+            nonlocal remaining, seen_through
+            if remaining == 0:
+                raise GitHubPublicationError(
+                    "github_comment_scan_budget_too_small", operation="list_issue_comments"
                 )
-                comments.extend(comments_from_page(page_items))
-                if len(page_items) < 100:
-                    break
-            return comments
-
-        first_raw, _, link_header = self._request_json_with_token(
-            "GET",
-            f"{endpoint}?per_page=100&page=1",
-            token=self._token,
-            payload=None,
-            max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
-            operation="list_issue_comments",
-        )
-        first_page = _json_list(first_raw, "github_bad_comments_response")
-        last_page = _last_page_from_link_header(link_header)
-        if last_page == 1:
-            return comments_from_page(first_page, reverse=True)
-        if max_pages < 2:
-            raise GitHubPublicationError(
-                "github_comment_scan_budget_too_small",
-                operation="list_issue_comments",
-                retryable=False,
-            )
-
-        comments = []
-        # First-page discovery counts against the same bounded request budget.
-        lowest_page = max(2, last_page - (max_pages - 2))
-        for page in range(last_page, lowest_page - 1, -1):
-            page_items = _json_list(
-                self._request_json(
+            remaining -= 1
+            try:
+                raw, _, link = self._request_json_with_token(
                     "GET",
-                    f"{endpoint}?per_page=100&page={page}",
+                    f"{endpoint}?per_page={size}&page={number}",
+                    token=self._token,
+                    payload=None,
+                    max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
                     operation="list_issue_comments",
-                ),
-                "github_bad_comments_response",
-            )
-            comments.extend(comments_from_page(page_items, reverse=True))
-        if last_page <= max_pages:
-            comments.extend(comments_from_page(first_page, reverse=True))
+                )
+            except _OversizedCommentPage as exc:
+                if size == 1 or not remaining:
+                    raise
+                # Preserve discovery even when the response body was capped.
+                link = exc.link
+                raw = None
+                oversized = True
+            else:
+                oversized = False
+            last = number
+            if number == 1 or (link and ('rel="next"' in link or 'rel="last"' in link)):
+                last = _last_page_from_link_header(link or None)
+            # A terminal page can lose its next/last links after a deletion.
+            # Empty probes don't advance seen_through.
+            if last * size < seen_through:
+                raise GitHubPublicationError("github_comments_changed", retryable=True)
+            if oversized:
+                return None, last
+            items = _json_list(raw, "github_bad_comments_response")
+            # Past the end, GitHub may link backwards to the last actual page.
+            if (last < number and items) or (last > number and len(items) != size):
+                raise GitHubPublicationError("github_bad_comments_pagination", retryable=True)
+            if len(items) > size:
+                raise GitHubPublicationError("github_bad_comments_response")
+            if items:
+                seen_through = max(seen_through, (number - 1) * size + len(items))
+            result: list[IssueComment] = []
+            for item in items:
+                comment = _json_object(item, "github_bad_comments_response")
+                user = _json_object(comment.get("user"), "github_bad_comments_response")
+                result.append(IssueComment(
+                    comment_id=_positive_int(comment.get("id"), "github_bad_comments_response"),
+                    body=str(comment.get("body", "")),
+                    author_login=str(user.get("login", "")),
+                ))
+            return result, last
+
+        def split(number: int, size: int, last: int, reserved: int) -> list[IssueComment]:
+            # Each smaller size divides the original window exactly. Read the
+            # newest chunk first so a deletion causes overlap instead of a gap.
+            small = smaller[size]
+            count = size // small
+            first = (number - 1) * count + 1
+            tail = first + count - 1
+            chunks: list[list[IssueComment]] = []
+            oversized_probe = None
+            if number == last:
+                # When every read counts, start at the last affordable chunk.
+                # Otherwise probe chunk two, so short windows that need
+                # further splitting don't spend an extra read past the end.
+                available = remaining - reserved
+                probe_number = first + (available - 1 if 2 <= available <= count else 1)
+                probe, end = fetch(probe_number, small)
+                if end < first or end > tail:
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
+                tail = end
+                if end == probe_number:
+                    if probe is None:
+                        probe = split(end, small, end, reserved + end - first)
+                    chunks.append(probe)
+                elif probe is None:
+                    # Only reuse the size signal. Read the actual comments in
+                    # reverse order so changes cannot hide a shifted marker.
+                    oversized_probe = probe_number
+            for part in range(tail - len(chunks), first - 1, -1):
+                chunk, end = (None, tail) if part == oversized_probe else fetch(part, small)
+                if number == last and end > tail:
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
+                if chunk is None:
+                    chunk = split(part, small, end, reserved + part - first)
+                if (number < last or (chunks and chunks[-1])) and len(chunk) != small:
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
+                chunks.append(chunk)
+            return [item for chunk in reversed(chunks) for item in chunk]
+
+        first_page, last_page = fetch(1, page_size)
+        if newest_first and last_page > 1 and max_pages < 2:
+            raise GitHubPublicationError("github_comment_scan_budget_too_small")
+        lowest = 1
+        if newest_first:
+            # Page one is discovery only when the scan targets a distant tail.
+            if last_page > max_pages:
+                lowest = last_page - max_pages + 2
+            pages = range(last_page, lowest - 1, -1)
+        else:
+            pages = range(1, max_pages + 1)
+
+        comments: list[IssueComment] = []
+        split_tail = False
+        for page in pages:
+            # Recheck the first boundary after reading the tail. A deletion
+            # can otherwise hide the comment that moved from page two to one.
+            # A split scan must fit the recheck in the original request budget.
+            recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
+            if page == 1 and (first_page is None or not recheck):
+                items, last = first_page, last_page
+            else:
+                items, last = fetch(page, page_size)
+                if newest_first and (last < page or last > last_page or items == []):
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
+            if items is None:
+                split_tail = True
+                reserved = page - lowest if newest_first else 0
+                if reserved and lowest == 1 and first_page is None:
+                    # The first page is already known to need splitting.
+                    reserved += page_size // smaller[page_size] - 1
+                items = split(page, page_size, last, reserved)
+            comments.extend(reversed(items) if newest_first else items)
+            if not newest_first and (
+                len(items) < page_size or (not remaining and last == page)
+            ):
+                break
+        if any(
+            (a.comment_id <= b.comment_id if newest_first else a.comment_id >= b.comment_id)
+            for a, b in pairwise(comments)
+        ):
+            raise GitHubPublicationError("github_comments_changed", retryable=True)
         return comments
 
     def update_issue_comment(

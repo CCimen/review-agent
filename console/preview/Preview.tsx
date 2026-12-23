@@ -1,9 +1,13 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
+import { Grid } from "@astryxdesign/core/Grid";
+import { List, ListItem } from "@astryxdesign/core/List";
+import { useTableLayout } from "../src/useTableLayout";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
-import { HStack, VStack, StackItem } from "@astryxdesign/core/Layout";
+import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import {
@@ -147,12 +151,7 @@ const columns: TableColumn<Review>[] = [
     key: "state",
     header: "Status",
     width: pixel(140),
-    renderCell: (row) => (
-      <HStack gap={2} align="center">
-        <StatusDot variant={statusVariants[row.state]} label={row.state} />
-        <Text>{row.state}</Text>
-      </HStack>
-    ),
+    renderCell: (row) => <ReviewStatus row={row} />,
   },
   {
     key: "model",
@@ -167,6 +166,19 @@ const columns: TableColumn<Review>[] = [
   },
 ];
 
+function ReviewStatus({ row }: { row: Review }) {
+  return (
+    <HStack gap={2} align="center">
+      <StatusDot
+        variant={statusVariants[row.state]}
+        label={row.state}
+        aria-hidden="true"
+      />
+      <Text>{row.state}</Text>
+    </HStack>
+  );
+}
+
 // SideNav collapses its own items; custom slots must follow that state.
 function ExpandedRailContent({ children }: { children: ReactNode }) {
   const { isCollapsed } = useSideNavCollapse();
@@ -178,13 +190,23 @@ export function Preview() {
   const [team, setTeam] = useState("All teams");
   const [status, setStatus] = useState("All statuses");
   const [search, setSearch] = useState("");
+  const narrow = useMediaQuery("(max-width: 768px)");
+  const { compact, ref } = useTableLayout(960);
+  const searchField = useRef<HTMLInputElement>(null);
+  const term = search
+    .trim()
+    .toLowerCase()
+    .replace(/^#(?=\d*$)/, "");
+  function clearFilters() {
+    setSearch("");
+    setStatus("All statuses");
+    searchField.current?.focus();
+  }
   const filtered = reviews.filter(
     (row) =>
       (team === "All teams" || row.team === team) &&
       (status === "All statuses" || row.state === status) &&
-      `${row.title} ${row.repository} ${row.id}`
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
+      `${row.title} ${row.repository} ${row.id}`.toLowerCase().includes(term),
   );
   const iconProps = { size: "1em", "aria-hidden": true } as const;
 
@@ -192,7 +214,7 @@ export function Preview() {
     <Theme theme={neutralTheme} mode={mode}>
       <AppShell
         variant="elevated"
-        height="fill"
+        height="auto"
         sideNav={
           <SideNav
             aria-label="Console sections"
@@ -209,6 +231,7 @@ export function Preview() {
                 <Section variant="transparent" padding={2}>
                   <Selector
                     label="Team workspace"
+                    presentation="adaptive"
                     value={team}
                     onChange={setTeam}
                     options={[
@@ -286,8 +309,12 @@ export function Preview() {
           </SideNav>
         }
       >
-        <Section padding={6} maxWidth={1440}>
-          <VStack gap={6}>
+        <Section padding={0} maxWidth={1440}>
+          <VStack
+            gap={narrow ? 4 : 5}
+            paddingBlock={narrow ? 3 : 5}
+            paddingInline={narrow ? 4 : 6}
+          >
             <HStack justify="between" align="center" wrap="wrap" gap={3}>
               <Text color="secondary">{team} / Activity</Text>
               <Button
@@ -310,19 +337,24 @@ export function Preview() {
                 feedback.
               </Text>
             </VStack>
-            <HStack gap={3} align="end" wrap="wrap">
-              <StackItem size="fill">
-                <TextInput
-                  label="Search pull requests"
-                  placeholder="Title, repository, or pull request number"
-                  value={search}
-                  onChange={setSearch}
-                  startIcon="search"
-                  hasClear
-                  width="100%"
-                />
-              </StackItem>
+            <Grid
+              columns={{ minWidth: 224, max: 2, repeat: "fit" }}
+              gap={3}
+              align="end"
+              maxWidth={720}
+            >
+              <TextInput
+                ref={searchField}
+                label="Search pull requests"
+                placeholder="Title, repository, or #248"
+                value={search}
+                onChange={setSearch}
+                startIcon="search"
+                hasClear
+                width="100%"
+              />
               <Selector
+                presentation="adaptive"
                 label="Status"
                 options={[
                   "All statuses",
@@ -334,18 +366,15 @@ export function Preview() {
                 value={status}
                 onChange={setStatus}
               />
-              {(search || status !== "All statuses") && (
-                <Button
-                  label="Clear filters"
-                  variant="ghost"
-                  onClick={() => {
-                    setSearch("");
-                    setStatus("All statuses");
-                  }}
-                />
-              )}
-            </HStack>
-            <VStack gap={3}>
+            </Grid>
+            {(search || status !== "All statuses") && filtered.length > 0 && (
+              <Button
+                label="Clear filters"
+                variant="ghost"
+                onClick={clearFilters}
+              />
+            )}
+            <VStack ref={ref} gap={3}>
               <HStack justify="between" align="center" wrap="wrap" gap={2}>
                 <Text weight="medium">Recent requests</Text>
                 <Text type="supporting" aria-live="polite">
@@ -353,14 +382,35 @@ export function Preview() {
                 </Text>
               </HStack>
               {filtered.length > 0 ? (
-                <Table
-                  aria-label="Sample review requests"
-                  data={filtered}
-                  columns={columns}
-                  idKey="id"
-                  density="balanced"
-                  hasHover
-                />
+                compact ? (
+                  <List hasDividers aria-label="Sample review requests">
+                    {filtered.map((row) => (
+                      <ListItem
+                        key={row.id}
+                        label={row.title}
+                        description={
+                          <VStack gap={1}>
+                            <Text type="supporting">
+                              {row.repository} · #{row.id}
+                            </Text>
+                            <ReviewStatus row={row} />
+                            <Text type="supporting">
+                              {row.model} · {row.updated}
+                            </Text>
+                          </VStack>
+                        }
+                      />
+                    ))}
+                  </List>
+                ) : (
+                  <Table
+                    aria-label="Sample review requests"
+                    data={filtered}
+                    columns={columns}
+                    idKey="id"
+                    density="balanced"
+                  />
+                )
               ) : (
                 // Recovery must fit the viewport, independent of table column widths.
                 <EmptyState
@@ -368,20 +418,13 @@ export function Preview() {
                   description="Try another search, status, or team."
                   headingLevel={2}
                   actions={
-                    <Button
-                      label="Clear filters"
-                      onClick={() => {
-                        setSearch("");
-                        setStatus("All statuses");
-                      }}
-                    />
+                    <Button label="Clear filters" onClick={clearFilters} />
                   }
                 />
               )}
             </VStack>
             <Text type="supporting">
-              Activity is the preview screen. Other destinations become
-              available when this design is applied to the console.
+              Only Activity is available in this preview.
             </Text>
           </VStack>
         </Section>

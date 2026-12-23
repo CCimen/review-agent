@@ -1302,10 +1302,22 @@ class ToolContractTests(unittest.TestCase):
                     "a live review worker lease is required; stop this review turn",
                 )
 
-    def test_memory_record_keeps_machine_metadata_out_of_visible_review(self) -> None:
+    def test_memory_record_keeps_only_suggestion_patches_and_hides_machine_metadata(self) -> None:
         source = SimpleNamespace(
-            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3)
+            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
         )
+        hunk = "@@ -1 +1 @@\n-safe = None\n+safe = False"
+        source.client.get_changed_files_page.return_value = ReviewSourceBytes(
+            state="ok", truncated=False, headers={},
+            body=json.dumps([
+                {"filename": "other.py", "sha": "c" * 40, "patch": "@@ -1 +1 @@\n-a\n+b"},
+                {"filename": "flags.py", "sha": "d" * 40, "patch": hunk},
+            ]).encode(),
+        )
+        suggestion = {
+            "start_line": 1, "end_line": 1,
+            "expected_text": "safe = False", "replacement_text": "safe = True",
+        }
         pull = {"state": "open", "head": {"sha": "b" * 40}}
         with (
             patch.object(
@@ -1329,7 +1341,6 @@ class ToolContractTests(unittest.TestCase):
                 "review_run_snapshot",
                 return_value=pull,
             ),
-            patch.object(finding_tools, "load_changed_files", return_value=[]),
             patch.object(
                 finding_tools.review_parts, "unread_reports", return_value=()
             ),
@@ -1337,14 +1348,21 @@ class ToolContractTests(unittest.TestCase):
                 finding_tools.review_findings,
                 "record_live_findings",
                 return_value=SimpleNamespace(items=(), suggestions_recorded=0),
-            ),
+            ) as record,
         ):
             result = json.loads(
                 finding_tools.record_review_findings.__wrapped__(
-                    {"run_id": 41, "findings": []}
+                    {"run_id": 41, "findings": [
+                        {"path": "other.py"},
+                        {"path": "flags.py", "suggestion": suggestion},
+                    ]}
                 )
             )
 
+        contexts = {item.path: item for item in record.call_args.kwargs["changed_files"]}
+        self.assertEqual(contexts["flags.py"].patch, hunk)
+        self.assertEqual(contexts["other.py"].context_hash, "c" * 40)
+        self.assertIsNone(contexts["other.py"].patch)
         self.assertIn("only in hidden review metadata", result["instruction"])
         self.assertIn("do not put fingerprints in the visible review body", result["instruction"])
 

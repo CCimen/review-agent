@@ -680,6 +680,7 @@ def save_team_policy(
     expected_revision: int,
     reason: str,
     max_concurrency: int | None = None,
+    expected_connection_revision: int | None = None,
 ) -> TeamModelPolicy:
     team_access.require_team(connection, scope, team_id, maintain=True)
     connection.execute(
@@ -706,6 +707,8 @@ def save_team_policy(
     )
     if managed.team_id is not None and managed.team_id != team_id:
         raise ConnectionConflict("A dedicated connection belongs to its owning team")
+    if expected_connection_revision is not None:
+        _expected(managed, expected_connection_revision)
     if (
         current.connection_id or SHARED_CONNECTION_ID
     ) != managed.id and managed.state is not ConnectionState.ENABLED:

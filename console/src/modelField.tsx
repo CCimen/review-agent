@@ -1,9 +1,46 @@
 import { Typeahead } from "@astryxdesign/core/Typeahead";
-import type { SearchableItem, SearchSource } from "@astryxdesign/core/Typeahead";
+import type {
+  SearchableItem,
+  SearchSource,
+} from "@astryxdesign/core/Typeahead";
 import { useMemo } from "react";
 import type { components } from "./api.generated";
 
 type ProviderModel = components["schemas"]["ProviderModel"];
+
+type Provider = components["schemas"]["ModelProvider"];
+export const defaultProvider: Provider = "openai-codex";
+export const providerNames: Record<Provider, string> = {
+  "openai-codex": "OpenAI Codex",
+  anthropic: "Anthropic",
+};
+export const providerOptions = (Object.keys(providerNames) as Provider[]).map(
+  (value) => ({ value, label: providerNames[value] }),
+);
+
+const effortNames: Record<
+  components["schemas"]["DeploymentSettings"]["reasoning_effort"],
+  string
+> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Maximum",
+  ultra: "Ultra",
+};
+export const effortOptions = Object.entries(effortNames).map(
+  ([value, label]) => ({
+    value,
+    label,
+  }),
+);
+
+export function effortLabel(value: string) {
+  return effortOptions.find((option) => option.value === value)?.label ?? value;
+}
 
 /** Whether Hermes' model list for the account is loading, listed, or unavailable. */
 type ModelListState = "loading" | "listed" | "unavailable";
@@ -40,7 +77,8 @@ export function modelSuggestions(
     )
     .map(item);
   if (name === "") return others.slice(0, MENU_ITEMS);
-  if (models.includes(name)) return [item(name), ...others].slice(0, MENU_ITEMS);
+  if (models.includes(name))
+    return [item(name), ...others].slice(0, MENU_ITEMS);
   return [
     ...others.slice(0, MENU_ITEMS - 1),
     { id: name, label: `Use “${name}”` },
@@ -91,6 +129,7 @@ export function ModelField({
   );
   return (
     <Typeahead
+      key={provider}
       label={label}
       searchSource={source}
       value={value === "" ? null : item(value)}

@@ -8,15 +8,7 @@ type ReviewUsage = HistoryItem["usage"];
 const tokens = (value: number | null) =>
   value === null ? "Not reported" : number.format(value);
 
-function reportingCoverage(usage: ReviewUsage) {
-  const attempts = `${number.format(usage.reported_attempts)} of ${number.format(usage.started_attempts)} attempts reported`;
-  return usage.reported_attempts < usage.started_attempts
-    ? `Partial · ${attempts}`
-    : attempts;
-}
-
-/** Per-request usage only. Provider totals include every retry that reported
- * usage; attempt coverage keeps a partial total from reading as complete. */
+/** Usage counts attempts across jobs, including both parts and retries. */
 export function ReviewUsageSummary({
   usage,
   details = false,
@@ -24,7 +16,8 @@ export function ReviewUsageSummary({
   usage: ReviewUsage;
   details?: boolean;
 }) {
-  const partial = usage.reported_attempts < usage.started_attempts;
+  const { reported_attempts: reported, started_attempts: started } = usage;
+  const partial = reported < started;
   return (
     <VStack gap={1}>
       <Text hasTabularNumbers>
@@ -38,12 +31,11 @@ export function ReviewUsageSummary({
           {tokens(usage.prompt_tokens)} prompt · {tokens(usage.completion_tokens)} completion
         </Text>
       ) : null}
-      {details || partial ? (
+      {started > 0 && (details || partial) ? (
         <Text type="supporting" color="secondary" hasTabularNumbers>
-          {reportingCoverage(usage)}
-          {details && usage.started_attempts > 1
-            ? " · Reported retries included"
-            : ""}
+          {partial && reported > 0 && "Partial · "}
+          {number.format(reported)} of {number.format(started)} attempts reported
+          {details && started > 1 && " across all jobs"}
         </Text>
       ) : null}
     </VStack>

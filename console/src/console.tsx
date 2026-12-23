@@ -40,10 +40,10 @@ import {
   Sun,
   Users,
 } from "lucide-react";
-import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import type { ReactNode, RefObject } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { Account, BuildInfo, Overview, RepositoryPage } from "./api";
+import type { Account, BuildInfo, RepositoryPage } from "./api";
 import { read } from "./api";
 import {
   ScopeSelector,
@@ -54,6 +54,14 @@ import {
   useScope,
 } from "./scope";
 import { number } from "./ui";
+import { useOverview } from "./activityQueries";
+
+// Sign out bypasses the router. A dirty editor can confirm this explicit
+// action without intercepting permission changes or session expiry.
+type ConfirmSignOut = (signOut: () => void) => void;
+export const SignOutGuard = createContext<RefObject<ConfirmSignOut | null> | null>(
+  null,
+);
 
 const sections = [
   { path: "/", label: "Activity", icon: Activity, group: "Workspace" },
@@ -146,6 +154,7 @@ export function ConsoleLayout({
   signingOut: boolean;
 }) {
   const isNarrow = useMediaQuery("(max-width: 768px)");
+  const signOutGuard = useRef<ConfirmSignOut | null>(null);
   const scope = useScope();
   const build = useQuery({
     queryKey: ["build-info"],
@@ -163,11 +172,7 @@ export function ConsoleLayout({
       (!section.admin || isAdmin(current.role)) &&
       (!section.owner || current.role === "owner"),
   );
-  const overview = useQuery({
-    queryKey: ["overview", 30, "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<Overview>(scope.path("/api/overview?days=30"), signal),
-  });
+  const overview = useOverview({ days: "30" });
   const repositories = useQuery({
     queryKey: ["command-repositories", searchTerm, "scoped", scope.key],
     queryFn: ({ signal }) =>
@@ -271,9 +276,7 @@ export function ConsoleLayout({
   const iconProps = { size: "1em", "aria-hidden": true } as const;
   const workspaceLabel = scope.teamId
     ? (scope.team?.name ?? "Team workspace")
-    : current.role === "member"
-      ? "All my teams"
-      : "All teams";
+    : scope.allTeamsLabel;
   return (
     <>
       <AppShell
@@ -401,13 +404,16 @@ export function ConsoleLayout({
                 isIconOnly={isNarrow}
                 variant="ghost"
                 isDisabled={signingOut}
-                onClick={logout}
+                onClick={() => {
+                  if (signOutGuard.current) signOutGuard.current(logout);
+                  else logout();
+                }}
                 tooltip="Sign out"
               />
             </HStack>
           </HStack>
         </Section>
-        {children}
+        <SignOutGuard value={signOutGuard}>{children}</SignOutGuard>
         <Section
           padding={6}
           paddingInline={isNarrow ? 4 : 6}

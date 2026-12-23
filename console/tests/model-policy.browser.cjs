@@ -149,9 +149,51 @@ async function verify(browser, width) {
   await page.waitForFunction(() => navigator.onLine);
   assert.equal(writes.length, 0);
 
-  // The server applied this change even though the gateway timed out.
+  const approval = btn("Approve repository");
+  const detail = touch ? "GitHub App credentials are not configured for approval" : "Upstream timed out";
+  await page.route("**/api/repository-requests?*", r => r.fulfill({ json: {
+    pending: 1, items: [{ id: 8, team_id: 1, team_name: team.name, status: "pending",
+      repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" }],
+  } }));
+  let attempts = 0;
+  await page.route("**/8/approve", r => {
+    attempts++;
+    const headers = touch ? { "Review-Agent-Write-Status": "not-started" } : {};
+    return r.fulfill({ status: touch ? 503 : 504, headers, json: { detail } });
+  });
+  await page.goto("/repository-requests");
+  await click(approval);
+  await click(approval.nth(1));
+  await page.getByText(detail).waitFor();
+  await page.getByText(touch ? /The action did not start/ : /It may still complete/).waitFor();
+  if (touch) assert.equal(await page.getByText(/It may still complete/).count(), 0);
+  assert(await approval.nth(1).isDisabled());
+  assert.equal(attempts, 1);
+
+  // Hold a real fetch open until the confirmation deadline fires.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => {
+      if (ms !== 30_000) return timeout(ms);
+      const timer = new AbortController();
+      window.expireWrite = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
+      return timer.signal;
+    };
+  });
   await page.goto("/access");
   const disable = btn("Disable reviews");
+  const stalled = page.waitForRequest("**/7/disable");
+  await page.route("**/7/disable", r => touch ? undefined : r.fulfill({ status: 504 }), { times: 1 });
+  await click(disable);
+  await click(disable.nth(1));
+  await stalled;
+  if (touch) await page.evaluate(() => window.expireWrite());
+  await page.getByText(/It may still complete/).waitFor();
+  await page.getByText("Could not confirm the action.").waitFor();
+  await click(btn("Close"));
+  assert.equal(writes.length, 0);
+
+  // The server applied this change even though the gateway timed out.
   await click(disable);
   await click(disable.nth(1));
   await btn("Enable reviews").waitFor();
@@ -160,6 +202,34 @@ async function verify(browser, width) {
   repository.profile = "latest-profile";
   await click(btn("Refresh repositories"));
   await page.getByText(/latest-profile/).waitFor();
+  await click(btn("Enable reviews"));
+  const profile = page.getByRole("textbox", { name: /Profile/ });
+  const enable = btn("Enable reviews").nth(1);
+  await profile.fill("edited");
+  await page.setViewportSize({ width: touch ? 1440 : 390, height: 850 });
+  assert.equal(await profile.inputValue(), "edited");
+  await page.setViewportSize({ width, height: 850 });
+  const list = "**/api/access/repositories?*";
+  const refresh = page.waitForRequest(list);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(list, async route => {
+    await held;
+    await route.fulfill({ status: 503 });
+  }, { times: 2 });
+  await click(btn("Refresh repositories"));
+  await refresh;
+  await btn("Refresh repositories").and(page.locator(":disabled")).waitFor();
+  assert(await enable.isDisabled());
+  release();
+  await btn("Retry").waitFor();
+  assert(await enable.isDisabled());
+  await click(btn("Retry"));
+  await btn("Retry").waitFor({ state: "hidden" });
+  await btn("Refresh repositories").and(page.locator(":enabled")).waitFor();
+  assert(await enable.isEnabled());
+  assert.equal(await profile.inputValue(), "edited");
+  await click(btn("Cancel"));
   await click(btn("Enable reviews"));
   repository.profile = "concurrent-change";
   await click(btn("Refresh repositories"));

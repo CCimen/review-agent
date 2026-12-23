@@ -134,7 +134,9 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
             authenticator = readiness.github_app_authenticator(os.environ)
         except (OSError, TypeError, ValueError) as exc:
             raise HTTPException(
-                503, "GitHub App credentials are not configured for approval"
+                503,
+                "GitHub App credentials are not configured for approval",
+                headers={"Review-Agent-Write-Status": "not-started"},
             ) from exc
         try:
             return console_application.approve_repository_request(

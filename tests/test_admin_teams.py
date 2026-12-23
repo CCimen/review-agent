@@ -907,6 +907,15 @@ class AdminTeamTests(unittest.TestCase):
             github_app.InstallationRepositoryDefinition(9001, "example/payments"),
         )
         self.fixture.login()
+        url = f"/api/repository-requests/{request['id']}/approve"
+        with (
+            patch("review_agent.operations.readiness.github_app_authenticator", side_effect=ValueError),
+            patch("review_agent.console.application.approve_repository_request") as approve,
+        ):
+            refusal = self.client.post(url, json={"reason": "Missing credentials"})
+            self.assertEqual(refusal.status_code, 503)
+            self.assertEqual(refusal.headers.get("Review-Agent-Write-Status"), "not-started")
+            approve.assert_not_called()
         with (
             patch(
                 "review_agent.operations.readiness.github_app_authenticator",
@@ -916,7 +925,6 @@ class AdminTeamTests(unittest.TestCase):
                 app_inventory, "read_repository_inventory", return_value=inventory
             ) as verify,
         ):
-            url = f"/api/repository-requests/{request['id']}/approve"
             approved = self.client.post(
                 url,
                 json={

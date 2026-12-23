@@ -113,7 +113,7 @@ class PostgreSQLFeedbackAdmissionTests(unittest.TestCase):
             "authorization_version",
         ):
             review_feedback.record_feedback(
-                runtime,
+                runtime.transaction(),
                 event_id="github:issue-comment:500",
                 repository="example-org/example-repository",
                 pr_number=17,
@@ -331,7 +331,7 @@ on_change = ["Run the cross-scope authorization test."]
         command = parse_review_feedback_command(body)
         assert command is not None
         return review_feedback.record_feedback(
-            self.runtime,
+            self.runtime.transaction(),
             event_id=event_id,
             repository="example-org/example-repository",
             pr_number=17,

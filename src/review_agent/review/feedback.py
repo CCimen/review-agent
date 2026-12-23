@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from contextlib import AbstractContextManager
 from dataclasses import replace
+from datetime import datetime, timezone
 import re
+
+import psycopg
+from psycopg.rows import TupleRow
 
 from ..domain.feedback import (
     FeedbackResult,
@@ -25,7 +29,6 @@ from ..postgres import decisions as postgres_decisions
 from ..postgres import feedback as postgres_feedback
 from ..postgres import repository_decisions as postgres_repository_decisions
 from ..domain import repository_decision_context
-from ..postgres.runtime import PostgreSQLRuntime
 
 
 class ReviewFeedbackError(ValueError):
@@ -33,7 +36,7 @@ class ReviewFeedbackError(ValueError):
 
 
 def record_feedback(
-    runtime: PostgreSQLRuntime,
+    transaction: AbstractContextManager[psycopg.Connection[TupleRow]],
     *,
     event_id: str,
     repository: str,
@@ -49,7 +52,7 @@ def record_feedback(
     now: datetime | None = None,
     purpose: ReviewPurpose = ReviewPurpose.CODE,
 ) -> FeedbackResult:
-    """Validate feedback before opening its one PostgreSQL transaction."""
+    """Validate feedback before acquiring its database connection."""
     try:
         purpose = ReviewPurpose(purpose)
     except ValueError as exc:
@@ -100,7 +103,7 @@ def record_feedback(
             now=moment,
         )
 
-    with runtime.transaction() as connection:
+    with transaction as connection:
         existing = postgres_feedback.claim_event(
             connection,
             event_id=resolved_event_id,

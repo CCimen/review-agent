@@ -93,6 +93,7 @@ async function verify(browser, width) {
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
+      "/api/teams/1/members": { items: [], total: 0 },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
     };
@@ -309,9 +310,26 @@ async function verify(browser, width) {
   const capacity = page.getByText("1 parallel job shared by its teams", { exact: true });
   const save = btn("Save model policy");
   const selected = page.getByRole("combobox", { name: "Assigned connection", exact: true });
-  await page.goto("/teams/1?team_id=1&tab=models");
+  const teamUrl = "/teams/1?team_id=1&tab=models";
+  const description = page.getByRole("textbox", { name: "Description", exact: true });
+  const editPolicy = page.getByRole("button", { name: /Change the team's model policy/ });
+  await page.goto(teamUrl);
+  await click(btn("Edit details"));
+  await description.fill("Draft");
+  await click(btn("Members"));
+  await click(btn("Keep editing"));
+  await btn("Keep editing").waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).searchParams.get("tab"), "models");
+  assert.equal(await description.inputValue(), "Draft");
+  await click(btn("Members"));
+  await click(btn("Discard and leave"));
+  await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
+  assert.equal(await description.inputValue(), "API");
+  assert.equal(writes.length, 0);
+  await click(btn("Close details"));
+  await click(btn("Model and account"));
   await capacity.waitFor();
-  await click(page.getByRole("button", { name: /Change the team's model policy/ }));
+  await click(editPolicy);
   await selectLast(selected, /Dedicated/);
   await selectLast(page.getByRole("combobox", { name: "Model", exact: true }), /example/);
   if (touch) await limit.tap();
@@ -359,13 +377,16 @@ async function verify(browser, width) {
   await limit.fill("9");
   await limit.press("Tab");
   await click(btn("Edit details"));
-  const description = page.getByRole("textbox", { name: "Description", exact: true });
-  await description.fill("Edited description");
-  team.name = "Renamed";
+  await page.getByRole("textbox", { name: /^Team name/ }).fill("Renamed");
+  await description.fill("API v2");
+  team.description = "Payments API";
   team.revision++;
   await page.clock.fastForward(10_001);
-  await page.getByRole("heading", { name: team.name, exact: true }).waitFor();
-  assert.equal(await description.inputValue(), "Edited description");
+  await page.getByText("Original: “API” · Saved: “Payments API”").waitFor();
+  assert.equal(await description.inputValue(), "API v2");
+  await description.fill("API");
+  await description.press("Space");
+  assert.equal(await description.inputValue(), "API ");
   assert(await description.evaluate(el => document.activeElement === el));
   assert(await btn("Save team").isDisabled());
   await click(btn("Sign out"));
@@ -375,10 +396,28 @@ async function verify(browser, width) {
   await click(btn("Keep editing"));
   await click(btn("Keep my team edits"));
   assert.equal(writes.length, 0);
+  // The retry must update the visible detail even if both refreshes stall.
+  const selector = Promise.withResolvers();
+  const failedRead = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.status() === 503);
+  await page.route("**/api/teams/1", r =>
+    r.fulfill({ status: r.request().method() === "PATCH" ? 504 : 503 }), { times: 2 });
   await click(btn("Save team"));
+  await failedRead;
+  await page.getByText("Could not confirm the team update").waitFor();
+  assert.equal(await limit.inputValue(), "9");
+  assert(await btn("Discard team edits").isEnabled());
+  assert.equal(await description.inputValue(), "Payments API");
+  await page.route("**/api/teams/1", r => r.request().method() === "GET"
+    ? selector.promise.then(() => r.fallback()) : r.fallback());
+  const refreshing = page.waitForRequest("**/api/teams?limit=100");
+  await page.route("**/api/teams?limit=100", r => selector.promise.then(() => r.fallback()));
+  await click(btn("Save team"));
+  await refreshing;
   await btn("Edit details").waitFor();
+  await page.getByRole("heading", { name: "Renamed", exact: true }).waitFor();
+  selector.resolve();
   if (!touch) assert(await btn("Edit details").evaluate(el => document.activeElement === el));
-  assert.deepEqual(writes, [{ name: "Renamed", description: "Edited description",
+  assert.deepEqual(writes, [{ name: "Renamed", description: "Payments API",
     expected_revision: 2, reason: "Team updated" }]);
   assert.equal(await limit.inputValue(), "9");
   const dialog = page.getByRole("dialog", { name: "Discard model policy changes?" });
@@ -395,6 +434,24 @@ async function verify(browser, width) {
   await btn("Sign in").waitFor();
   assert.equal(logouts, 1);
   assert.equal(puts.length, 2);
+
+  // A team denial must hide cached details before the account poll returns.
+  const member = { id: "member", email: "member@example.test", active: true, role: "member", access_revision: 1 };
+  await page.route("**/api/me", route => route.fulfill({ json: member }));
+  await page.goto(teamUrl);
+  const heading = page.getByRole("heading", { name: team.name, exact: true });
+  await heading.waitFor();
+  await click(editPolicy);
+  await save.waitFor();
+  const account = Promise.withResolvers();
+  await page.route("**/api/me", route => account.promise.then(() => route.fallback()));
+  await page.route("**/api/teams/1", route => route.fulfill({ status: 404, json: {} }));
+  await page.clock.fastForward(10_001);
+  await page.getByText("Team access is unavailable").waitFor();
+  assert.equal(await heading.or(editPolicy).count(), 0);
+  const refreshed = page.waitForResponse("**/api/me");
+  account.resolve();
+  await refreshed;
   assert.deepEqual(errors, []);
   console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
   await page.close();

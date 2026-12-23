@@ -50,13 +50,24 @@ export class APIError extends Error {
   }
 }
 
+export function isTemporaryFailure(error: Error) {
+  return (
+    !(error instanceof APIError) ||
+    error.status === 408 ||
+    error.status === 429 ||
+    error.status >= 500
+  );
+}
+
 export async function write<T = void>(
   path: string,
   method: "POST" | "PATCH" | "PUT",
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(path, {
     method,
+    signal,
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),

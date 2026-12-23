@@ -32,7 +32,7 @@ import type {
   TeamPage,
   TeamRepositoryPage,
 } from "./api";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { AuditLog } from "./audit";
 import { ApprovalDocumentationSummary, OwnershipDocumentationAction, TeamDocumentationSection } from "./documentation";
@@ -181,6 +181,16 @@ export function ConfirmAction({
   );
 }
 
+// TeamUpdate strips Unicode White_Space, which differs from JS trim().
+function teamValue(value: string) {
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+function teamChange(original: string, saved: string) {
+  const label = (value: string) => value ? `“${value}”` : "Empty";
+  return original !== saved ? `Original: ${label(original)} · Saved: ${label(saved)}` : undefined;
+}
+
 function TeamEditor({
   team,
   done,
@@ -193,7 +203,7 @@ function TeamEditor({
   reportDraft?: (status: DraftStatus) => void;
 }) {
   const refresh = useTeamRefresh();
-  const { teamQuery } = useScope();
+  const { teamQuery, applyTeamUpdate } = useScope();
   const size = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
   const [edit, setEdit] = useState<{
     base?: Team;
@@ -202,9 +212,13 @@ function TeamEditor({
   } | null>(null);
   const base = edit?.base ?? team;
   const { name, description } = edit ?? team ?? { name: "", description: "" };
-  const dirty = !base || name !== base.name || description !== base.description;
+  const nameChanged = !base || teamValue(name) !== teamValue(base.name);
+  const descriptionChanged = !base || teamValue(description) !== teamValue(base.description);
+  const dirty = nameChanged || descriptionChanged;
   const conflict = team && base && team.revision !== base.revision;
   const save = useMutation({
+    networkMode: team ? "always" : "online",
+    retry: false,
     mutationFn: () =>
       base
         ? write<Team>(`/api/teams/${base.id}`, "PATCH", {
@@ -212,13 +226,17 @@ function TeamEditor({
             description,
             reason: "Team updated",
             expected_revision: base.revision,
-          } satisfies components["schemas"]["TeamUpdate"])
+          } satisfies components["schemas"]["TeamUpdate"], AbortSignal.timeout(30_000))
         : write<Team>("/api/teams", "POST", {
             name,
             description,
             reason: "Team created",
           } satisfies components["schemas"]["NewTeam"]),
-    onSuccess: refresh,
+    onSuccess: (saved) => {
+      if (!team) return refresh();
+      applyTeamUpdate(saved);
+      void refresh();
+    },
   });
   useDraftStatus(reportDraft, save.isPending ? "saving" : dirty ? "editing" : null);
   const canSave = dirty && !conflict && !save.isPending;
@@ -240,11 +258,11 @@ function TeamEditor({
         save.mutate(undefined, {
           onSuccess: () => done("saved"),
           onError: (error) => {
-            if (!team || !(error instanceof APIError)) return;
-            if ([401, 403, 404].includes(error.status)) {
+            if (!team) return;
+            if (error instanceof APIError && [401, 403, 404].includes(error.status)) {
               done("denied");
               void refresh();
-            } else if (error.status === 409) {
+            } else if (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409)) {
               void teamQuery.refetch();
             }
           },
@@ -256,7 +274,7 @@ function TeamEditor({
           label="Team name"
           size={size}
           description={
-            conflict && base.name !== team.name ? `Saved as “${team.name}”` : undefined
+            conflict ? teamChange(base.name, team.name) : undefined
           }
           ref={nameInput}
           hasAutoFocus={!team}
@@ -274,11 +292,7 @@ function TeamEditor({
           label="Description"
           size={size}
           description={
-            conflict && base.description !== team.description
-              ? team.description
-                ? `Saved as “${team.description}”`
-                : "No saved description"
-              : undefined
+            conflict ? teamChange(base.description, team.description) : undefined
           }
           isReadOnly={save.isPending}
           value={description}
@@ -306,8 +320,8 @@ function TeamEditor({
               onClick={() =>
                 reconcile({
                   base: team,
-                  name: name === base.name ? team.name : name,
-                  description: description === base.description ? team.description : description,
+                  name: nameChanged ? name : team.name,
+                  description: descriptionChanged ? description : team.description,
                 })
               }
             />
@@ -320,6 +334,12 @@ function TeamEditor({
             />
           </HStack>
         </>
+      ) : team && save.isError && isTemporaryFailure(save.error) ? (
+        <Banner
+          status="warning"
+          title="Could not confirm the team update"
+          description="It may still complete. Check the saved details before trying again."
+        />
       ) : save.isError ? (
         <Text as="p" role="alert">
           {save.error.message}

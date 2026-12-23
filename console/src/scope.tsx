@@ -19,7 +19,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 import type { Account, Team, TeamPage } from "./api";
-import { APIError, read } from "./api";
+import { APIError, isTemporaryFailure, read } from "./api";
 import { Empty, Freshness } from "./ui";
 
 export const roleLabels: Record<Account["role"], string> = {
@@ -37,6 +37,7 @@ interface Scope {
   teamId: string | null;
   team: Team | undefined;
   teamQuery: UseQueryResult<Team>;
+  applyTeamUpdate: (saved: Team) => void;
   teams: TeamPage | undefined;
   key: string;
   path: (path: string) => string;
@@ -122,8 +123,9 @@ export function ScopeProvider({
   const teamId =
     routeTeamId ?? requestedTeamId ?? (onlyTeam ? String(onlyTeam.id) : null);
   const valid = teamId === null || /^[1-9]\d{0,18}$/.test(teamId);
+  const teamKey = ["team", teamId, identity];
   const selected = useQuery({
-    queryKey: ["team", teamId, identity],
+    queryKey: teamKey,
     queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, signal),
     enabled: valid && teamId !== null,
     retry: false,
@@ -181,6 +183,16 @@ export function ScopeProvider({
         teamId,
         team: selected.data,
         teamQuery: selected,
+        applyTeamUpdate(saved) {
+          const current = client.getQueryState<Team>(teamKey);
+          if (
+            current?.data?.id === saved.id &&
+            (!current.error || isTemporaryFailure(current.error)) &&
+            current.data.revision < saved.revision
+          ) {
+            client.setQueryData(teamKey, saved);
+          }
+        },
         teams: teams.data,
         key,
         path,

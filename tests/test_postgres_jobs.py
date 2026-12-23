@@ -141,6 +141,14 @@ class PostgreSQLJobTests(unittest.TestCase):
                                      jobs.ReviewJobStatus.FAILED if status is ReviewStatus.FAILED
                                      else jobs.ReviewJobStatus.SUPERSEDED)
 
+    @staticmethod
+    def shared_reservations(connection: psycopg.Connection) -> int:
+        return connection.execute(
+            """SELECT count(*) FROM review_agent.model_executions
+               WHERE connection_id = %s AND finished_at IS NULL""",
+            (review_contract.SHARED_CONNECTION_ID,),
+        ).fetchone()[0]
+
     def test_remote_execution_keeps_account_busy_after_worker_lease_expires(
         self,
     ) -> None:
@@ -186,9 +194,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             )
         with self.runtime.transaction() as connection:
             jobs.recover_expired_leases(connection, limit=10)
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 1
-            )
+            self.assertEqual(self.shared_reservations(connection), 1)
             self.assertIsNone(
                 self.claim_job(
                     connection, lease_owner="retry", lease_duration=timedelta(minutes=2)
@@ -197,9 +203,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             jobs.finish_model_execution(
                 connection, session=session, runtime_instance=instance
             )
-            self.assertEqual(
-                jobs.active_model_executions(connection, connection_id=1), 0
-            )
+            self.assertEqual(self.shared_reservations(connection), 0)
             retry = self.claim_job(
                 connection, lease_owner="retry", lease_duration=timedelta(minutes=2)
             )

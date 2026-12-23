@@ -553,7 +553,7 @@ def claim_next_delivery(
     lease_owner: str,
     lease_duration: timedelta,
 ) -> WebhookDelivery | None:
-    """Claim one delivery without overlapping reads of the same review target."""
+    """Claim one delivery without overlapping live admissions for a review target."""
     _require_transaction(connection)
     owner = _actor(lease_owner, field="lease_owner")
     if lease_duration <= timedelta(0):
@@ -588,6 +588,9 @@ def claim_next_delivery(
                       WHERE ready.command_category = 'review'
                         AND busy.status = 'processing'
                         AND busy.command_category = 'review'
+                        -- Superseded updates cannot admit or cancel work.
+                        -- A close must not wait for their leases to expire.
+                        AND busy.coalesced_by_delivery_id IS NULL
                         AND busy.provider_repository_id = ready.provider_repository_id
                         AND busy.review_purpose = ready.review_purpose
                         -- Check reruns resolve the PR only at authorization.

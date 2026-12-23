@@ -422,6 +422,11 @@ release's upgrade notes say when that applies. In that case let the
 those reviews again afterwards, as
 [Failure codes](./OPERATIONS.md#failure-codes) describes.
 
+When `review-db-migrate` adds `github_webhook_unresolved_review_idx`, allow
+time for one scan of `github_webhook_deliveries`. The index covers pending
+reviews with an unknown PR number. PostgreSQL blocks writes to the table
+while it builds the index, even if there are no such reviews.
+
 ### Upgrade with Compose
 
 Set `REVIEW_AGENT_IMAGE` and `POSTGRES_IMAGE` to the recorded digest references,

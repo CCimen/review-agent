@@ -508,6 +508,35 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.github_webhook_deliveries WHERE status = 'received'").fetchone()[0], 1)
 
+    def test_close_cancels_documentation_while_superseded_update_is_still_reading(self) -> None:
+        self.enable_documentation()
+
+        def close_during_update() -> None:
+            closed = self.register("pull_request", self.documentation_event("closed"))
+            github = _GitHub()
+            github.state = "closed"
+            result = self.processor(github).process_next(lease_owner="close")
+            assert result is not None
+            self.assertEqual(result.delivery_id, closed)
+            self.assertEqual(result.reason, "documentation_pull_ineligible")
+
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            self.settle_documentation(self.register("pull_request", self.documentation_event()))
+            active = self.processor().process_next(lease_owner="original")
+            assert active is not None and active.run_id is not None and active.job_id is not None
+            self.settle_documentation(self.register("pull_request", self.documentation_event()))
+            github = _GitHub(before_pull=close_during_update)
+            github.head_sha = "c" * 40
+            late = self.processor(github).process_next(lease_owner="update")
+        self.assertEqual(late.reason if late else None, "documentation_coalesced")
+        with self.runtime.transaction() as connection:
+            run = postgres_review_runs.get_run(connection, active.run_id)
+            self.assertEqual(run.failure_code, "documentation_ineligible")
+            self.assertEqual(jobs.get_job(connection, active.job_id).status, jobs.ReviewJobStatus.FAILED)
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 1
+            )
+
     def test_stale_close_cannot_cancel_active_documentation(self) -> None:
         self.enable_documentation()
         self.settle_documentation(self.register("pull_request", self.documentation_event()))

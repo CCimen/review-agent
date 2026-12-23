@@ -13418,6 +13418,10 @@
             "type": "integer",
             "title": "Due"
           },
+          "paused_due": {
+            "type": "integer",
+            "title": "Paused Due"
+          },
           "delayed": {
             "type": "integer",
             "title": "Delayed"
@@ -13563,6 +13567,7 @@
           "kind",
           "waiting",
           "due",
+          "paused_due",
           "delayed",
           "leased",
           "expired_leases",

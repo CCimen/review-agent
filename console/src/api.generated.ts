@@ -3479,6 +3479,8 @@ export interface components {
             waiting: number;
             /** Due */
             due: number;
+            /** Paused Due */
+            paused_due: number;
             /** Delayed */
             delayed: number;
             /** Leased */

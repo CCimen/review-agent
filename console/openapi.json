@@ -2150,7 +2150,7 @@
     "/api/usage": {
       "get": {
         "summary": "Usage",
-        "description": "Usage for owners and admins, grouped by team, repository or GitHub login.\n\nA requester narrows every grouping to the reviews one GitHub login asked\nfor, so a team or repository breakdown can be read for one person.\nThe period selects retained requests by start time. Outcomes and all\nreported attempt tokens reflect the current snapshot, including retries\nand later reports. Teams follow current repository ownership. Null token\ntotals mean no usage was reported; reported/started attempts show coverage.",
+        "description": "Usage for owners and admins, grouped by team, repository or GitHub login.\n\nA requester narrows every grouping to the reviews one GitHub login asked\nfor, so a team or repository breakdown can be read for one person.\nThe period selects retained requests by start time. Outcomes and all\nreported attempt tokens reflect the current snapshot, including retries\nand later reports. Team scope always selects currently owned repositories.\nThe team grouping uses current ownership. The admission_team grouping uses\nthe team ID recorded at admission and its current name, with an unknown\ngroup for missing IDs. Null token totals mean no usage was reported.\nReported and started attempts show coverage.",
         "operationId": "usage_api_usage_get",
         "security": [
           {
@@ -2227,6 +2227,7 @@
             "schema": {
               "enum": [
                 "team",
+                "admission_team",
                 "repository",
                 "requester"
               ],
@@ -16654,6 +16655,7 @@
             "type": "string",
             "enum": [
               "team",
+              "admission_team",
               "repository",
               "requester"
             ],

@@ -295,15 +295,18 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             first = await response.json()
             self.assertEqual(first["runtime_key"], "shared")
-            self.assertTrue(first["observation"]["data"]["refreshing"])
-            response = await self.client.get(
-                "/v1/review-agent/quota/openai-codex", headers=self.headers
-            )
-            self.assertEqual(response.status, 200)
-            second = await response.json()
-            self.assertEqual(
-                second["observation"]["data"]["snapshot"]["reset_credits_available"], 0
-            )
+            data = first["observation"]["data"]
+            self.assertTrue(data["refreshing"])
+            # A second request can arrive while the provider thread is still running.
+            async with asyncio.timeout(3):
+                while data["refreshing"]:
+                    response = await self.client.get(
+                        "/v1/review-agent/quota/openai-codex", headers=self.headers
+                    )
+                    self.assertEqual(response.status, 200)
+                    data = (await response.json())["observation"]["data"]
+            self.assertIsNotNone(data["snapshot"])
+            self.assertEqual(data["snapshot"]["reset_credits_available"], 0)
             self.assertEqual(remote.call_count, 1)
 
     async def test_rejected_native_handler_releases_execution_reservation(self) -> None:

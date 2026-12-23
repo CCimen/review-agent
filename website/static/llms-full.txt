@@ -660,10 +660,10 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Migrations 040 through 043
+#### Migrations 040 through 044
 
 Drain review and publication work and stop all application writers, including
-the GitHub App workers. Apply migrations 040 through 043 in order. Upgrade all
+the GitHub App workers. Apply migrations 040 through 044 in order. Upgrade all
 services to the same revision before resuming work. Start the new GitHub gateway
 before the workers and publisher. An older gateway cannot restore a cancelled
 check after an interrupted GitHub response.
@@ -679,6 +679,13 @@ Migration 042 gives each new job claim its own source credentials. If a
 lease expires, the worker can reclaim the job through normal recovery.
 With migration 043, the publisher obtains a grant for each pending historical
 comment rewrite on its first attempt. A successful rewrite retires the grant.
+
+Migration 044 indexes stored check IDs for reruns. Allow time for an index
+build over the publication history during the same maintenance window.
+Only a check with one known owner can narrow the scheduling lock to a
+single pull request. The gateway rechecks the owner and requester before
+admission. Older deliveries with no recorded pull request keep the
+repository-wide lock for documentation until they finish or expire.
 
 #### 0.5.0-rc.1 to 0.5.0-rc.2
 

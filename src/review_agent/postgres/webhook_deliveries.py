@@ -561,9 +561,20 @@ def claim_next_delivery(
     # SKIP LOCKED alone lets another worker pass the first row before its
     # processing lease is visible. Serialize only this short claim transaction.
     # A separate READ COMMITTED statement sees the preceding claim's commit.
-    connection.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('review-agent:webhook:claim', 0))"
-    )
+    claim = connection.execute(
+        """
+        SELECT pg_advisory_xact_lock(hashtextextended('review-agent:webhook:claim', 0)),
+               EXISTS (
+                   SELECT 1 FROM review_agent.github_webhook_deliveries
+                   WHERE status = 'processing' AND lease_expires_at <= statement_timestamp()
+               )
+        """
+    ).fetchone()
+    # Fence expired workers before admitting the next request. A heartbeat
+    # may still be committing, so a timestamp alone cannot clear the barrier.
+    # SKIP LOCKED leaves those rows busy until a later claim or sweep.
+    if claim is not None and claim[1]:
+        recover_expired_deliveries(connection, limit=8, actor=owner, return_deliveries=False)
     with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
         row = cursor.execute(
             f"""
@@ -848,13 +859,15 @@ def recover_expired_deliveries(
     *,
     limit: int,
     actor: str,
+    return_deliveries: bool = True,
 ) -> tuple[WebhookDelivery, ...]:
     """Recover a bounded batch of expired leases without blocking live work."""
     _require_transaction(connection)
     row_limit = _integer(limit, field="limit", minimum=1)
     recovery_actor = _actor(actor, field="actor")
+    returning = f"RETURNING {_QUALIFIED_DELIVERY_COLUMNS}" if return_deliveries else ""
     with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
-        rows = cursor.execute(
+        cursor.execute(
             f"""
             WITH candidate AS MATERIALIZED (
                 SELECT id
@@ -901,10 +914,11 @@ def recover_expired_deliveries(
             WHERE delivery.id = candidate.id
               AND delivery.status = 'processing'
               AND delivery.lease_expires_at <= statement_timestamp()
-            RETURNING {_QUALIFIED_DELIVERY_COLUMNS}
+            {returning}
             """,
             (row_limit, recovery_actor, recovery_actor),
-        ).fetchall()
+        )
+        rows = cursor.fetchall() if return_deliveries else []
     return tuple(sorted((_delivery(row) for row in rows), key=lambda item: item.id))
 
 

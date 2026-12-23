@@ -158,6 +158,22 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         self.assertEqual(files[0]["context_hash_source"], "blob")
         self.assertEqual(files[0]["context_hash"], f"{0:040x}")
 
+    def test_selective_patches_preserve_every_path_and_context_hash_across_pages(self):
+        master = _files(102)
+        master[0]["sha"] = ""  # Hash this patch even though the body will be discarded.
+        master[100]["filename"] = "src/file_0001.py"
+        master[100]["patch"] = "@@ -1 +1 @@\n-x\n+y"
+        master[101]["filename"] = "src\\file_0101.py"
+        full = source_tools.load_changed_files(self._source(master))
+        selected = source_tools.load_changed_files(
+            self._source(master), patch_paths={"src/file_0001.py", "src/file_0101.py"}
+        )
+        self.assertEqual(
+            selected,
+            [entry if i in (1, 100, 101) else {**entry, "patch": None}
+             for i, entry in enumerate(full)],
+        )
+
     def test_changed_files_patch_hash_fallback_when_no_blob_sha(self):
         # Suppression-compatibility contract: with no blob SHA, the context hash is the
         # deterministic patch hash and the source is "patch" (not the head fallback yet).

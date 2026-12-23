@@ -16,7 +16,7 @@ from ..domain.review import ReviewRunId
 from ..github.gateway import GitHubGatewayError
 from ..postgres import findings as postgres_findings, jobs as postgres_jobs
 from ..postgres.runtime import PostgreSQLRuntimeError
-from .source import load_changed_files
+from ..review.source_initialization import load_changed_files
 from ..review.tool_runtime import (
     JsonObject,
     ReviewRunTerminal,
@@ -103,15 +103,16 @@ def record_review_findings(args: dict[str, Any], **context: Any) -> str:
             ),
             expected_head_sha=head_sha,
         )
-        # An empty batch still goes through snapshot, part and recording checks.
-        # Only findings need file context for path, hash and suggestion validation.
-        files = load_changed_files(source) if findings else []
-        # Honest-partial recording: when GitHub reports more changed files than were
-        # enumerated (e.g. a PR beyond the files-API ceiling), record findings for the
-        # files that WERE enumerated rather than hard-refusing the whole review.
-        # Findings on un-enumerated paths are still rejected below, and incomplete
-        # coverage is surfaced by the renderer's "Review context incomplete" banner —
-        # the review is never silently dropped nor falsely reported clean.
+        # Keep the entire inventory for validation even on an incomplete
+        # review. Only suggestions need patch bodies after a page is decoded.
+        patch_paths: set[str] = set()
+        for raw in findings:
+            if isinstance(raw, dict):
+                candidate = cast(JsonObject, raw)
+                path = candidate.get("path")
+                if isinstance(path, str) and candidate.get("suggestion") is not None:
+                    patch_paths.add(path)
+        files = load_changed_files(source, patch_paths=patch_paths) if findings else []
         changed_by_path = {str(item.get("path", "")): item for item in files}
         finding_objects: list[JsonObject] = []
         for raw_finding in findings:

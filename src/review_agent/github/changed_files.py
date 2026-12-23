@@ -14,13 +14,15 @@ claiming coverage it could not obtain.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, Protocol, TypeVar, cast
 
 from ..domain.diff import ChangedFile, PatchState
 
 JsonObject = dict[str, Any]
+_T = TypeVar("_T")
 
 IndexState = Literal["complete", "incomplete", "api_limit", "budget_exceeded"]
 
@@ -55,17 +57,6 @@ def _int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _parse_items(raw: bytes) -> list[JsonObject]:
-    decoded = json.loads(raw.decode("utf-8"))
-    if not isinstance(decoded, list):
-        raise ValueError("GitHub returned an unexpected changed-files response")
-    items: list[JsonObject] = []
-    for entry in cast("list[Any]", decoded):
-        if isinstance(entry, dict):
-            items.append(cast(JsonObject, entry))
-    return items
-
-
 def _to_changed_file(item: JsonObject) -> ChangedFile:
     status = str(item.get("status", ""))[:40]
     changes = _int(item.get("changes"))
@@ -92,52 +83,63 @@ def _to_changed_file(item: JsonObject) -> ChangedFile:
     )
 
 
-def _full_pass(
-    request: RequestFn,
-    per_page: int,
-    max_files: int,
-) -> list[JsonObject] | None:
-    """Enumerate every page at a constant ``per_page``.
-
-    Returns the complete raw-item list, or ``None`` if any page overflowed the
-    byte budget (signal to retry the whole pass at a smaller page size).
-    """
-    items: list[JsonObject] = []
-    page = 1
-    while len(items) < max_files:
-        raw, truncated, _ = request(per_page, page)
-        if truncated:
-            return None
-        page_items = _parse_items(raw)
-        items.extend(page_items)
-        if len(page_items) < per_page:
-            break
-        page += 1
-    return items[:max_files]
-
-
-def _terminal_pass(
-    request: RequestFn,
-    max_files: int,
-) -> list[JsonObject]:
-    """Single-file pass: register what fits, skip (but count) overflowed files."""
-    items: list[JsonObject] = []
-    page = 1
-    while page <= max_files and len(items) < max_files:
-        raw, truncated, _ = request(1, page)
-        if truncated:
-            page += 1
-            continue
-        page_items = _parse_items(raw)
-        if not page_items:
-            break
-        items.extend(page_items)
-        page += 1
+def _project_page(
+    raw: bytes, project: Callable[[ChangedFile], _T], remaining: int
+) -> list[_T]:
+    decoded = json.loads(raw.decode("utf-8"))
+    if not isinstance(decoded, list):
+        raise ValueError("GitHub returned an unexpected changed-files response")
+    items: list[_T] = []
+    for entry in cast("list[Any]", decoded):
+        if isinstance(entry, dict):
+            items.append(project(_to_changed_file(cast(JsonObject, entry))))
+            if len(items) == remaining:
+                break
     return items
 
 
-def _index(raw_items: list[JsonObject], reported: int, max_files: int, *, terminal: bool) -> ChangedFileIndex:
-    files = [_to_changed_file(item) for item in raw_items]
+def collect_changed_files(
+    request: RequestFn,
+    project: Callable[[ChangedFile], _T],
+    *,
+    max_files: int = GITHUB_PR_FILES_LIMIT,
+    per_page_sequence: tuple[int, ...] = DEFAULT_PER_PAGE_SEQUENCE,
+) -> tuple[list[_T], bool]:
+    """Project each page before fetching more. Return results and terminal-pass flag.
+
+    The projection must be side-effect free. A later overflow discards all the
+    results of this pass, including already projected pages.
+    """
+    sizes = iter(per_page_sequence)
+    while True:
+        size = next(sizes, None)
+        terminal = size is None
+        per_page = 1 if size is None else size
+        items: list[_T] = []
+        for page in range(1, max_files + 1):
+            raw, truncated, _ = request(per_page, page)
+            if truncated:
+                if terminal:
+                    continue
+                break
+            entries = _project_page(raw, project, max_files - len(items))
+            items.extend(entries)
+            if len(entries) < per_page or len(items) >= max_files:
+                return items, terminal
+        else:
+            return items, terminal
+
+
+def enumerate_changed_files(
+    request: RequestFn,
+    *,
+    reported: int,
+    max_files: int = GITHUB_PR_FILES_LIMIT,
+    per_page_sequence: tuple[int, ...] = DEFAULT_PER_PAGE_SEQUENCE,
+) -> ChangedFileIndex:
+    files, terminal = collect_changed_files(
+        request, lambda entry: entry, max_files=max_files, per_page_sequence=per_page_sequence
+    )
     registered = len(files)
     if registered >= reported and registered > 0:
         state: IndexState = "complete"
@@ -148,18 +150,3 @@ def _index(raw_items: list[JsonObject], reported: int, max_files: int, *, termin
     else:
         state = "incomplete"
     return ChangedFileIndex(files=files, index_state=state, reported=reported, registered=registered)
-
-
-def enumerate_changed_files(
-    request: RequestFn,
-    *,
-    reported: int,
-    max_files: int = GITHUB_PR_FILES_LIMIT,
-    per_page_sequence: tuple[int, ...] = DEFAULT_PER_PAGE_SEQUENCE,
-) -> ChangedFileIndex:
-    for per_page in per_page_sequence:
-        raw_items = _full_pass(request, per_page, max_files)
-        if raw_items is not None:
-            return _index(raw_items, reported, max_files, terminal=False)
-    raw_items = _terminal_pass(request, max_files)
-    return _index(raw_items, reported, max_files, terminal=True)

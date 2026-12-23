@@ -27,6 +27,7 @@ async function verify(browser, width) {
     effective_model: "example", effective_reasoning_effort: "high" };
   const puts = [];
   let logouts = 0;
+  let releaseSave;
   const refreshSettings = Promise.withResolvers();
   const settingsPage = {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
@@ -39,7 +40,7 @@ async function verify(browser, width) {
     { provider: "anthropic", model: "replacement" },
   ];
   const writes = [];
-  await page.route("**/*", route => {
+  await page.route("**/*", async route => {
     const req = route.request();
     const url = new URL(req.url());
     if (url.origin !== "http://console.test") return route.abort();
@@ -59,6 +60,7 @@ async function verify(browser, width) {
         provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
     }
     if (api === "/api/settings" && req.method() === "PUT") {
+      await releaseSave.promise;
       const { settings: saved, expected_revision } = req.postDataJSON();
       writes.push([saved.model_provider, saved.model, saved.repository_concurrency,
         saved.active_job_limit, expected_revision]);
@@ -71,6 +73,7 @@ async function verify(browser, width) {
     if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision === 2)
       return refreshSettings.promise.then(() => route.fulfill({ json: settingsPage }));
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
+      await releaseSave.promise;
       const { name, allowed_routes, expected_revision, max_concurrency } = req.postDataJSON();
       writes.push({ name, allowed_routes, expected_revision, max_concurrency });
       if (connection.revision === 2) {
@@ -161,10 +164,20 @@ async function verify(browser, width) {
       // Astryx focuses the selected model on the next frame, which can steal Enter from Save.
       await btn("replacement").and(page.locator(":focus")).waitFor();
     }
-    const result = page.waitForResponse(r =>
-      new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.request().method()));
+    releaseSave = Promise.withResolvers();
+    const pending = page.waitForRequest(r =>
+      new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.method()));
     await click(submit);
-    await result;
+    const request = await pending;
+    const link = page.getByRole("link", { name: url === "/settings" ? "Users & roles" : "All connections" });
+    await click(link);
+    const saving = page.getByRole("dialog", { name: "Leave while saving?", exact: true });
+    await saving.getByRole("button", { name: "Leave page" }).waitFor();
+    await click(btn("Stay on page"));
+    await saving.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).pathname, url);
+    releaseSave.resolve();
+    await request.response();
     if (url === "/settings") {
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 1]]);
       await page.getByText("Review settings saved.").waitFor();

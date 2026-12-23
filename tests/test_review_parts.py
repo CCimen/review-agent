@@ -187,6 +187,12 @@ class ReviewPartPlanTests(unittest.TestCase):
             plan.parts, (("a.py", "ab.py", "ac.py", "migrations/5.sql"), ("b.py", "bb.py"))
         )
 
+        # Without the fifth migration, the seven-file plan is a strict gain.
+        more = review_domain.plan_review_parts(
+            files[:-1], part_target=15_000, part_limit=20_000, max_parts=2
+        )
+        self.assertEqual(more.unassigned, ("a.py", "b.py"))
+
     def test_gap_filling_reserves_room_for_path_metadata(self) -> None:
         long_path = "d/" + "x" * 495 + ".py"
         quoted_path = "e/" + 'say"' * 20 + ".py"

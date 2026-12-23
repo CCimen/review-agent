@@ -34,7 +34,7 @@ import type {
 import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { AuditLog } from "./audit";
-import { ApprovalDocumentationSummary, OwnershipDocumentationAction, TeamDocumentationSection } from "./documentation";
+import { ApprovalDocumentationSummary, OwnershipDocumentationAction, OwnershipReceipt, TeamDocumentationSection } from "./documentation";
 import {
   isAdmin,
   ScopedLink as Link,
@@ -339,8 +339,8 @@ export function TeamsPage() {
         repositoryId={assignRepository}
         destinationTeamId={team.id}
         expectedTeamId={null}
-        done={(confirmed) => {
-          setAssigned(`${confirmed.repository} now belongs to ${confirmed.destination_team_name}`);
+        done={(message) => {
+          setAssigned(message);
           clearAssignment();
         }}
       />
@@ -468,14 +468,7 @@ export function TeamsPage() {
         />
       </TabList>
       {assigned && !assignRepository ? (
-        <Banner
-          status="success"
-          title={assigned}
-          description="Its retained review history moved with it."
-          collapsible={false}
-          isDismissable
-          onDismiss={() => setAssigned(null)}
-        />
+        <OwnershipReceipt title={assigned} dismiss={() => setAssigned(null)} />
       ) : null}
       {assignRepository ? (
         <Banner
@@ -854,6 +847,11 @@ function TeamRepositories({
    *  the confirmation applies to it rather than to whichever row is found. */
   const [moving, setMoving] = useState<TeamRepository | null>(null);
   const [teamSearch, setTeamSearch] = useState("");
+  const [moved, setMoved] = useState<string | null>(null);
+  const destinationSearch = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (moving) destinationSearch.current?.focus();
+  }, [moving]);
   const admin = isAdmin(scope.current.role);
   const query = useQuery({
     queryKey: ["team-repositories", team.id, after, "scoped", scope.key],
@@ -930,20 +928,8 @@ function TeamRepositories({
             width: pixel(200),
             renderCell: (repo: TeamRepository) => (
               <VStack gap={1} hAlign="start">
-                {moving?.repository_id === repo.repository_id && destination ? (
-                  <OwnershipDocumentationAction
-                    label="Confirm move"
-                    repositoryId={repo.repository_id}
-                    destinationTeamId={Number(destination)}
-                    expectedTeamId={team.id}
-                    width="100%"
-                    done={() => {
-                      setMoving(null);
-                      setDestination("");
-                    }}
-                  />
-                ) : moving?.repository_id === repo.repository_id ? (
-                  <Text type="supporting">Choose a destination above</Text>
+                {moving?.repository_id === repo.repository_id ? (
+                  <Text type="supporting">{destination ? "Confirm the move above" : "Choose a destination above"}</Text>
                 ) : (
                   <Button
                     label="Move to another team"
@@ -952,6 +938,7 @@ function TeamRepositories({
                     onClick={() => {
                       setDestination("");
                       setTeamSearch("");
+                      setMoved(null);
                       setMoving(repo);
                     }}
                   />
@@ -1073,7 +1060,8 @@ function TeamRepositories({
             </Text>
 
             <TextInput
-              label={"Find destination team"}
+              ref={destinationSearch}
+              label="Find destination team"
               placeholder="Type at least two characters"
               value={teamSearch}
               onChange={(value) => {
@@ -1111,9 +1099,24 @@ function TeamRepositories({
                 ) : null}
               </>
             ) : null}
+            {moving && destination ? (
+              <OwnershipDocumentationAction
+                key={`${moving.repository_id}:${destination}`}
+                label="Confirm move"
+                repositoryId={moving.repository_id}
+                destinationTeamId={Number(destination)}
+                expectedTeamId={team.id}
+                done={(message) => {
+                  setMoved(message);
+                  setMoving(null);
+                  setDestination("");
+                }}
+              />
+            ) : null}
           </VStack>
         </Collapsible>
       ) : null}
+      {admin && moved && <OwnershipReceipt title={moved} dismiss={() => setMoved(null)} />}
       <Freshness query={query} />
       {query.data?.items.length ? (
         <VStack
@@ -1462,7 +1465,7 @@ export function TeamDetail() {
           ) : tab === "audit" && isAdmin(scope.current.role) ? (
             <AuditLog teamId={team.id} />
           ) : (
-            <TeamRepositories team={team} maintain={maintain} />
+            <TeamRepositories key={team.id} team={team} maintain={maintain} />
           )}
         </>
       ) : (

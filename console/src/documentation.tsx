@@ -25,7 +25,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import documentationStarter from "../../examples/repository-context/.review-agent/documentation.toml?raw";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { RepositoryPage } from "./api";
 import type { components } from "./api.generated";
 import { ScopedLink as Link, useScope } from "./scope";
@@ -908,13 +908,62 @@ type OwnershipAction = {
   destinationTeamId: number;
   expectedTeamId: number | null;
   label: string;
-  done: (confirmed: OwnershipPreview) => void;
-  width?: string;
+  done: (message: string) => void;
 };
 
+// Replace lost focus without interrupting an operator who has moved on.
+function focusIfLost(element: HTMLElement | null) {
+  // The disabled submit can still hold focus until the next layout.
+  const active = document.activeElement;
+  if (active === document.body ||
+      (active?.matches(":disabled") && element?.closest("form")?.contains(active))) {
+    element?.focus();
+  }
+}
+
+function ownershipMessage(confirmed: OwnershipPreview) {
+  return `${confirmed.repository} now belongs to ${confirmed.destination_team_name}`;
+}
+
+export function OwnershipReceipt({ title, dismiss }: { title: string; dismiss?: () => void }) {
+  return (
+    <Banner
+      ref={focusIfLost}
+      tabIndex={-1}
+      status="success"
+      title={title}
+      description="Its retained review history is available to this team."
+      collapsible={false}
+      isDismissable={!!dismiss}
+      onDismiss={dismiss}
+    />
+  );
+}
+
+function useOwnershipChange({
+  repositoryId, destinationTeamId, expectedTeamId, label,
+}: OwnershipAction) {
+  const scope = useScope();
+  const refresh = usePolicyRefresh();
+  return useMutation({
+    networkMode: "always",
+    retry: false,
+    mutationFn: (confirmed: OwnershipPreview) =>
+      write(scope.path(`/api/repository-ownership/${repositoryId}`), "PUT", {
+        team_id: destinationTeamId,
+        expected_team_id: expectedTeamId,
+        expected_documentation_revision: confirmed.revision,
+        reason: label,
+      } satisfies components["schemas"]["RepositoryAssignment"], AbortSignal.timeout(30_000)),
+    onSuccess: () => void refresh(),
+  });
+}
+
 export function OwnershipDocumentationAction(props: OwnershipAction) {
-  const { repositoryId, destinationTeamId, expectedTeamId, label, width } = props;
+  const { repositoryId, destinationTeamId, expectedTeamId, label } = props;
   const [open, setOpen] = useState(false);
+  // Keep the write and its observer alive if the preview is collapsed.
+  const save = useOwnershipChange(props);
   if ([repositoryId, destinationTeamId, expectedTeamId].some(
     (id) => id !== null && (!Number.isSafeInteger(id) || id < 1),
   )) return <Text>Cannot verify the repository or team ID.</Text>;
@@ -922,19 +971,26 @@ export function OwnershipDocumentationAction(props: OwnershipAction) {
     <VStack gap={3}>
       <HStack gap={3}>
         <Button
-          label={label}
-          width={width}
+          label={open ? "Hide preview" : expectedTeamId === null ? label : "Preview move"}
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         />
       </HStack>
+      {!open && save.isPending && <Text role="status">Saving assignment…</Text>}
+      {!open && save.isError && (
+        <Banner
+          status="warning"
+          title="Could not confirm the assignment"
+          description="Reopen the preview to check repository ownership."
+        />
+      )}
       {open && (
         <OwnershipDocumentationConfirmation
-          key={`${repositoryId}:${destinationTeamId}`}
           {...props}
-          done={(confirmed) => {
+          save={save}
+          done={(message) => {
             setOpen(false);
-            props.done(confirmed);
+            props.done(message);
           }}
           cancel={() => setOpen(false)}
         />
@@ -950,10 +1006,9 @@ function OwnershipDocumentationConfirmation({
   label,
   done,
   cancel,
-}: OwnershipAction & { cancel: () => void }) {
+  save,
+}: OwnershipAction & { cancel: () => void; save: ReturnType<typeof useOwnershipChange> }) {
   const scope = useScope();
-  const refresh = usePolicyRefresh();
-  const [stale, setStale] = useState(false);
   const query = useQuery({
     queryKey: [
       "ownership-documentation",
@@ -967,31 +1022,33 @@ function OwnershipDocumentationConfirmation({
         scope.path(
           `/api/repository-ownership/${repositoryId}/preview?destination_team_id=${destinationTeamId}`,
         ),
-        signal,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       ),
+    networkMode: "always",
+    retry: false,
+    staleTime: 0,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const save = useMutation({
-    networkMode: "always",
-    mutationFn: (confirmed: OwnershipPreview) =>
-      write(scope.path(`/api/repository-ownership/${repositoryId}`), "PUT", {
-        team_id: destinationTeamId,
-        expected_team_id: expectedTeamId,
-        expected_documentation_revision: confirmed.revision,
-        reason: label,
-      } satisfies components["schemas"]["RepositoryAssignment"]),
-    onSuccess: () => void refresh(),
-    onError: (error) => {
-      if (error instanceof APIError && error.status === 409) setStale(true);
-    },
-  });
+  const uncertain = save.isError && isTemporaryFailure(save.error);
+  const stale = uncertain || (save.error instanceof APIError && save.error.status === 409);
   const preview = save.isPending ? save.variables : query.data;
   const verified = preview?.repository_id === repositoryId &&
     preview.destination_team_id === destinationTeamId &&
     Boolean(preview.repository?.trim() && preview.destination_team_name?.trim() && preview.revision);
-  const ownershipChanged = preview && preview.previous_team_id !== expectedTeamId;
+  const ownershipChanged = verified && preview.previous_team_id !== expectedTeamId;
+  const atDestination = ownershipChanged && preview.previous_team_id === destinationTeamId;
+  const refresh = usePolicyRefresh();
+  // Only a new read for this mounted assignment can settle a lost response.
+  const recovered = atDestination && stale && query.isFetchedAfterMount &&
+    query.isSuccess && !query.isFetching;
+  useEffect(() => {
+    if (!recovered) return;
+    save.reset();
+    done(ownershipMessage(preview));
+    void refresh();
+  }, [recovered, preview, save, done, refresh]);
   const canSave = verified && !ownershipChanged && !stale &&
     !query.isError && !query.isFetching && !save.isPending;
   return (
@@ -999,7 +1056,9 @@ function OwnershipDocumentationConfirmation({
       onSubmit={(event) => {
         event.preventDefault();
         // A late response must not close a different assignment after navigation.
-        if (canSave) save.mutate(preview, { onSuccess: (_, confirmed) => done(confirmed) });
+        if (canSave) save.mutate(preview, {
+          onSuccess: (_, confirmed) => done(ownershipMessage(confirmed)),
+        });
       }}
     >
       <VStack gap={3}>
@@ -1007,14 +1066,17 @@ function OwnershipDocumentationConfirmation({
         {preview && !verified && (
           <Text role="alert">Cannot verify the repository or destination team. Reload before assigning.</Text>
         )}
-        {ownershipChanged && (
+        {atDestination && !stale && query.isSuccess && !query.isFetching && (
+          <OwnershipReceipt title={ownershipMessage(preview)} />
+        )}
+        {ownershipChanged && !atDestination && (
           <Banner
             status="warning"
             title="The repository has moved"
             description="Close this preview and reopen the repository from its current owning team before moving it again."
           />
         )}
-        {verified && (
+        {verified && !ownershipChanged && (
           <>
             <Text as="p" wordBreak="break-word">
               Move {preview.repository} and its history to {preview.destination_team_name}.
@@ -1035,28 +1097,31 @@ function OwnershipDocumentationConfirmation({
             </Text>
           </>
         )}
-        {save.isError && (
+        {save.isError && !ownershipChanged && (
           <Banner
             status={stale ? "warning" : "error"}
             title={
-              stale
-                ? "Ownership or policy changed"
-                : "Could not move the repository"
+              uncertain
+                ? "Could not confirm the assignment"
+                : stale
+                  ? "Ownership or policy changed"
+                  : "Could not move the repository"
             }
-            description={save.error.message}
+            description={uncertain
+              ? "The move may still complete. Refresh the preview to check who owns the repository before trying again."
+              : save.error.message}
           />
         )}
         <HStack gap={3} wrap="wrap">
-          {stale && (
+          {stale && !ownershipChanged && (
             <Button
+              ref={focusIfLost}
               label="Refresh assignment preview"
               isDisabled={query.isFetching || save.isPending}
               onClick={async () => {
                 const result = await query.refetch();
-                if (result.isSuccess) {
-                  setStale(false);
-                  save.reset();
-                }
+                if (result.isSuccess && !result.isFetching &&
+                    result.data.previous_team_id !== destinationTeamId) save.reset();
               }}
             />
           )}
@@ -1067,7 +1132,7 @@ function OwnershipDocumentationConfirmation({
             isDisabled={!canSave}
             isLoading={save.isPending}
           />
-          <Button label="Cancel" isDisabled={save.isPending} onClick={cancel} />
+          <Button label={ownershipChanged ? "Close" : "Cancel"} isDisabled={save.isPending} onClick={cancel} />
         </HStack>
       </VStack>
     </Form>

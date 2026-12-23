@@ -98,6 +98,7 @@ class FakePostgresPublicationGitHub:
         self.next_review_id = 800
         self.kill_after_create = False
         self.fail_on_call = False
+        self.base_sha = "b" * 40
         self.head_sha = "a" * 40
         self.pull_state = "open"
         self.issue_comments_newest_first = False
@@ -184,7 +185,7 @@ class FakePostgresPublicationGitHub:
         return PullRequestState(
             state=self.pull_state,
             draft=False,
-            base_sha="b" * 40,
+            base_sha=self.base_sha,
             head_sha=self.head_sha,
         )
 
@@ -3326,6 +3327,32 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         self.assertEqual(result.status, "stale")
         self.assertEqual(github.checks[0].conclusion, "cancelled")
         self.assertEqual(github.checks[0].head_sha, "a" * 40)
+
+    def test_base_change_during_notice_scan_keeps_prior_documentation_failure(self) -> None:
+        github = FakePostgresPublicationGitHub(self.runtime)
+        prior, _ = self.start_recorded_run(request_key="failed-docs", purpose=ReviewPurpose.DOCUMENTATION)
+        with self.runtime.transaction() as connection:
+            postgres_review_runs.fail_run(connection, prior, failure_code="review_deliver_error")
+        receipt = publication_publish.publish_failure_status(self.runtime, run_id=int(prior), github=github)
+
+        run_id, batch = self.start_recorded_run(purpose=ReviewPurpose.DOCUMENTATION)
+        with self.runtime.transaction() as connection:
+            prepared = publications.prepare_publication(connection, run_id=run_id,
+                plan=self.documentation_plan(self.plan(batch)))
+
+        def scan(*args: object, **kwargs: object) -> list[IssueComment]:
+            github.base_sha = "c" * 40
+            return list(github.comments)
+
+        with patch.object(github, "list_issue_comments", side_effect=scan):
+            result = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+            )
+        self.assertEqual(result.status, "stale")
+        self.assertEqual(github.checks[0].conclusion, "cancelled")
+        self.assertEqual([comment.comment_id for comment in github.comments], [receipt.comment_id])
+        with self.runtime.transaction() as connection:
+            self.assertEqual(postgres_review_runs.failure_status_target(connection, prior).comment_id, receipt.comment_id)
 
     def test_reopened_documentation_review_restores_check_after_lost_cancellation_response(self) -> None:
         class ReopenedPullRequest(FakePostgresPublicationGitHub):

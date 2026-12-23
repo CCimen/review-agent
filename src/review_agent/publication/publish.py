@@ -951,7 +951,15 @@ def publish_publication(
                     )
                     external_id = review.review_id
             acknowledge(part.part_type, part.part_number, external_id)
+        markers: Sequence[IssueComment] | None = None
         if publication.purpose is ReviewPurpose.DOCUMENTATION:
+            # Scan before validating the final target, but keep old notices until it is current.
+            try:
+                markers = _my_failure_status_comments(
+                    github, publication.repository, publication.pr_number, purpose=publication.purpose,
+                )
+            except GitHubPublicationError:
+                markers = ()
             stale_code = stale_failure()
             if stale_code is not None:
                 return terminalize_stale(stale_code)
@@ -969,6 +977,7 @@ def publish_publication(
         repository=publication.repository,
         pr_number=publication.pr_number,
         purpose=publication.purpose,
+        known_markers=markers,
     )
     try:
         with runtime.transaction() as connection:

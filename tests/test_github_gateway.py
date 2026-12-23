@@ -1031,6 +1031,17 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(GitHubPublicationError, "publication_comment_not_authorized"):
                     provider.issue_comment_on_pull(repo, pr, comment)
 
+    def test_failure_status_retries_the_requested_review_purpose(self) -> None:
+        for purpose, title, command in (
+            (ReviewPurpose.CODE, "AI code & security review", "/review"),
+            (ReviewPurpose.DOCUMENTATION, "Documentation review", "/review docs"),
+        ):
+            for code in ("snapshot_superseded", "review_deliver_error"):
+                with self.subTest(purpose=purpose, code=code):
+                    body = failure_status_body(19, "a" * 40, code, purpose=purpose)
+                    self.assertTrue(body.startswith(f"## {title} — "))
+                    self.assertIn(f"post `{command}`", body)
+
     def test_failure_cleanup_binds_author_purpose_run_and_closing_marker(self) -> None:
         failure = Mock(run_id=20, head_sha="a" * 40, failure_code="review_deliver_error")
         scope = publication_gateway_module._PublicationScope(1, "org/repo", 2, failure=failure)

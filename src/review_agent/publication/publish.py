@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 from ..domain import failure_codes
 from ..review import runs as review_runs
-from ..domain.publication import PublicationPartType, SuggestionReviewDelivery
+from ..domain.publication import DOCUMENTATION_CHECK_NAME, PublicationPartType, SuggestionReviewDelivery
 from ..domain.review import ReviewPurpose
 from ..github.publication import (
     GitHubPublicationAuthorityLost,
@@ -1179,13 +1179,17 @@ def _my_failure_status_comments(
 def failure_status_body(
     run_id: int, head_sha: str, failure_code: str, *, purpose: ReviewPurpose = ReviewPurpose.CODE,
 ) -> str:
+    if purpose is ReviewPurpose.DOCUMENTATION:
+        title, command = DOCUMENTATION_CHECK_NAME, "/review docs"
+    else:
+        title, command = REVIEW_COMMENT_TITLE, "/review"
     if failure_code == failure_codes.SNAPSHOT_SUPERSEDED:
         return (
-            f"## {REVIEW_COMMENT_TITLE} — review snapshot was superseded\n\n"
+            f"## {title} — review snapshot was superseded\n\n"
             f"**Requested commit:** `{head_sha}`\n\n"
             "The pull request base or head changed while this review was running, "
             "so no findings from the older snapshot were published.\n\n"
-            "If a newer review is not already running, post `/review` as a new "
+            f"If a newer review is not already running, post `{command}` as a new "
             "top-level PR comment after the latest changes are ready. Deterministic "
             "CI remains the merge gate.\n\n"
             f"- Status code: `{failure_code}`\n\n"
@@ -1195,14 +1199,14 @@ def failure_status_body(
         failure_code, "the review did not complete; see operator logs"
     )
     return (
-        f"## {REVIEW_COMMENT_TITLE} — could not be completed\n\n"
+        f"## {title} — could not be completed\n\n"
         f"**Requested commit:** `{head_sha}`\n\n"
         "Review Agent could not confirm successful completion of this request. "
         "Review comments may already be present; check them before requesting another review.\n\n"
         f"- Reason: {reason}\n"
         f"- Status code: `{failure_code}`\n\n"
         "This is an automated status, not a review result; deterministic CI remains "
-        "the merge gate. After correcting the cause, post `/review` again as a new "
+        f"the merge gate. After correcting the cause, post `{command}` again as a new "
         "top-level PR comment. If it fails again, share the status code with the "
         "reviewer operator.\n\n"
         f"{failure_status_marker(run_id, head_sha, purpose=purpose)}\n"

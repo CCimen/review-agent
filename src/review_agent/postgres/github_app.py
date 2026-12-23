@@ -150,17 +150,6 @@ class GitHubAppInstallation:
 
 
 @dataclass(frozen=True, slots=True)
-class InstallationEvent:
-    id: int
-    installation_id: GitHubAppInstallationId
-    previous_status: InstallationStatus
-    status: InstallationStatus
-    actor: str
-    reason: str
-    recorded_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
 class RepositoryAccessState:
     repository_id: RepositoryId
     installation_id: GitHubAppInstallationId
@@ -176,21 +165,6 @@ class RepositoryAccessState:
     updated_by: str
     update_reason: str
     updated_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class RepositoryAccessEvent:
-    id: int
-    repository_id: RepositoryId
-    installation_id: GitHubAppInstallationId
-    event_kind: AccessEvent
-    access_state: RepositoryAccess
-    enabled: bool
-    trigger_mode: TriggerMode
-    profile_key: str | None
-    actor: str
-    reason: str
-    recorded_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,17 +220,6 @@ class _InstallationRow:
 
 
 @dataclass(frozen=True, slots=True)
-class _InstallationEventRow:
-    id: int
-    installation_id: GitHubAppInstallationId
-    previous_status: str
-    status: str
-    actor: str
-    reason: str
-    recorded_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
 class _RepositoryAccessRow:
     repository_id: RepositoryId
     installation_id: GitHubAppInstallationId
@@ -272,21 +235,6 @@ class _RepositoryAccessRow:
     updated_by: str
     update_reason: str
     updated_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class _RepositoryAccessEventRow:
-    id: int
-    repository_id: RepositoryId
-    installation_id: GitHubAppInstallationId
-    event_kind: str
-    access_state: str
-    enabled: bool
-    trigger_mode: str
-    profile_key: str | None
-    actor: str
-    reason: str
-    recorded_at: datetime
 
 
 _INSTALLATION_COLUMNS = """
@@ -384,34 +332,6 @@ def _access(row: _RepositoryAccessRow) -> RepositoryAccessState:
         updated_by=row.updated_by,
         update_reason=row.update_reason,
         updated_at=row.updated_at,
-    )
-
-
-def _installation_event(row: _InstallationEventRow) -> InstallationEvent:
-    return InstallationEvent(
-        id=row.id,
-        installation_id=row.installation_id,
-        previous_status=InstallationStatus(row.previous_status),
-        status=InstallationStatus(row.status),
-        actor=row.actor,
-        reason=row.reason,
-        recorded_at=row.recorded_at,
-    )
-
-
-def _event(row: _RepositoryAccessEventRow) -> RepositoryAccessEvent:
-    return RepositoryAccessEvent(
-        id=row.id,
-        repository_id=row.repository_id,
-        installation_id=row.installation_id,
-        event_kind=AccessEvent(row.event_kind),
-        access_state=RepositoryAccess(row.access_state),
-        enabled=row.enabled,
-        trigger_mode=TriggerMode(row.trigger_mode),
-        profile_key=row.profile_key,
-        actor=row.actor,
-        reason=row.reason,
-        recorded_at=row.recorded_at,
     )
 
 
@@ -1614,43 +1534,6 @@ def set_installation_status(
         ),
     )
     return get_installation(connection, installation_id)
-
-
-def list_installation_events(
-    connection: psycopg.Connection[TupleRow],
-    installation_id: GitHubAppInstallationId,
-) -> tuple[InstallationEvent, ...]:
-    _require_transaction(connection)
-    with connection.cursor(row_factory=class_row(_InstallationEventRow)) as cursor:
-        rows = cursor.execute(
-            """
-            SELECT id, installation_id, previous_status, status, actor, reason,
-                   recorded_at
-            FROM review_agent.github_app_installation_events
-            WHERE installation_id = %s
-            ORDER BY recorded_at, id
-            """,
-            (_positive(installation_id, "installation_id"),),
-        ).fetchall()
-    return tuple(_installation_event(row) for row in rows)
-
-
-def list_repository_access_events(
-    connection: psycopg.Connection[TupleRow], repository_id: RepositoryId
-) -> tuple[RepositoryAccessEvent, ...]:
-    _require_transaction(connection)
-    with connection.cursor(row_factory=class_row(_RepositoryAccessEventRow)) as cursor:
-        rows = cursor.execute(
-            """
-            SELECT id, repository_id, installation_id, event_kind, access_state,
-                   enabled, trigger_mode, profile_key, actor, reason, recorded_at
-            FROM review_agent.github_app_repository_access_events
-            WHERE repository_id = %s
-            ORDER BY recorded_at, id
-            """,
-            (_positive(repository_id, "repository_id"),),
-        ).fetchall()
-    return tuple(_event(row) for row in rows)
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from math import ceil
 from uuid import UUID
-from typing import Literal
+from typing import Literal, get_args
 
 import psycopg
 from psycopg.rows import TupleRow
@@ -465,10 +465,8 @@ def usage(
     purpose: ReviewPurpose | None = None,
 ) -> postgres_usage.UsageReport:
     _bounds(days=days, limit=limit)
-    if dimension not in ("team", "repository", "requester") or sort not in (
-        "requests",
-        "total_tokens",
-        "published_requests",
+    if dimension not in get_args(postgres_usage.UsageDimension) or sort not in get_args(
+        postgres_usage.UsageSort
     ):
         raise ValueError("Unknown usage grouping or sort")
     if not 0 <= offset <= 10000 or len(search) > 200:

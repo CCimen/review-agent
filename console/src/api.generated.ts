@@ -553,8 +553,11 @@ export interface paths {
          *     for, so a team or repository breakdown can be read for one person.
          *     The period selects retained requests by start time. Outcomes and all
          *     reported attempt tokens reflect the current snapshot, including retries
-         *     and later reports. Teams follow current repository ownership. Null token
-         *     totals mean no usage was reported; reported/started attempts show coverage.
+         *     and later reports. Team scope always selects currently owned repositories.
+         *     The team grouping uses current ownership. The admission_team grouping uses
+         *     the team ID recorded at admission and its current name, with an unknown
+         *     group for missing IDs. Null token totals mean no usage was reported.
+         *     Reported and started attempts show coverage.
          */
         get: operations["usage_api_usage_get"];
         put?: never;
@@ -4621,7 +4624,7 @@ export interface components {
              * Dimension
              * @enum {string}
              */
-            dimension: "team" | "repository" | "requester";
+            dimension: "team" | "admission_team" | "repository" | "requester";
             /**
              * Sort
              * @enum {string}
@@ -6034,7 +6037,7 @@ export interface operations {
                 purpose?: components["schemas"]["ReviewPurpose"] | null;
                 start?: string | null;
                 end?: string | null;
-                dimension?: "team" | "repository" | "requester";
+                dimension?: "team" | "admission_team" | "repository" | "requester";
                 sort?: "requests" | "total_tokens" | "published_requests";
                 repository?: string | null;
                 requester?: string | null;

@@ -162,6 +162,65 @@ async function verify(browser, width) {
       assert.deepEqual(writes.splice(0), [
         { name: "Shared", allowed_routes, expected_revision: 3, max_concurrency: 6 },
       ]);
+
+      // Replace the first row while its picker is open, before any edit.
+      await page.clock.install();
+      await page.goto(url);
+      await click(page.getByRole("button", { name: /Edit name, capacity/ }));
+      await btn("replacement").waitFor();
+      await click(provider);
+      const codex = page.getByRole("option", { name: "OpenAI Codex" });
+      await codex.waitFor();
+      connection.revision++;
+      connection.allowed_routes = [choice];
+      await page.clock.fastForward(10_001);
+      await keep.waitFor();
+      assert(await btn("replacement").isVisible());
+      assert(await page.getByText("example", { exact: true }).isVisible());
+      if (touch) await codex.tap();
+      else {
+        await page.keyboard.press("Home");
+        await page.keyboard.press("Enter");
+      }
+      await codex.waitFor({ state: "hidden" });
+      assert(await submit.isDisabled());
+      assert.equal(writes.length, 0);
+      await click(btn("Use saved values"));
+      await keep.waitFor({ state: "hidden" });
+
+      // Passing through the original name must not accept the saved revision.
+      const name = page.getByRole("textbox", { name: "Connection name" });
+      await name.fill("Shared-old");
+      connection.revision++;
+      connection.name = "Backup";
+      await page.clock.fastForward(10_001);
+      await keep.waitFor();
+      for (let i = 0; i < 4; i++) await name.press("Backspace");
+      assert.equal(await name.inputValue(), "Shared");
+      assert(await keep.isDisabled());
+      await name.pressSequentially("-new");
+      assert.equal(await name.inputValue(), "Shared-new");
+      assert(await submit.isDisabled());
+      await click(keep);
+      await keep.waitFor({ state: "hidden" });
+      assert.equal(await name.inputValue(), "Shared-new");
+      assert(await btn("example").isVisible());
+
+      // Returning a focused checkbox to its initial value still pins its row.
+      await name.fill("Backup");
+      const low = page.getByRole("checkbox", { name: "Low", exact: true });
+      const toggle = () => touch ? low.tap() : low.press("Space");
+      await toggle();
+      await toggle();
+      assert(await submit.isDisabled());
+      connection.revision++;
+      connection.allowed_routes = allowed_routes;
+      await page.clock.fastForward(10_001);
+      await keep.waitFor();
+      await toggle();
+      assert(await btn("example").isVisible());
+      assert(await submit.isDisabled());
+      assert.equal(writes.length, 0);
     }
   }
   const limit = page.getByRole("spinbutton");

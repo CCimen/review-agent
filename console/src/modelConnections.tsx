@@ -247,11 +247,14 @@ function ConnectionEditor({
     if (save.isPending) return;
     save.reset();
     const next = { ...draft, ...values };
-    setEdit(
-      Object.keys(changes(base, next)).length
-        ? { base, revision, draft: next }
-        : null,
+    const changed = Object.keys(changes(base, next)).length > 0;
+    // Returning to the original value neither accepts a new revision nor
+    // releases a model row while its controls still have focus.
+    const pinned = connection && (
+      revision !== connection.revision ||
+      choiceList.current?.contains(document.activeElement)
     );
+    setEdit(changed || pinned ? { base, revision, draft: changed ? next : base } : null);
   }
   function reconcile(keep: boolean) {
     if (!connection || !edit) return;
@@ -463,15 +466,17 @@ function ConnectionEditor({
                     key={effort}
                     label={label}
                     value={choice.reasoning_efforts.includes(effort)}
-                    onChange={(value) =>
+                    onChange={(value, event) => {
+                      // WebKit can toggle without focusing the row.
+                      event.currentTarget.focus({ preventScroll: true });
                       updateChoice(index, {
                         reasoning_efforts: value
                           ? [...choice.reasoning_efforts, effort]
                           : choice.reasoning_efforts.filter(
                               (value) => value !== effort,
                             ),
-                      })
-                    }
+                      });
+                    }}
                   />
                 ))}
               </Grid>

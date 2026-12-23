@@ -413,6 +413,28 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         comments = gateway.list_issue_comments("org/repo", 42, max_pages=3, newest_first=True)
         self.assertEqual([item.comment_id for item in comments], list(range(135, 1, -1)))
 
+    def test_summary_after_two_oversized_pages_leaves_room_to_scan_for_a_continuation(self) -> None:
+        body = "x" * 25_000
+        items = [{"id": i, "body": body, "user": {}} for i in range(1, 201)]
+        items.append({"id": 201, "body": "Summary", "user": {}})
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        gateway = GitHubIssueCommentGateway("token", opener=opener)
+        opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
+        comments = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
+        self.assertEqual([item.comment_id for item in comments], list(range(201, 0, -1)))
+        self.assertLessEqual(opener.open.call_count, 10)
+
+        def grow_after_tail(request, **_):
+            page = self.comment_page(request, items)
+            if request.full_url.endswith("per_page=100&page=3"):
+                items.extend({"id": i, "body": "", "user": {}} for i in range(202, 302))
+            return page
+
+        opener.open.side_effect = grow_after_tail
+        with self.assertRaisesRegex(GitHubPublicationError, "github_comments_changed") as caught:
+            gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
+        self.assertTrue(caught.exception.retryable)
+
     def test_oversized_discovery_skips_body_outside_recovery_window(self) -> None:
         headers = email.message.Message()
         headers["Link"] = '<https://api.github.com/?page=4>; rel="last"'

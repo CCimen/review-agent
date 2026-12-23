@@ -538,6 +538,7 @@ class GitHubIssueCommentGateway:
         remaining = max_pages
         page_size = 100
         smaller = {100: 25, 25: 5, 5: 1}
+        chunks_per_page = page_size // smaller[page_size]
         seen_through = 0
 
         def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
@@ -619,6 +620,9 @@ class GitHubIssueCommentGateway:
                 chunk, end = fetch(part, small)
                 if number == last and end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
+                # When reading backwards the final window has already been scanned.
+                if newest_first and number < last and not (last - 1) * count < end <= last * count:
+                    raise GitHubPublicationError("github_comments_changed", retryable=True)
                 if chunk is None:
                     chunk = split(part, small, end, reserved + part - first)
                 if (number < last or (chunks and chunks[-1])) and len(chunk) != small:
@@ -647,6 +651,13 @@ class GitHubIssueCommentGateway:
             recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
             if page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page
+            elif (
+                newest_first and first_page is None and 1 < page < last_page
+                and remaining == page * chunks_per_page
+            ):
+                # Save the probe so every full window fits if the next one
+                # also exceeds the byte limit.
+                items, last = None, last_page
             else:
                 items, last = fetch(page, page_size)
                 if newest_first and (last < page or last > last_page or items == []):
@@ -656,7 +667,7 @@ class GitHubIssueCommentGateway:
                 reserved = page - lowest if newest_first else 0
                 if reserved and lowest == 1 and first_page is None:
                     # The first page is already known to need splitting.
-                    reserved += page_size // smaller[page_size] - 1
+                    reserved += chunks_per_page - 1
                 items = split(page, page_size, last, reserved)
             comments.extend(reversed(items) if newest_first else items)
             if not newest_first and (

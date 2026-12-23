@@ -58,6 +58,10 @@ async function verify(browser, width) {
       policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6,
         provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
     }
+    if (api === "/api/findings/abcdef12/decisions") {
+      writes.push(req.postDataJSON());
+      return route.fulfill({ json: {} });
+    }
     if (api === "/api/settings" && req.method() === "PUT") {
       const { settings: saved, expected_revision } = req.postDataJSON();
       writes.push([saved.model_provider, saved.model, saved.repository_concurrency,
@@ -83,6 +87,11 @@ async function verify(browser, width) {
     }
     const data = {
       "/api/settings": settingsPage,
+      "/api/findings/abcdef12": { finding: { title: "Check totals", occurrence_id: 7 },
+        can_decide: true, decisions: [
+          { id: 2, decision: "reopen", expires_at: null },
+          { id: 1, decision: "duplicate", expires_at: "2030-07-07T10:00:00Z" },
+        ] },
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
       "/api/model-connections/1/models": models,
@@ -300,6 +309,30 @@ async function verify(browser, width) {
       ]);
     }
   }
+
+  await page.goto("/findings/abcdef12?repository=example/api&occurrence_id=7");
+  const days = page.getByRole("spinbutton", { name: /Valid for/ });
+  const savedDecision = page.getByText("Decision recorded.", { exact: true });
+  const confirm = btn("Confirm decision");
+  assert.equal(await days.inputValue(), "180");
+  const expiry = page.getByText(/^Expiry · /);
+  assert.equal(await expiry.count(), 1);
+  assert.match(await expiry.innerText(), /2030/);
+  await days.fill("3651");
+  await days.press("Tab");
+  assert(await confirm.isDisabled());
+  await days.fill("7");
+  await click(confirm);
+  await savedDecision.waitFor();
+  await selectLast(page.getByRole("combobox", { name: "Decision" }), /^reopen$/);
+  await days.waitFor({ state: "hidden" });
+  await click(confirm);
+  await savedDecision.waitFor();
+  assert.deepEqual(writes.map(w => w.decision), ["false_positive", "reopen"]);
+  assert.equal(writes[0].expires_days, 7);
+  assert(!("expires_days" in writes[1]));
+  writes.length = 0;
+
   const limit = page.getByRole("spinbutton");
   const capacity = page.getByText("1 parallel job shared by its teams", { exact: true });
   const save = btn("Save model policy");

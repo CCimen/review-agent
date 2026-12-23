@@ -69,9 +69,8 @@ has the copy and validate commands.
 
 One approved installation can serve every repository the App can reach, once
 each is enabled ([step 3](#3-install-and-approve-the-app)). All
-repositories share one queue and one database, and reviews of one repository
-run one at a time;
-[add review workers](./DEPLOYMENT.md#scale-and-operate-the-queue) when waits
-grow.
+repositories share one queue and one database. Each repository runs one review
+at a time by default. [Queue settings](./DEPLOYMENT.md#scale-and-operate-the-queue)
+explain when to allow a second pull request or add review workers.
 
 Next: [How reviews work](./HOW_REVIEWS_WORK.md).

@@ -2212,6 +2212,11 @@ export interface components {
              */
             worker_concurrency: number;
             /**
+             * Repository Concurrency
+             * @default 1
+             */
+            repository_concurrency: number;
+            /**
              * Job Max Attempts
              * @default 3
              */

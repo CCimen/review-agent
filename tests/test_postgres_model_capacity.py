@@ -13,9 +13,10 @@ from review_agent.review import (
     contract as review_contract,
     runs as review_runs,
 )
-from review_agent.domain.review import resolve_review_subject
+from review_agent.deployment_settings import DeploymentSettings
+from review_agent.domain.review import ReviewPurpose, resolve_review_subject
 from review_agent.domain.model_execution import QuotaCheck
-from review_agent.postgres import jobs, registry
+from review_agent.postgres import deployment_settings, jobs, registry
 
 
 @unittest.skipUnless(
@@ -37,14 +38,23 @@ class ModelCapacityTests(unittest.TestCase):
             ]
 
     def enqueue(
-        self, team_id: int | None, *, connection_id: int = 1, priority: int = 0
+        self,
+        team_id: int | None,
+        *,
+        connection_id: int = 1,
+        priority: int = 0,
+        pull: registry.PullRequest | None = None,
+        purpose: ReviewPurpose = ReviewPurpose.CODE,
     ) -> jobs.ReviewJob:
         self.sequence += 1
-        pr = self.fixture.pull_request(provider_id=8000 + self.sequence, number=1)
+        pr = pull or self.fixture.pull_request(
+            provider_id=8000 + self.sequence, number=1
+        )
         definition = resolve_review_subject(
             base_sha="b" * 40,
             head_sha="a" * 40,
             policy_revision="profile@1",
+            purpose=purpose,
             resolved_config_schema_version=2,
             resolved_config=review_contract.resolved_config(
                 test_postgres_jobs.TEST_REVIEW_CONTRACT,
@@ -67,6 +77,81 @@ class ModelCapacityTests(unittest.TestCase):
                 priority_aging_interval=test_postgres_jobs.PRIORITY_AGING_INTERVAL,
                 runtime_key=runtime_key,
             )
+
+    def set_repository_limit(self, limit: int) -> None:
+        with self.runtime.transaction() as connection:
+            current = deployment_settings.latest(connection)
+            deployment_settings.save(
+                connection,
+                settings=DeploymentSettings(
+                    model="gpt-test",
+                    repository_concurrency=limit,
+                    documentation_review_enabled=True,
+                ),
+                expected_revision=current.id if current else 0,
+                actor="admin:test",
+                reason="adjust dispatch capacity",
+            )
+
+    def test_two_distinct_pulls_can_overlap_and_drain_after_lowering_limit(
+        self,
+    ) -> None:
+        self.set_repository_limit(2)
+        pulls = [
+            self.fixture.pull_request(provider_id=7001, number=n) for n in (1, 2, 3)
+        ]
+        team = self.teams[0]
+        first = self.enqueue(team, pull=pulls[0])
+        docs = self.enqueue(team, pull=pulls[0], purpose=ReviewPurpose.DOCUMENTATION)
+        second = self.enqueue(team, pull=pulls[1])
+        self.enqueue(team, pull=pulls[2])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            claims = tuple(pool.map(self.claim, ["shared"] * 4))
+        self.assertCountEqual([c.id for c in claims if c], [first.id, second.id])
+
+        self.set_repository_limit(1)
+        for job in (first, second):
+            self.assertIsNone(self.claim())
+            with self.runtime.transaction() as connection:
+                review_runs.fail_run_in_transaction(
+                    connection,
+                    job.review_run_id,
+                    failure_code=failure_codes.REVIEW_FAILED,
+                )
+        self.assertEqual(self.claim().id, docs.id)
+
+    def test_two_reviews_share_three_slots_and_leave_the_fourth_to_another_team(
+        self,
+    ) -> None:
+        self.set_repository_limit(2)
+        first = self.enqueue(
+            self.teams[0], pull=self.fixture.pull_request(provider_id=7002, number=1)
+        )
+        with self.runtime.transaction() as connection:
+            jobs.enqueue_part_jobs(connection, main=first, parts=3)
+        parts = [self.claim() for _ in range(3)]
+        self.assertEqual([job.part for job in parts], [1, 2, 3])
+        second = self.enqueue(
+            self.teams[0], pull=self.fixture.pull_request(provider_id=7002, number=2)
+        )
+        small = self.enqueue(self.teams[1])
+        waiting = self.enqueue(self.teams[1])
+        self.assertEqual(self.claim().id, small.id)
+        with self.runtime.transaction() as connection:
+            review_runs.fail_run_in_transaction(
+                connection,
+                small.review_run_id,
+                failure_code=failure_codes.REVIEW_FAILED,
+            )
+        self.assertEqual(self.claim().id, waiting.id)
+        with self.runtime.transaction() as connection:
+            jobs.succeed_part_job(
+                connection,
+                job_id=parts[0].id,
+                review_run_id=first.review_run_id,
+                lease_generation=parts[0].lease_generation,
+            )
+        self.assertEqual(self.claim().id, second.id)
 
     def test_eligible_teams_take_turns_with_priority_preserved_within_each_team(
         self,

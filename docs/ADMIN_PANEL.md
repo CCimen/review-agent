@@ -359,12 +359,27 @@ The model is an exact name. The field suggests the models Hermes lists for the
 shared account when provider control is configured; the provider accepts or
 rejects the name when a review runs, and no other model is substituted. Provider,
 model and reasoning effort apply when a new request is admitted and are frozen
-into that request. Other values load when their service starts:
+into that request.
+
+An owner can allow **two different pull requests per repository** in Settings
+(`repository_concurrency` in the API). The deployment-wide default is one.
+Workers read the saved limit on each claim, including claims for queued work.
+No service restart or environment variable is needed. Two reviews sharing a
+model connection need at least three slots on it. [Limits](TEAM_ACCESS_AND_MODEL_ACCOUNTS.md#limits)
+explains how split reviews share capacity.
+
+To return to one, save one or restore and save an older revision. Running
+jobs finish normally. New claims wait while another review of that repository
+occupies a slot, including any unfinished model execution. Earlier revisions
+use one. An older worker always enforces one, and saving from an older client
+that omits the field also resets the limit to one.
+
+The following controls load at service startup.
 
 | Values | Service to restart |
 | --- | --- |
 | Active job limit, capacity retry delay, admission age, review attempt budget, default priority | `review-github-app-worker` |
-| Concurrency, lease, heartbeat, retries, polling, recovery, priority aging, Hermes timeout; publication size and attempt budget for documentation results decided without a model call | `review-worker` |
+| Worker concurrency, lease, heartbeat, retries, polling, recovery, priority aging, Hermes timeout; publication size and attempt budget for documentation results decided without a model call | `review-worker` |
 | Publication size, publication attempt budget, feedback instructions | `hermes-review` |
 | Publication size, lease, heartbeat, retries, polling | `review-publisher` |
 | Webhook payload bound, request concurrency, timeout | `review-admission` |

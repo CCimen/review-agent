@@ -713,10 +713,12 @@ digest has been retired as a rollback target.
 
 Each worker process runs up to `REVIEW_AGENT_WORKER_CONCURRENCY` review jobs at
 once (`4` by default) and claims work only when a slot is free. PostgreSQL
-lets one review run per repository at a time (the part jobs of one split review
-may overlap), while priority aging lets older ready jobs advance. Increase the
-per-process value while CPU, memory, and provider capacity remain healthy; add
-replicas when you need more capacity or failure isolation:
+allows one active review per repository by default. Parts of one review can
+overlap. If jobs wait on the repository limit while workers and model slots
+are free, an owner can allow [two different pull requests](./ADMIN_PANEL.md#save-and-apply-policy)
+across the deployment. Priority aging lets older ready jobs advance. Increase
+the per-process value while CPU, memory, and provider capacity remain healthy.
+Add replicas when you need more capacity or failure isolation.
 
 ```bash
 # In the deployment environment (.env or the platform's secret store):

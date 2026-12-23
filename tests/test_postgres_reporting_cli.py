@@ -320,8 +320,13 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         self.assertTrue(item.model_connection_paused)
         with self.runtime.transaction() as connection:
             connection.execute(
-                """UPDATE review_agent.admin_users SET is_platform_owner = false,
-                       is_superuser = false, is_global_viewer = true WHERE id = %s""",
+                "UPDATE review_agent.admin_users SET is_platform_owner = false WHERE id = %s",
+                (self.admin_access.user_id,),
+            )
+        self.assertTrue(waiting().model_connection_paused)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.admin_users SET is_superuser = false, is_global_viewer = true WHERE id = %s",
                 (self.admin_access.user_id,),
             )
         self.assertIsNone(waiting().model_connection_paused)
@@ -346,14 +351,10 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         from review_agent.postgres import jobs
         from tests.test_postgres_jobs import TEST_REVIEW_CONTRACT
 
-        run = self.start(
-            pr_number=95,
-            request_suffix="split-review",
-            resolved_config=review_contract.resolved_config(
-                TEST_REVIEW_CONTRACT,
-                model_route=review_contract.ModelRoute(None, 1, 1, 1),
-            ),
+        shared_config = review_contract.resolved_config(
+            TEST_REVIEW_CONTRACT, model_route=review_contract.ModelRoute(None, 1, 1, 1),
         )
+        run = self.start(pr_number=95, request_suffix="split-review", resolved_config=shared_config)
 
         def claim(connection: object, owner: str) -> jobs.ReviewJob:
             job = jobs.claim_next_job(
@@ -431,14 +432,18 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 model_route=review_contract.ModelRoute(None, other_id, 1, 1),
             ),
         )
+        shared = self.start(pr_number=97, request_suffix="shared-connection", resolved_config=shared_config)
         with self.runtime.transaction() as connection:
-            jobs.enqueue_run(connection, review_run_id=other.run.id, priority=0,
-                             max_attempts=3, active_job_limit=10)
+            for queued in (other, shared):
+                jobs.enqueue_run(connection, review_run_id=queued.run.id, priority=0,
+                                 max_attempts=3, active_job_limit=10)
 
-        # Two parts and the independent review are due. The waiting planner is not.
-        for connection_id, state, paused_due in (
-            (other_id, "disabled", 1), (1, "disabled", 3),
-            (other_id, "enabled", 2), (1, "enabled", 0),
+        # Two parts and two independent reviews are due. The waiting planner is not.
+        for connection_id, state, paused_due, shared_paused, other_paused in (
+            (other_id, "disabled", 1, False, True),
+            (1, "disabled", 4, True, True),
+            (other_id, "enabled", 3, True, False),
+            (1, "enabled", 0, False, False),
         ):
             with self.runtime.transaction() as connection:
                 connection.execute(
@@ -447,7 +452,12 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 )
             queues = {queue.kind: queue for queue in inspection.queue_health(self.runtime).progress}
             review = queues["review"]
-            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (3, 1, 3, paused_due))
+            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (4, 1, 4, paused_due))
+            history = console_application.history(self.runtime, access=self.admin_access)
+            self.assertEqual(
+                {item.id: item.model_connection_paused for item in history.items},
+                {run.run.id: None, shared.run.id: shared_paused, other.run.id: other_paused},
+            )
 
     def test_review_history_keeps_publication_retry_and_recovery_in_delivery(self) -> None:
         from review_agent.console import application as console_application

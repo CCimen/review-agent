@@ -881,13 +881,18 @@ test("a paused connection takes priority over quota and retry times", async () =
   assert.match(html, /next quota check is due/);
   assert.match(html, /provider confirms quota is available/);
 
-  const paused = { ...queued, model_connection_paused: true, next_attempt_at: "2026-09-10T12:00:00Z" };
-  client.setQueryData(scopedKey(["review", "24", null], "admin"), {
-    ...review, item: paused, markdown: null, requests: [paused],
-  });
-  const blocked = await renderReader(client, "admin");
-  assert.match(blocked, /model connection is paused/);
-  assert.doesNotMatch(blocked, /Next attempt due|next quota check|Work resumes/);
+  for (const timing of [
+    { quota_wait_until: null, next_attempt_at: null },
+    { quota_wait_until: queued.quota_wait_until, next_attempt_at: "2026-09-10T12:00:00Z" },
+  ]) {
+    const paused = { ...queued, ...timing, model_connection_paused: true };
+    client.setQueryData(scopedKey(["review", "24", null], "admin"), {
+      ...review, item: paused, markdown: null, requests: [],
+    });
+    const blocked = await renderReader(client, "admin");
+    assert.match(blocked, /model connection is paused/);
+    assert.doesNotMatch(blocked, /Next attempt due|next quota check|Work resumes/);
+  }
   client.clear();
 });
 

@@ -237,7 +237,8 @@ export function UsagePage() {
 
 function UsageContent() {
   const scope = useScope();
-  const { params, days, update } = useFilters();
+  const { params, period, update } = useFilters();
+  const days = "days" in period ? Number(period.days) : 30;
   const purpose = selectedReviewPurpose(params.get("purpose"));
   const requestedDimension = params.get("dimension");
   const dimension =
@@ -422,7 +423,7 @@ function UsageContent() {
             />
           </VStack>
         ) : (
-          <Period days={days} change={(value) => update({ days: value })} />
+          <Period period={period} change={(value) => update({ days: value })} />
         )}
         {scope.teamId && (
           <Button

@@ -9,16 +9,16 @@ import {
 import { List, ListItem } from "@astryxdesign/core/List";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
-import { useQuery } from "@tanstack/react-query";
+import { useOverview } from "./activityQueries";
 import { useEffect, useState } from "react";
 import { ActivityTabs } from "./activity";
-import type { ActivityCounts, ActivityDay, Overview } from "./api";
-import { read } from "./api";
+import type { ActivityCounts, ActivityDay } from "./api";
 import { ReviewPurposeFilter, selectedReviewPurpose } from "./reviewPurpose";
 import { ScopedLink as Link, isAdmin, useScope } from "./scope";
 import {
   Freshness,
   Period,
+  rangeLabel,
   Prose,
   Section,
   Stat,
@@ -55,7 +55,7 @@ function dailySeries(
   const days: { date: string; published_reviews: number }[] = [];
   for (
     const cursor = start;
-    cursor.getTime() <= end && days.length < 400;
+    cursor.getTime() < end && days.length < 400;
     cursor.setUTCDate(cursor.getUTCDate() + 1)
   ) {
     const key = cursor.toISOString().slice(0, 10);
@@ -76,7 +76,7 @@ function Trend({
   window,
 }: {
   days: { date: string; published_reviews: number }[];
-  window: number;
+  window?: number;
 }) {
   const [hovered, setHovered] = useState<string | null>(null);
   const first = days[0];
@@ -169,7 +169,7 @@ function Trend({
           ? `${number.format(shown.published_reviews)} published on ${day(shown.date)}`
           : `${number.format(total)} published · busiest ${day(peak.date)} with ${number.format(peak.published_reviews)}`}
       </Text>
-      {days.length < window ? (
+      {window !== undefined && days.length < window ? (
         <Text type="supporting">{`Records begin ${day(first.date)}, so this covers ${days.length} of the last ${window} days.`}</Text>
       ) : null}
       <VisuallyHidden>{`${number.format(total)} reviews published across ${days.length} days, from ${day(first.date)} to ${day(last.date)}, on ${number.format(active)} of those days. The busiest day was ${day(peak.date)} with ${number.format(peak.published_reviews)}. Days are grouped at UTC midnight.`}</VisuallyHidden>
@@ -328,22 +328,19 @@ function Activity({ counts }: { counts: ActivityCounts }) {
 
 export function OverviewPage() {
   const scope = useScope();
-  const { params, days, update } = useFilters();
+  const { params, period, update } = useFilters();
   const purpose = selectedReviewPurpose(params.get("purpose"));
   useEffect(() => {
     document.title = "Review Agent · Statistics";
   }, []);
-  const query = useQuery({
-    queryKey: ["overview", days, ...(purpose ? [purpose] : []), "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<Overview>(scope.path(`/api/overview?days=${days}${purpose ? `&purpose=${purpose}` : ""}`), signal),
-  });
+  const query = useOverview(period, purpose);
   const data = query.data;
   /** A deployment younger than the reporting period holds every record inside
    *  it, which makes the lifetime totals a copy of the ones above them. */
   const lifetimeInsideWindow =
     data?.retained_since != null &&
-    Date.parse(data.retained_since) >= Date.parse(data.window_start);
+    Date.parse(data.retained_since) >= Date.parse(data.window_start) &&
+    "days" in period;
   const series = data
     ? dailySeries(
         data.daily_publications,
@@ -426,16 +423,16 @@ export function OverviewPage() {
       </Section>
 
       <Section
-        title={`Last ${days} days`}
+        title={"days" in period ? `Last ${period.days} days` : "Selected period"}
         description={
           data
-            ? `${time(data.window_start)} to ${time(data.window_end)}. Requests are counted from when they started; publications from when the result reached GitHub.`
+            ? `${rangeLabel(data.window_start, data.window_end)}. Requests count when they start. Publications count when the result reaches GitHub.`
             : undefined
         }
         actions={
           <HStack gap={3} wrap="wrap" vAlign="end">
           <ReviewPurposeFilter value={purpose} onChange={(value) => update({ purpose: value })} />
-          <Period days={days} change={(value) => update({ days: value })} />
+          <Period period={period} change={(value) => update({ days: value })} />
           </HStack>
         }
       >
@@ -446,7 +443,7 @@ export function OverviewPage() {
             <Grid gap={6} columns={{ minWidth: 300, max: 2, repeat: "fit" }}>
               {series.filter((entry) => entry.published_reviews > 0).length >
               4 ? (
-                <Trend days={series} window={days} />
+                <Trend days={series} window={"days" in period ? Number(period.days) : undefined} />
               ) : series.length ? (
                 <SparseTrend days={series} />
               ) : (
@@ -475,7 +472,7 @@ export function OverviewPage() {
             ) : (
               <Text as="p" color="secondary">
                 No request failed in this period.{" "}
-                <Link to={`/history?days=${days}&status=failed`}>
+                <Link to="/history?status=failed">
                   Review the failure history
                 </Link>{" "}
                 to look further back.

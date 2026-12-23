@@ -46,6 +46,7 @@ import { OverviewPage } from "./overview";
 import { FindingPage, QualityPage } from "./quality";
 import { SettingsPage } from "./settings";
 import { UsagePage } from "./usage";
+import { useTableLayout } from "./useTableLayout";
 import {
   Empty,
   Freshness,
@@ -117,7 +118,7 @@ function Repositories({ current }: { current: Account }) {
     enabled: admin,
   });
   const pending = pendingRequests.data?.pending ?? 0;
-  const { params, days, update } = useFilters();
+  const { params, period, update } = useFilters();
   const search = params.get("search") ?? "";
   const documentationRepositoryId = Number(
     params.get("documentation_repository"),
@@ -138,7 +139,7 @@ function Repositories({ current }: { current: Account }) {
     document.title = "Review Agent · Repositories";
   }, []);
   const queryParams = new URLSearchParams({
-    days: String(days),
+    ...period,
     search,
     offset: String(offset),
     limit: "50",
@@ -151,27 +152,80 @@ function Repositories({ current }: { current: Account }) {
         signal,
       ),
   });
+  const { compact, ref } = useTableLayout(854);
   const totals = query.data?.totals;
   function historyURL(repository: string, status = "all") {
-    return `/history?${new URLSearchParams({ repository, days: String(days), status })}`;
+    // Repository totals include both code and documentation reviews.
+    return `/history?${new URLSearchParams({ repository, ...period, status, purpose: "" })}`;
   }
-  // Width follows content, not header length: the repository name and its
-  // supporting lines need the room, while each count is a short number. Left
-  // to itself the table gave the widest content the narrowest column.
-  const repositoryColumns: TableColumn<RepositoryPage["items"][number]>[] = [
+  type Repository = RepositoryPage["items"][number];
+  const outcomes = [
+    {
+      key: "published_requests",
+      status: "published",
+      name: "Published",
+      width: 108,
+    },
+    { key: "failed_requests", status: "failed", name: "Failed", width: 94 },
+    {
+      key: "active_requests",
+      status: "active",
+      name: "Active now",
+      width: 104,
+    },
+  ] as const;
+  function outcomeLink(repo: Repository, outcome: (typeof outcomes)[number]) {
+    const value = number.format(repo[outcome.key]);
+    return (
+      <Link
+        key={outcome.key}
+        aria-label={`${outcome.name} ${value} for ${repo.repository}`}
+        to={historyURL(repo.repository, outcome.status)}
+      >
+        {compact ? `${outcome.name} ${value}` : value}
+      </Link>
+    );
+  }
+  function latestFailures(repo: Repository) {
+    if (!repo.latest_failed_prs)
+      return <Text color="secondary">None in period</Text>;
+    return (
+      <Link to={historyURL(repo.repository, "latest_failed")}>
+        {number.format(repo.latest_failed_prs)} PR
+        {repo.latest_failed_prs === 1 ? "" : "s"} to check
+      </Link>
+    );
+  }
+  const repositoryColumns: TableColumn<Repository>[] = [
     {
       key: "repository",
       header: "Repository",
       width: proportional(2, { minWidth: 260 }),
       renderCell: (repo) => (
         <VStack gap={1}>
-          <Link to={historyURL(repo.repository)}>{repo.repository}</Link>
+          <Link to={historyURL(repo.repository)}>
+            <Text wordBreak="break-word">{repo.repository}</Text>
+          </Link>
+          {compact && (
+            <>
+              <Text type="supporting">
+                {number.format(repo.prs_reviewed)}{" "}
+                {repo.prs_reviewed === 1 ? "PR" : "PRs"} reviewed
+              </Text>
+              <HStack gap={3} wrap="wrap" align="center">
+                {outcomes.map((outcome) => outcomeLink(repo, outcome))}
+                {repo.latest_failed_prs > 0 && latestFailures(repo)}
+              </HStack>
+            </>
+          )}
           <Link
             to={`/repositories?documentation_repository=${repo.repository_id}`}
           >
             Documentation settings
           </Link>
-          <Link to={`/repositories?review_requesters_repository=${repo.repository_id}`}>
+          <Link
+            to={`/repositories?review_requesters_repository=${repo.repository_id}`}
+          >
             Who can request reviews
           </Link>
           <Text type="supporting">
@@ -203,58 +257,17 @@ function Repositories({ current }: { current: Account }) {
       width: pixel(118),
       renderCell: (repo) => <Text>{number.format(repo.prs_reviewed)}</Text>,
     },
-    {
-      key: "published_requests",
-      header: "Published",
-      width: pixel(108),
-      renderCell: (repo) => (
-        <Link
-          aria-label={`${repo.published_requests} published reviews for ${repo.repository}`}
-          to={historyURL(repo.repository, "published")}
-        >
-          {number.format(repo.published_requests)}
-        </Link>
-      ),
-    },
-    {
-      key: "failed_requests",
-      header: "Failed",
-      width: pixel(94),
-      renderCell: (repo) => (
-        <Link
-          aria-label={`${repo.failed_requests} failed requests for ${repo.repository}`}
-          to={historyURL(repo.repository, "failed")}
-        >
-          {number.format(repo.failed_requests)}
-        </Link>
-      ),
-    },
-    {
-      key: "active_requests",
-      header: "Active now",
-      width: pixel(104),
-      renderCell: (repo) => (
-        <Link
-          aria-label={`${repo.active_requests} active reviews for ${repo.repository}`}
-          to={historyURL(repo.repository, "active")}
-        >
-          {number.format(repo.active_requests)}
-        </Link>
-      ),
-    },
+    ...outcomes.map((outcome) => ({
+      key: outcome.key,
+      header: outcome.name,
+      width: pixel(outcome.width),
+      renderCell: (repo: Repository) => outcomeLink(repo, outcome),
+    })),
     {
       key: "latest_failed_prs",
       header: "Latest failures",
       width: pixel(150),
-      renderCell: (repo) =>
-        repo.latest_failed_prs ? (
-          <Link to={historyURL(repo.repository, "latest_failed")}>
-            {number.format(repo.latest_failed_prs)} PR
-            {repo.latest_failed_prs === 1 ? "" : "s"} to check
-          </Link>
-        ) : (
-          <Text color="secondary">None in period</Text>
-        ),
+      renderCell: latestFailures,
     },
   ];
   return (
@@ -294,7 +307,7 @@ function Repositories({ current }: { current: Account }) {
           <Button
             label="View all reviews"
             variant="secondary"
-            href={`/history?days=${days}`}
+            href="/history"
             as={ScopedAnchor}
           />
         </HStack>
@@ -341,7 +354,7 @@ function Repositories({ current }: { current: Account }) {
             <option key={repo.repository} value={repo.repository} />
           ))}
         </datalist>
-        <Period days={days} change={(value) => update({ days: value })} />
+        <Period period={period} change={(value) => update({ days: value })} />
       </HStack>
       <Freshness query={query} />
       {query.isPending && <Loading label="Loading repositories" rows={6} />}
@@ -351,7 +364,7 @@ function Repositories({ current }: { current: Account }) {
         <>
           {/* One row, as on Activity; three columns left half the width
               between figures that belong together. */}
-          <Grid gap={4} columns={{ minWidth: 160, max: 6, repeat: "fit" }}>
+          <Grid gap={4} columns={{ minWidth: 134, max: 6, repeat: "fit" }}>
             <Stat label="Repositories" value={query.data.total} />
             <Stat label="PRs reviewed" value={totals.prs_reviewed} />
             <Stat label="Published reviews" value={totals.published_requests} />
@@ -367,7 +380,8 @@ function Repositories({ current }: { current: Account }) {
             <Text as="p" color="secondary">
               Totals cover all {query.data.total}{" "}
               {query.data.total === 1 ? "repository" : "repositories"}
-              {search ? ` matching “${search}”` : ""} over the last {days} days.
+              {search ? ` matching “${search}”` : ""} across both review
+              purposes in the selected period.
               “Needs attention” counts PRs whose most recent request failed.
             </Text>
           </Prose>
@@ -375,15 +389,15 @@ function Repositories({ current }: { current: Account }) {
       )}
       {query.data &&
         (query.data.items.length ? (
-          <VStack gap={4}>
+          <VStack gap={4} ref={ref}>
             <Text type="supporting" display="block">
-              Requests started in the last {days} days. Active work is the
+              Requests started in the selected period. Active work is the
               current total.
             </Text>
             <Table
               aria-label="Repository statistics"
               data={query.data.items}
-              columns={repositoryColumns}
+              columns={compact ? repositoryColumns.slice(0, 1) : repositoryColumns}
               idKey="repository"
               density="balanced"
               dividers="rows"
@@ -548,16 +562,12 @@ function Application({
         logout={() => logout.mutate()}
         signingOut={logout.isPending}
       >
-        {/* Keyed by path so a new page enters rather than snapping into
-            the old one's place; filter changes keep the same key and move
-            nothing. */}
-        <Section
-          padding={0}
-          maxWidth={1440}
-          className="console-page"
-          key={pathname}
-        >
-          <VStack gap={6} padding={6} paddingInline={isNarrow ? 4 : 6}>
+        <Section padding={0} maxWidth={1440} key={pathname}>
+          <VStack
+            gap={isNarrow ? 4 : 5}
+            paddingBlock={isNarrow ? 3 : 5}
+            paddingInline={isNarrow ? 4 : 6}
+          >
             {logout.isError && (
               <Text as="p" role="alert">
                 Could not sign out. Please try again.

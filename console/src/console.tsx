@@ -43,7 +43,7 @@ import {
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { Account, BuildInfo, Overview, RepositoryPage } from "./api";
+import type { Account, BuildInfo, RepositoryPage } from "./api";
 import { read } from "./api";
 import {
   ScopeSelector,
@@ -54,6 +54,7 @@ import {
   useScope,
 } from "./scope";
 import { number } from "./ui";
+import { useOverview } from "./activityQueries";
 
 const sections = [
   { path: "/", label: "Activity", icon: Activity, group: "Workspace" },
@@ -163,11 +164,7 @@ export function ConsoleLayout({
       (!section.admin || isAdmin(current.role)) &&
       (!section.owner || current.role === "owner"),
   );
-  const overview = useQuery({
-    queryKey: ["overview", 30, "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<Overview>(scope.path("/api/overview?days=30"), signal),
-  });
+  const overview = useOverview({ days: "30" });
   const repositories = useQuery({
     queryKey: ["command-repositories", searchTerm, "scoped", scope.key],
     queryFn: ({ signal }) =>

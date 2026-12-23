@@ -229,14 +229,14 @@ function FeedbackRow({
 
 export function QualityPage() {
   const scope = useScope();
-  const { params, days, update } = useFilters();
+  const { params, period, update } = useFilters();
   const purpose = selectedReviewPurpose(params.get("purpose")) || "code";
   const repository = params.get("repository") ?? "";
   const feedbackOffset = Math.max(
     0,
     Number(params.get("feedback_offset")) || 0,
   );
-  const reportParams = new URLSearchParams({ days: String(days) });
+  const reportParams = new URLSearchParams(period);
   const feedbackParams = new URLSearchParams({
     limit: "50",
     offset: String(feedbackOffset),
@@ -289,7 +289,7 @@ export function QualityPage() {
           </Text>
         </VStack>
         <Link
-          to={`/history?${new URLSearchParams({ days: String(days), status: "published", purpose, ...(repository ? { repository } : {}) })}`}
+          to={`/history?${new URLSearchParams({ ...period, status: "published", purpose, ...(repository ? { repository } : {}) })}`}
         >
           Browse published reviews
         </Link>
@@ -297,7 +297,7 @@ export function QualityPage() {
       <HStack gap={3} wrap="wrap" vAlign="center">
         <ReviewPurposeFilter value={purpose} allowAll={false} onChange={(value) => update({ purpose: value, feedback_offset: "" })} />
         <Period
-          days={days}
+          period={period}
           change={(value) => update({ days: value, feedback_offset: "" })}
         />
       </HStack>

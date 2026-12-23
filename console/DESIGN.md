@@ -89,6 +89,12 @@ missing tokens as unknown. Requests select the period; current outcomes and all
 reported attempts belong to those requests. Team and repository links retain
 the viewing context. Usage refreshes on demand rather than polling.
 
+Activity and Pull requests share state, PR number and repository filters.
+Those filters affect the list, while the top figures describe the team and
+purpose. Paging moves focus to the results. Keep wide comparison tables on
+desktop. With less room use Astryx List for activity and combine
+related information in a single column for pull requests and repositories. Measure the available panel as the navigation rail changes.
+
 Keep bounded page content aligned with the start of the console body on wide
 screens. Operational settings pair section descriptions with one column of controls,
 stacking on narrow screens. Advanced controls remain progressively disclosed. Label GitHub's repository scope separately from Review
@@ -106,16 +112,11 @@ Application integrations share Settings navigation with users and roles. State
 the platform scope, distinguish aggregate and published-content grants, and show
 expiry and revocation without an editable permission matrix.
 
-Motion is Astryx's for controls, dialogs and disclosures. The console adds only
-entrances in `src/theme.css`, on the theme's duration and easing tokens: a page
-replacing another, a figure or list replacing its skeleton, the Copy label
-swapping to a check, and one shake on a rejected sign-in. A copyable identifier
-is shown as code beside an icon-only copy button, never inside a button, so a
-chip, a pill and an underline do not stack on one value. On Health, each queue
-and each service connection is a Card so uneven contents read as siblings. Hover, focus, filters and the ⌘K
-palette get no added motion. Reduced motion keeps the fade and drops movement
-and blur. Lists that will hold a table show the shared `Loading` skeleton while
-their first answer is pending so the page does not grow when it lands.
+Use Astryx motion for controls, dialogs and disclosures. The only extra animation
+is a brief confirmation fade when motion is allowed. Keep focus and error text
+usable with reduced motion. Show the shared loading skeleton while tables load.
+Use the Neutral secondary icon token for field boundaries so empty controls
+remain visible on both light and dark surfaces.
 
 ## Documentation review controls
 

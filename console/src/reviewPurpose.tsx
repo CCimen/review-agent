@@ -1,4 +1,5 @@
 import { Selector } from "@astryxdesign/core/Selector";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import type { components } from "./api.generated";
 
 type Purpose = components["schemas"]["ReviewPurpose"];
@@ -20,15 +21,19 @@ export function ReviewPurposeFilter({
   onChange: (value: string) => void;
   allowAll?: boolean;
 }) {
+  const small = useMediaQuery("(max-width: 374px)");
   return (
     <Selector
+      presentation="adaptive"
       label="Review purpose"
       value={value}
       onChange={onChange}
       options={[
-        ...(allowAll ? [{ value: "", label: "All purposes" }] : []),
+        ...(allowAll
+          ? [{ value: "", label: small ? "All" : "All purposes" }]
+          : []),
         { value: "code", label: "Code" },
-        { value: "documentation", label: "Documentation" },
+        { value: "documentation", label: small ? "Docs" : "Documentation" },
       ]}
     />
   );

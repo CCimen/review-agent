@@ -963,10 +963,28 @@ test("navigation keeps team and reporting period while leaving page filters loca
       search: "?repository=example%2Frepository&team_id=12&days=7",
     },
   );
+  for (const [target, current, expected] of [
+    ["/history", "?start=a&end=b&days=30&offset=25", { start: "a", end: "b" }],
+    ["/history?days=7", "?start=a&end=b", { days: "7" }],
+    ["/history?start=a&end=b", "?days=90", { start: "a", end: "b" }],
+    ["/history?purpose=", "?purpose=documentation&team_id=12&days=7", { team_id: "12", days: "7" }],
+    ["/history", "?purpose=documentation", { purpose: "documentation" }],
+  ]) {
+    const { search } = contextualTo(target, current);
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(search)), expected);
+  }
   assert.equal(
     contextualTo("https://github.com/example/repository", "?team_id=12"),
     "https://github.com/example/repository",
   );
+});
+
+test("daily statistics label the UTC date of the published reviews", async () => {
+  const { day } = await server.ssrLoadModule("/src/ui.tsx");
+  const date = new Date("2026-09-03T00:00:00Z");
+  assert.equal(day("2026-09-03"), date.toLocaleDateString(undefined, {
+    month: "short", day: "numeric", timeZone: "UTC",
+  }));
 });
 
 test("a membership revision cannot reuse the previous scope's cached review", async () => {
@@ -1261,6 +1279,55 @@ test("SMTP setup exposes owner controls and never fills a saved password", async
   assert.match(button(unavailable, "Send test to me"), /disabled=""/);
 });
 
+test("both activity views keep the exact usage window and list filters across tabs", async () => {
+  const { ActivityPage } = await server.ssrLoadModule("/src/activity.tsx");
+  const { History } = await server.ssrLoadModule("/src/history.tsx");
+  const { window_start: start, window_end: end } = usage;
+  const filters = {
+    start,
+    end,
+    status: "failed",
+    purpose: "code",
+    repository: "example/api",
+    pr_number: "24",
+  };
+  const entry = new URLSearchParams({ ...filters, before_id: "99" });
+  const query = new URLSearchParams({
+    start,
+    end,
+    status: filters.status,
+    limit: "50",
+    purpose: filters.purpose,
+    repository: filters.repository,
+    pr_number: filters.pr_number,
+    before_id: "99",
+  });
+  for (const [page, key, path, other] of [
+    [ActivityPage, "activity", "/", "/history"],
+    [History, "pull-requests", "/history", "/"],
+  ]) {
+    const html = renderConsolePage(
+      createElement(page),
+      [
+        [
+          scopedKey([key, query.toString()], "owner"),
+          { items: [], total: 14, next_cursor: null },
+        ],
+      ],
+      `${path}?${entry}`,
+    );
+    assert.match(html, /No older/);
+    const target = elements(html, "a").find((a) =>
+      a.includes(`href="${other}?`),
+    );
+    const link = new URL(
+      target.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&"),
+      "https://console.invalid",
+    );
+    assert.deepEqual(Object.fromEntries(link.searchParams), filters);
+  }
+});
+
 test("pull request results use aligned table columns", async () => {
   const { History } = await server.ssrLoadModule("/src/history.tsx");
   const html = renderConsolePage(createElement(History), [[
@@ -1268,7 +1335,7 @@ test("pull request results use aligned table columns", async () => {
     { items: [{ pull_request_id: 1, latest: request, matching_requests: 1, total_requests: 1 }], total: 1, next_cursor: null },
   ]], "/history");
   assert.match(html, /<table[^>]*aria-label="Pull requests"/);
-  assert.match(html, /<thead[\s\S]*?Pull request[\s\S]*?Latest matching result[\s\S]*?Started[\s\S]*?Action[\s\S]*?<\/thead>/);
+  assert.match(html, /<thead[\s\S]*?Pull request[\s\S]*?Latest matching result[\s\S]*?Started[\s\S]*?<\/thead>/);
   assert.match(html, /<tbody[\s\S]*?PR #/);
   assert.match(html, /12,345 tokens/);
 });

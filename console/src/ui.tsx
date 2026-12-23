@@ -1,11 +1,12 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Center } from "@astryxdesign/core/Center";
+import type { DateRange } from "@astryxdesign/core/DateRangeInput";
 import type { ISODateTimeString } from "@astryxdesign/core/DateTimeInput";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
-import { Section as AstryxSection } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
@@ -89,23 +90,35 @@ export function useLiveSearch(
   };
 }
 
+export type ReportPeriod = { days: string } | { start: string; end: string };
+
 export function useFilters() {
   const [params, setParams] = useSearchParams();
   const days = [7, 30, 90].includes(Number(params.get("days")))
     ? Number(params.get("days"))
     : 30;
+  // Keep a partial range invalid so the server can reject it explicitly.
+  const period: ReportPeriod =
+    params.has("start") || params.has("end")
+      ? { start: params.get("start") ?? "", end: params.get("end") ?? "" }
+      : { days: String(days) };
   const update = (
     values: Record<string, string>,
-    options?: { replace?: boolean },
+    options?: { replace?: boolean; preventScrollReset?: boolean },
   ) => {
     const next = new URLSearchParams(params);
     next.delete("before_id");
     next.delete("offset");
+    if ("days" in values) {
+      next.delete("start");
+      next.delete("end");
+    }
+    if (values.start || values.end) next.delete("days");
     for (const [key, value] of Object.entries(values))
       value ? next.set(key, value) : next.delete(key);
-    setParams(next, options);
+    setParams(next, { preventScrollReset: true, ...options });
   };
-  return { params, days, update };
+  return { params, period, update };
 }
 
 export const number = new Intl.NumberFormat();
@@ -116,6 +129,7 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 const dayOnly = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
+  timeZone: "UTC",
 });
 
 export const time = (value: string | null | undefined) =>
@@ -197,7 +211,7 @@ export const failureSentence = (code: string) =>
  *
  *  The value stays plain text beside an icon-only button rather than inside
  *  it, so a chip, a pill and an underline do not stack on one token. The
- *  icon swaps to a check on success (transitions.dev 09) and the change is
+ *  icon swaps to a check on success and the change is
  *  announced for readers who cannot see it. */
 export function Copy({
   value,
@@ -228,13 +242,7 @@ export function Copy({
         isIconOnly
         label={done ? `${label} copied` : `Copy ${label}`}
         tooltip={done ? "Copied" : `Copy ${label}`}
-        icon={
-          // Both icons share one slot; data-state picks which is visible.
-          <span className="t-icon-swap" data-state={done ? "b" : "a"}>
-            <CopyIcon className="t-icon" data-icon="a" {...iconProps} />
-            <Check className="t-icon" data-icon="b" {...iconProps} />
-          </span>
-        }
+        icon={done ? <Check {...iconProps} /> : <CopyIcon {...iconProps} />}
         onClick={() => {
           setFailed(false);
           void navigator.clipboard
@@ -358,25 +366,18 @@ export function Stat({
       {pending ? (
         // The shimmer occupies the line box the figure will take, so the
         // tile does not shift when the answer lands.
-        <HStack height={34} vAlign="center" aria-label={`${label}, loading`}>
+        <HStack height={34} vAlign="center" role="status" aria-label={`${label}, loading`}>
           <Skeleton width={72} height={24} radius={2} />
         </HStack>
       ) : (
-        // The figure settles into the slot the shimmer held; see theme.css.
-        <AstryxSection
-          variant="transparent"
-          padding={0}
-          className="console-arrive"
+        <Text
+          size="2xl"
+          weight="semibold"
+          hasTabularNumbers
+          color={missing ? "secondary" : "primary"}
         >
-          <Text
-            size="2xl"
-            weight="semibold"
-            hasTabularNumbers
-            color={missing ? "secondary" : "primary"}
-          >
-            {text}
-          </Text>
-        </AstryxSection>
+          {text}
+        </Text>
       )}
       {hint ? <Text type="supporting">{hint}</Text> : null}
     </VStack>
@@ -415,22 +416,64 @@ export function Section({
   );
 }
 
+// Calendar dates include the last day. The API excludes the end instant.
+// Links with more precise timestamps remain exact until a date is picked.
+export const dayMs = 86_400_000;
+
+export function calendarDates(period: ReportPeriod): DateRange | null {
+  if ("days" in period) return null;
+  const start = Date.parse(period.start);
+  const end = Date.parse(period.end);
+  if (!(start < end) || start % dayMs || end % dayMs) return null;
+  return {
+    start: new Date(start).toISOString().slice(0, 10) as DateRange["start"],
+    end: new Date(end - dayMs).toISOString().slice(0, 10) as DateRange["end"],
+  };
+}
+
+const utcDay = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeZone: "UTC",
+});
+
+export function rangeLabel(start: string, end: string) {
+  return calendarDates({ start, end })
+    ? `${utcDay.formatRange(new Date(start), new Date(Date.parse(end) - dayMs))} UTC`
+    : `${time(start)} until ${time(end)}`;
+}
+
 export function Period({
-  days,
+  period,
+  showDates = true,
   change,
 }: {
-  days: number;
+  period: ReportPeriod;
+  showDates?: boolean;
   change: (value: string) => void;
 }) {
+  const small = useMediaQuery("(max-width: 374px)");
+  const custom = "start" in period;
+  const valid = custom && Date.parse(period.start) < Date.parse(period.end);
   return (
     <Selector
       label="Reporting period"
-      value={String(days)}
+      description={
+        custom && showDates
+          ? valid
+            ? rangeLabel(period.start, period.end)
+            : "Invalid range. Select another period."
+          : undefined
+      }
+      value={custom ? "custom" : period.days}
       onChange={change}
+      presentation="adaptive"
       options={[
-        { value: "7", label: "Last 7 days" },
-        { value: "30", label: "Last 30 days" },
-        { value: "90", label: "Last 90 days" },
+        ...(custom
+          ? [{ value: "custom", label: "Custom range", disabled: true }]
+          : []),
+        { value: "7", label: small ? "7 days" : "Last 7 days" },
+        { value: "30", label: small ? "30 days" : "Last 30 days" },
+        { value: "90", label: small ? "90 days" : "Last 90 days" },
       ]}
     />
   );

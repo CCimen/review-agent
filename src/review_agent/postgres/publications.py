@@ -32,6 +32,7 @@ from ..domain.publication import (
 from ..domain.finding import FindingId
 from ..domain.review import (
     ReviewPurpose,
+    CoverageState,
     DiffCoverageExample,
     DiffCoverageGroup,
     DiffState,
@@ -270,6 +271,7 @@ class PreparationCoverage:
     truncated_count: int
     examples: tuple[DiffCoverageExample, ...]
     groups: tuple[DiffCoverageGroup, ...] = ()
+    assigned_to_parts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,37 +567,50 @@ def preparation_context(
     from . import coverage as postgres_coverage
 
     coverage = postgres_coverage.summarize(connection, run_id)
-    path_rows = connection.execute(
-        """
-        SELECT path, diff_state, COALESCE(unavailable_reason, ''), change_status
-        FROM review_agent.review_run_files
-        WHERE review_run_id = %s
-          AND is_changed_path
-          AND diff_state IN ('unseen', 'unavailable', 'truncated')
-        ORDER BY CASE diff_state
-            WHEN 'unseen' THEN 0 WHEN 'truncated' THEN 1 ELSE 2 END, path
-        LIMIT 20
-        """,
-        (run_id,),
-    ).fetchall()
-    # Examples are bounded, so the per-directory summary reads the whole
-    # inventory; GitHub registers at most 3,000 changed files for one PR.
-    groups = (
-        group_diff_coverage(
-            (str(row[0]), DiffState(str(row[1])))
-            for row in connection.execute(
-                """
-                SELECT path, diff_state
-                FROM review_agent.review_run_files
-                WHERE review_run_id = %s
-                  AND is_changed_path
-                """,
-                (run_id,),
-            ).fetchall()
-        )
-        if path_rows
+    path_rows = (
+        connection.execute(
+            """
+            SELECT path, diff_state, COALESCE(unavailable_reason, ''), change_status
+            FROM review_agent.review_run_files
+            WHERE review_run_id = %s
+              AND is_changed_path
+              AND diff_state IN ('unseen', 'unavailable', 'truncated')
+            ORDER BY CASE diff_state
+                WHEN 'unseen' THEN 0 WHEN 'truncated' THEN 1 ELSE 2 END, path
+            LIMIT 20
+            """,
+            (run_id,),
+        ).fetchall()
+        if coverage.changed_paths_with_complete_diff < coverage.changed_files_registered
         else ()
     )
+    # Count assignments and directory gaps across the inventory (at most
+    # 3,000 changed files), independently of the bounded examples.
+    groups: tuple[DiffCoverageGroup, ...] = ()
+    assigned_to_parts = 0
+    if path_rows:
+        inventory = connection.execute(
+            """
+            SELECT path, diff_state, part
+            FROM review_agent.review_run_files
+            WHERE review_run_id = %s AND is_changed_path
+            """,
+            (run_id,),
+        ).fetchall()
+        groups = group_diff_coverage(
+            (str(path), DiffState(str(state))) for path, state, _ in inventory
+        )
+        assigned_to_parts = sum(part is not None for _, _, part in inventory)
+    elif coverage.state != CoverageState.COMPLETE and coverage.changed_files_registered:
+        # A gap only in the inventory needs no per-path breakdown.
+        assigned = connection.execute(
+            """
+            SELECT count(part) FROM review_agent.review_run_files
+            WHERE review_run_id = %s AND is_changed_path
+            """,
+            (run_id,),
+        ).fetchone()
+        assigned_to_parts = int(assigned[0]) if assigned else 0
 
     def suggestion(row: _PreparationFindingRow) -> PreparationSuggestion | None:
         if row.suggestion_key is None:
@@ -717,6 +732,7 @@ def preparation_context(
                 for row in path_rows
             ),
             groups=groups,
+            assigned_to_parts=assigned_to_parts,
         ),
         repository_decisions=postgres_repository_decisions.load_context(
             connection,

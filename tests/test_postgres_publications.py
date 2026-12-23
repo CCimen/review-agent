@@ -65,7 +65,7 @@ from review_agent.github.publication_gateway import (  # noqa: E402
 from review_agent.postgres import feedback, publications, quality_report, reporting  # noqa: E402
 from review_agent.postgres import findings as finding_store  # noqa: E402
 from review_agent.postgres import github_app  # noqa: E402
-from review_agent.postgres import jobs  # noqa: E402
+from review_agent.postgres import jobs, parts as postgres_parts  # noqa: E402
 from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
 from review_agent.postgres.runtime import (  # noqa: E402
     PostgreSQLRuntime,
@@ -1879,10 +1879,14 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 for path in paths
             ),
         )
+        with self.runtime.transaction() as connection:
+            postgres_parts.assign(
+                connection, run_id=run_id, parts=(paths[:13], paths[13:26])
+            )
         for selected, state in (
             (paths[:25], DiffState.UNAVAILABLE),
-            (paths[25:27], DiffState.TRUNCATED),
-            (paths[27:28], DiffState.COMPLETE),
+            (paths[25:26], DiffState.COMPLETE),
+            (paths[26:28], DiffState.TRUNCATED),
         ):
             support.record_postgres_diff_observation(
                 self.runtime,
@@ -1906,6 +1910,12 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 connection, publications.PublicationId(prepared.publication_id)
             )
         body = stored.plan.rendered_markdown
+        before, _ = body.split("No current findings confirmed.")
+        self.assertIn("complete diffs for 1 of 29 changed files", before)
+        self.assertIn("26 of 29 registered files", before)
+        self.assertIn("1 not fetched", before)
+        self.assertIn("2 partially fetched", before)
+        self.assertIn("25 unavailable", before)
         self.assertIn("coverage_state=incomplete\n", body)
         self.assertIn("changed_paths=29\n", body)
         self.assertIn("diff_exposed=1\n", body)

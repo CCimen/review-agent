@@ -473,6 +473,10 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
             ),
             (
                 comment,
+                lambda: gateway.verify_issue_comment("CCimen/review-agent", 42, 81),
+            ),
+            (
+                comment,
                 lambda: gateway.update_issue_comment(
                     "CCimen/review-agent", 81, "body"
                 ),

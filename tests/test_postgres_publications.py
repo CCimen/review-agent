@@ -229,6 +229,13 @@ class FakePostgresPublicationGitHub:
         tail_capacity = (max_pages - 1) * page_size
         return list(reversed(self.comments[-tail_capacity:]))
 
+    def verify_issue_comment(self, repository: str, pr_number: int, comment_id: int) -> IssueComment:
+        self._outside_transaction()
+        for item in self.comments:
+            if item.comment_id == comment_id:
+                return item
+        raise GitHubPublicationError("github_comment_recovery_unconfirmed", retryable=True)
+
     def create_issue_comment(
         self, repository: str, issue_number: int, body: str
     ) -> IssueComment:
@@ -2652,11 +2659,15 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 )
             return created
 
-        with patch.object(github, "create_issue_comment", side_effect=create_then_fail):
+        with (
+            patch.object(github, "create_issue_comment", side_effect=create_then_fail),
+            patch.object(github, "verify_issue_comment", wraps=github.verify_issue_comment) as verify,
+        ):
             result = publication_publish.publish_publication(
                 self.runtime, publication_id=int(prepared.id), github=github,
                 max_comment_bytes=60_000,
             )
+        verify.assert_called_once_with("team/service", 41, github.comments[0].comment_id)
         self.assertEqual(result.status, "posted")
         self.assertEqual(result.recovered_parts, 1)
         self.assertEqual(github.create_calls, 2)
@@ -2668,6 +2679,34 @@ class PostgreSQLPublicationTests(unittest.TestCase):
             self.assertIsNone(postgres_review_runs.claim_next_failure_status(
                 connection, lease_owner="test-publisher", lease_duration=timedelta(seconds=30)
             ))
+
+    def test_deleted_exact_marker_is_neither_acknowledged_nor_reposted_in_the_same_attempt(self) -> None:
+        run_id, batch = self.start_recorded_run()
+        with self.runtime.transaction() as connection:
+            prepared = publications.prepare_publication(connection, run_id=run_id, plan=self.plan(batch))
+        github = FakePostgresPublicationGitHub(self.runtime)
+        deleted = IssueComment(127, prepared.parts[0].delivery.body, github.current_user_login())
+        with patch.object(github, "list_issue_comments", return_value=[deleted]):
+            result = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+                retry_delay=timedelta(0),
+            )
+        self.assertEqual(result.status, "publish_failed")
+        self.assertEqual(result.recovered_parts, 0)
+        self.assertEqual(github.create_calls, 0)
+        with self.runtime.transaction() as connection:
+            stored = publications.get_publication(connection, prepared.id)
+            self.assertIsNone(stored.parts[0].external_id)
+
+        # A match can also disappear during the gateway's pre-write scan.
+        # No POST occurred, so the publisher must not start lost-POST recovery.
+        github.create_error = GitHubPublicationError("github_comment_recovery_unconfirmed", retryable=True)
+        retried = publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000
+        )
+        self.assertEqual(retried.status, "publish_failed")
+        self.assertEqual(retried.published_parts, ())
+        self.assertEqual(github.list_issue_comments_calls, 1)
 
     def test_ambiguous_create_does_not_adopt_another_authors_comment(self) -> None:
         run_id, batch = self.start_recorded_run()

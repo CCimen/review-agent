@@ -667,6 +667,12 @@ class AuthorizedPublicationGateway:
             )
         ]
 
+    def verify_issue_comment(self, repository: str, pr_number: int, comment_id: int) -> IssueComment:
+        self._check_subject(repository, pr_number)
+        return _issue_comment(
+            self._execute("verify_issue_comment", {"comment_id": comment_id}), envelope=True
+        )
+
     def update_issue_comment(
         self, repository: str, comment_id: int, body: str
     ) -> IssueComment:

@@ -136,7 +136,8 @@ larger than the largest part, are together larger than that part
    path order. If they need more than twelve parts, the planner also tries
    putting [migration and infrastructure paths](./OPERATIONS.md#split-reviews)
    first. It switches only when more of those files fit in twelve parts
-   without dropping the total number of files assigned.
+   without dropping the total number of files assigned. Then it checks whether
+   smaller files still fit in gaps, keeping every earlier assignment.
 2. Each part runs as its own job and session. A part cannot report while a diff
    assigned to it is unread or only partly read; a diff GitHub cannot provide
    is recorded as unavailable.
@@ -146,9 +147,9 @@ larger than the largest part, are together larger than that part
 
 A split review costs the first session that registers the files and splits the
 review, one session per part, and the final one, and takes correspondingly
-longer. In a split review, a file whose own diff exceeds the largest part and
-files beyond the twelfth part remain unassigned. Unread files count toward
-incomplete coverage. **Coverage details** shows totals and a sample of paths.
+longer. In a split review, files that cannot fit in any of the twelve parts
+remain unassigned. Unread files count toward incomplete coverage.
+**Coverage details** shows totals and a sample of paths.
 When the other files fit in one part, a single session pages through the
 large file as far as it gets. A diff it does not finish counts as incomplete
 coverage.

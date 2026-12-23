@@ -136,6 +136,35 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan.unassigned, ("c/migration.sql", "c/reader.py"))
 
+    def test_a_small_migration_fits_in_a_gap_a_larger_one_cannot_use(self) -> None:
+        files = [
+            ("a.py", 20_000), ("b.py", 10_000), ("c.py", 5_000),
+            ("d.py", 20_000), ("e.py", 2_000),
+            ("migrations/1.sql", 20_000), ("migrations/2.sql", 2_000),
+        ]
+
+        plan = review_domain.plan_review_parts(
+            reversed(files), part_target=15_000, part_limit=20_000, max_parts=2
+        )
+
+        self.assertEqual(plan.parts, (("a.py",), ("b.py", "c.py", "migrations/2.sql")))
+        self.assertEqual(plan.unassigned, ("d.py", "e.py", "migrations/1.sql"))
+
+    def test_gap_filling_reserves_room_for_path_metadata(self) -> None:
+        long_path = "d/" + "x" * 495 + ".py"
+        quoted_path = "e/" + 'say"' * 20 + ".py"
+        files = [
+            ("a.py", 18_000), ("b.py", 20_000), ("c.py", 20_000),
+            (long_path, 18), (quoted_path, 18), ("z.py", 200),
+        ]
+
+        plan = review_domain.plan_review_parts(
+            files, part_target=15_000, part_limit=20_000, max_parts=2
+        )
+
+        self.assertEqual(plan.parts, (("a.py", "z.py"), ("b.py",)))
+        self.assertEqual(plan.unassigned, ("c.py", long_path, quoted_path))
+
     def test_whole_file_packing_does_not_leave_a_readable_file_unassigned(self) -> None:
         plan = review_domain.plan_review_parts(
             [("a.py", 6), ("b.py", 6), ("c.py", 6)],

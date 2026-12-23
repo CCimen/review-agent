@@ -422,6 +422,11 @@ release's upgrade notes say when that applies. In that case let the
 those reviews again afterwards, as
 [Failure codes](./OPERATIONS.md#failure-codes) describes.
 
+When `review-db-migrate` adds `github_webhook_unresolved_review_idx`, allow
+time for one scan of `github_webhook_deliveries`. The index covers pending
+reviews with an unknown PR number. PostgreSQL blocks writes to the table
+while it builds the index, even if there are no such reviews.
+
 ### Upgrade with Compose
 
 Set `REVIEW_AGENT_IMAGE` and `POSTGRES_IMAGE` to the recorded digest references,
@@ -527,6 +532,19 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 ```
 
 ### Upgrade notes
+
+#### Migrations 040 and 041
+
+Drain review and publication work and stop all application writers, including
+the GitHub App workers. Apply both migrations in order and upgrade all
+services to the same revision before resuming work.
+
+Migration 040 links each retained run to its original request and recovers
+unambiguous promotions of automatic documentation reviews. Older shared
+comments without a stored link cannot be recovered. Redelivering one under
+a new delivery ID can start a review of a later commit. Migration 041 indexes
+unresolved reruns. Follow the [rollback boundary](#rollback-boundary) after
+the request migration.
 
 #### 0.5.0-rc.1 to 0.5.0-rc.2
 
@@ -656,6 +674,12 @@ Whether the previous release can run against the migrated database is decided
 as [Rollback boundary](#rollback-boundary) describes, not by these notes.
 
 ### Rollback boundary
+
+Once the `review_requests` migration has run, **do not roll back to an
+application image that ignores shared review requests**. That image cannot
+recognize every comment bound to a run and may reuse a command on a different
+commit. Use a forward fix or restore the verified pre-upgrade backup with its
+matching image. The readiness and smoke checks below cannot waive this limit.
 
 The admin API requires every migration shipped with its source revision. Older
 console images do not enforce team access and the separate owner and admin

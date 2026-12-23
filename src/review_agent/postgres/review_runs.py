@@ -193,6 +193,15 @@ _RUN_COLUMNS = """
     last_heartbeat_at, completed_at, purpose
 """
 
+# An existing binding wins. Consult the direct trigger only for an unbound
+# command written by an older image after migration.
+_REQUEST_RUN_ID = """
+    COALESCE(
+        (SELECT review_run_id FROM review_agent.review_requests WHERE request_key = %(key)s),
+        (SELECT id FROM review_agent.review_runs WHERE request_key = %(key)s)
+    )
+"""
+
 _NEXT_PHASE = {
     ReviewPhase.ACCEPTED: ReviewPhase.FETCHING_PR,
     ReviewPhase.FETCHING_PR: ReviewPhase.COLLECTING_DIFF,
@@ -267,9 +276,8 @@ def _by_request_key(
 ) -> ReviewRun | None:
     with connection.cursor(row_factory=class_row(_ReviewRunRow)) as cursor:
         row = cursor.execute(
-            f"SELECT {_RUN_COLUMNS} FROM review_agent.review_runs "
-            "WHERE request_key = %s",
-            (request_key,),
+            f"SELECT {_RUN_COLUMNS} FROM review_agent.review_runs WHERE id = {_REQUEST_RUN_ID}",
+            {"key": request_key},
         ).fetchone()
     return _run(row) if row is not None else None
 
@@ -281,7 +289,8 @@ def find_request_config(
     row = connection.execute(
         "SELECT subject.resolved_config FROM review_agent.review_runs AS run "
         "JOIN review_agent.review_subjects AS subject ON subject.id = run.review_subject_id "
-        "WHERE run.request_key = %s", (_request_key(request_key),),
+        f"WHERE run.id = {_REQUEST_RUN_ID}",
+        {"key": _request_key(request_key)},
     ).fetchone()
     return cast(JsonObject, row[0]) if row else None
 
@@ -917,6 +926,21 @@ def _same_request(
     return DuplicateRun(run=existing, reason="request_key")
 
 
+def _record_request(
+    connection: psycopg.Connection[TupleRow], request_key: str, result: RunStart
+) -> RunStart:
+    """Bind the command atomically, including commands sharing an active run."""
+    row = connection.execute(
+        "INSERT INTO review_agent.review_requests (request_key, review_run_id) "
+        "VALUES (%s, %s) ON CONFLICT (request_key) DO NOTHING RETURNING review_run_id",
+        (request_key, result.run.id),
+    ).fetchone()
+    if row is None:
+        # Another pull can claim the key without taking this pull's row lock.
+        raise DuplicateReviewRequest("request_key already belongs to another review")
+    return result
+
+
 def start_run(
     connection: psycopg.Connection[TupleRow],
     *,
@@ -967,7 +991,7 @@ def start_run(
     active = _active_run(connection, pull_request_id, purpose)
     if active is not None:
         if active.review_subject_id == review_subject_id:
-            return DuplicateRun(run=active, reason="active_run")
+            return _record_request(connection, request_key, DuplicateRun(active, "active_run"))
         superseded_run_id = mark_superseded(connection, active.id).id
 
     with connection.cursor(row_factory=class_row(_ReviewRunRow)) as cursor:
@@ -994,8 +1018,8 @@ def start_run(
             ),
         ).fetchone()
     if row is not None:
-        return StartedRun(
-            run=_run(row), superseded_run_id=superseded_run_id
+        return _record_request(
+            connection, request_key, StartedRun(_run(row), superseded_run_id)
         )
 
     existing_request = _by_request_key(connection, request_key)
@@ -1006,8 +1030,8 @@ def start_run(
             review_subject_id=review_subject_id,
         )
     active = _active_run(connection, pull_request_id, purpose)
-    if active is not None:
-        return DuplicateRun(run=active, reason="active_run")
+    if active is not None and active.review_subject_id == review_subject_id:
+        return _record_request(connection, request_key, DuplicateRun(active, "active_run"))
     raise ReviewRunError("review run could not be resolved after insert")
 
 

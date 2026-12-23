@@ -1264,7 +1264,7 @@ class ReviewGitHubGateway:
             owners = documentation_reviews.check_run_pull_requests(
                 connection, check_run_id=check_id, provider_repository_id=repository_id
             )
-            if len(owners) != 1:
+            if len(owners) != 1 or delivery.pr_number not in (None, owners[0]):
                 raise GitHubGatewayRejected("check_run_not_owned")
             pr_number = _positive(owners[0], "pr_number")
         return _IssueCommentCommand(

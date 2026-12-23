@@ -833,12 +833,7 @@ def resolve_model(
         raise ModelPolicyUnavailable("The assigned model connection is unavailable")
     if account[4] is not None:
         runtime_contract = review_contract.parse_contract(account[4])
-        if (
-            runtime_contract.profile != installed.profile
-            or runtime_contract.engine_bundle_sha256 != installed.engine_bundle_sha256
-            or runtime_contract.profile_bundle_sha256 != installed.profile_bundle_sha256
-            or runtime_contract.hermes_image != installed.hermes_image
-        ):
+        if not runtime_contract.matches_reviewer(installed):
             raise ModelPolicyUnavailable(
                 "The assigned runtime requires the current review image and profile"
             )

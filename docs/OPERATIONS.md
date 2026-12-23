@@ -184,13 +184,19 @@ On an open pull request, including a draft, an authorized user comments:
 /review
 ```
 
-Each `/review` after the previous run reaches a terminal state starts a new
-round (`Review 2`, ...), including a rerun of the same base and head. A second
-`/review` on the same pull request while a run is active is a duplicate.
-Pull requests in different repositories run concurrently; one repository runs
-one review at a time. Applying a native suggestion does not
-mark its finding resolved; run CI and post a new `/review`. Review mechanics are
-in [How reviews work](./HOW_REVIEWS_WORK.md).
+A new `/review` comment after the previous run finishes starts another round,
+even on the same base and head. While a run is active, new commands for the
+same pull request, purpose, revision and review configuration share that run.
+A request for changed inputs supersedes the older run for that purpose.
+Documentation reviews use `/review docs` and have a separate lifecycle.
+
+Each recorded comment remains bound to its original request. If redelivery
+would change the review subject, the worker reports `review_request_conflict`.
+Post a new comment to request a review of the current revision.
+
+Different repositories can run concurrently. Applying a native suggestion
+leaves its finding open. Run CI and post a new `/review`. See
+[How reviews work](./HOW_REVIEWS_WORK.md).
 
 ## Developer feedback
 
@@ -564,7 +570,7 @@ Durable history is kept unless this table says otherwise:
 | `schema_migrations` | Release operator | Permanent checksum ledger; never edit or prune. |
 | `github_app_installations`, `github_app_repository_access`, `github_app_installation_events`, `github_app_repository_access_events` | Platform operator | Preserve current authorization and its audit history. |
 | `github_webhook_deliveries` | Platform operator | Preserve active deliveries. Old terminal `accepted`, `ignored`, `rejected` and `failed` receipts may be pruned only with the bounded command below. |
-| `repositories`, `pull_requests`, `review_subjects`, `review_runs`, `review_jobs`, `review_parts`, `review_run_files`, `review_file_reads`, `review_decision_snapshots`, `review_guidance_snapshots` | Repository owner | Preserve review identity, coverage, lifecycle, and the guidance and decision context each run used. |
+| `repositories`, `pull_requests`, `review_subjects`, `review_runs`, `review_requests`, `review_jobs`, `review_parts`, `review_run_files`, `review_file_reads`, `review_decision_snapshots`, `review_guidance_snapshots` | Repository owner | Preserve review identity, command bindings, coverage, lifecycle, and the guidance and decision context each run used. |
 | `model_executions`, `review_attempt_usage`, `review_attempt_failures` | Platform operator | Preserve each attempt's model account, token usage and failure cause; usage reports and run diagnostics read them. |
 | `review_dispatch_turns` | Platform operator | Scheduling state: one row per team with its last claim time. Not history. |
 | `worker_instances`, `worker_events` | Platform operator | Liveness only. Workers delete instances not seen for seven days and keep the newest 1,000 events per worker. |

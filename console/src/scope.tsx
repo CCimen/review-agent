@@ -90,6 +90,14 @@ export function ScopedAnchor({ href = "/", ...props }: ComponentProps<"a">) {
   return <Link {...props} to={contextualTo(href, search)} />;
 }
 
+export function teamIdFromPath(pathname: string) {
+  return /^\/teams\/([1-9]\d{0,18})$/.exec(pathname)?.[1] ?? null;
+}
+
+export function teamTab(params: URLSearchParams) {
+  return params.get("tab") ?? "repositories";
+}
+
 export function ScopeProvider({
   current,
   children,
@@ -101,7 +109,7 @@ export function ScopeProvider({
   const navigate = useNavigate();
   const client = useQueryClient();
   const requestedTeamId = new URLSearchParams(search).get("team_id");
-  const routeTeamId = /^\/teams\/([1-9]\d{0,18})$/.exec(pathname)?.[1] ?? null;
+  const routeTeamId = teamIdFromPath(pathname);
   const identity = `${current.id}:${current.role}:${current.access_revision}`;
   const teams = useQuery({
     queryKey: ["teams", "selector", identity],

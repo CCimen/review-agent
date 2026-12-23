@@ -1,7 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
-import { Dialog } from "@astryxdesign/core/Dialog";
 import { Grid } from "@astryxdesign/core/Grid";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
@@ -17,12 +16,12 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { useBeforeUnload, useBlocker } from "react-router-dom";
+import { useLayoutEffect, useRef, useState } from "react";
 import { APIError, read, write, type Team } from "./api";
 import type { components } from "./api.generated";
-import { SignOutGuard } from "./console";
-import { effortLabel, JobLimitInput, providerNames } from "./modelField";
+import { IntegerInput, maxJobs } from "./integerInput";
+import { UnsavedChanges } from "./unsavedChanges";
+import { effortLabel, providerNames } from "./modelField";
 import { isAdmin, ScopedLink as Link, useScope } from "./scope";
 import { Form, Freshness, Saved } from "./ui";
 
@@ -143,72 +142,6 @@ function Comparison({
         </MetadataListItem>
       )}
     </MetadataList>
-  );
-}
-
-function UnsavedChanges({ pending }: { pending: boolean }) {
-  const signOutGuard = useContext(SignOutGuard);
-  const [signOut, setSignOut] = useState<(() => void) | null>(null);
-  useLayoutEffect(() => {
-    if (!signOutGuard) return;
-    signOutGuard.current = (logout) => setSignOut(() => logout);
-    return () => {
-      signOutGuard.current = null;
-    };
-  }, [signOutGuard]);
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      currentLocation.pathname !== nextLocation.pathname ||
-      currentLocation.search !== nextLocation.search,
-  );
-  useBeforeUnload((event) => {
-    event.preventDefault();
-    event.returnValue = true;
-  });
-  const leave = signOut ?? blocker.proceed;
-  if (!leave) return null;
-  function stay() {
-    setSignOut(null);
-    blocker.reset?.();
-  }
-  return (
-    <Dialog
-      isOpen
-      width={440}
-      aria-labelledby="discard-policy-title"
-      onOpenChange={(open) => {
-        if (!open) stay();
-      }}
-    >
-      <VStack padding={5} gap={4}>
-        <Heading level={2} id="discard-policy-title">
-          {pending ? "Leave while saving?" : "Discard model policy changes?"}
-        </Heading>
-        <Text>
-          {pending
-            ? "The save may still finish. If it fails after you leave, your changes will be lost."
-            : "Leaving this page will discard your unsaved changes for this team."}
-        </Text>
-        <HStack gap={3} hAlign="end" wrap="wrap">
-          <Button
-            type="button"
-            label={pending ? "Stay on page" : "Keep editing"}
-            onClick={stay}
-          />
-          <Button
-            type="button"
-            label={
-              signOut ? "Sign out" : pending ? "Leave page" : "Discard and leave"
-            }
-            variant="destructive"
-            onClick={() => {
-              setSignOut(null);
-              leave();
-            }}
-          />
-        </HStack>
-      </VStack>
-    </Dialog>
   );
 }
 
@@ -387,7 +320,9 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
         if (canSave) save.mutate(undefined, { onError });
       }}
     >
-      {edit && <UnsavedChanges pending={save.isPending} />}
+      {edit && (
+        <UnsavedChanges title="Discard model policy changes?" pending={save.isPending} />
+      )}
       {admin && (
         <>
           <Freshness query={connections} quiet />
@@ -516,7 +451,8 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
         </Text>
       )}
       {admin && (
-        <JobLimitInput
+        <IntegerInput
+          max={maxJobs}
           size={size}
           label="Maximum parallel jobs for this team"
           description="One review can use several jobs. Lower limits apply as running jobs finish."

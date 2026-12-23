@@ -320,6 +320,51 @@ class PostgreSQLReviewStartTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(rolled_back, (0,))
 
+    def insert_legacy_trigger(self, request: review_runs.RunRequest) -> None:
+        with self.runtime.transaction() as connection:
+            pull, subject = review_runs.ensure_review_scope(connection, request)
+            connection.execute(
+                """INSERT INTO review_agent.review_runs (
+                    pull_request_id, review_subject_id, request_key, trigger_comment_id, status, phase,
+                    started_at, last_heartbeat_at
+                ) VALUES (%s, %s, %s, %s, 'running', 'accepted', now(), now())""",
+                (pull, subject, request.request_key, request.trigger_comment_id),
+            )
+
+    def test_direct_trigger_written_by_an_older_image_stays_bound(self) -> None:
+        original = self.request()
+        self.insert_legacy_trigger(original)
+        newer = replace(
+            self.request(head_sha="c" * 40, request_key="github:issue-comment:1002"),
+            trigger_comment_id=1002,
+            resolved_config={"profile": "next-profile"},
+        )
+        support.start_review(self.runtime, newer)
+        replay = replace(original, head_sha=newer.head_sha, resolved_config=newer.resolved_config)
+        with self.assertRaises(postgres_review_runs.DuplicateReviewRequest):
+            support.start_review(self.runtime, replay)
+        with self.runtime.transaction() as connection:
+            self.assertEqual(
+                postgres_review_runs.find_request_config(connection, original.request_key),
+                original.resolved_config,
+            )
+
+    def test_legacy_trigger_cannot_take_over_a_shared_command(self) -> None:
+        first = support.start_review(self.runtime, self.request())
+        shared = replace(self.request(request_key="github:issue-comment:1002"), trigger_comment_id=1002)
+        support.start_review(self.runtime, shared)
+        with self.runtime.transaction() as connection:
+            postgres_review_runs.mark_superseded(connection, first.run.id)
+        newer = replace(shared, head_sha="c" * 40, resolved_config={"profile": "next-profile"})
+        self.insert_legacy_trigger(newer)
+        with self.assertRaises(postgres_review_runs.DuplicateReviewRequest):
+            support.start_review(self.runtime, newer)
+        with self.runtime.transaction() as connection:
+            self.assertEqual(
+                postgres_review_runs.find_request_config(connection, shared.request_key),
+                shared.resolved_config,
+            )
+
     def test_run_transitions_are_explicit_and_monotonic(self) -> None:
         started = support.start_review(
             self.runtime, self.request()

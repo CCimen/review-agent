@@ -454,13 +454,12 @@ class WebhookDeliveryProcessor:
                     else f"github:{authorized.trigger}:{delivery.delivery_guid}")
                 recorded = review_runs.find_request_config(connection, request_key)
                 if recorded is not None:
-                    # Redelivery keeps the admitted route. The admission owner
-                    # still checks the exact repository, PR, commits and subject.
+                    # The assigned runtime can have its own managed config.
+                    # Rebuilding from the packaged defaults changes the subject.
                     frozen = review_contract.queued_contract(recorded)
-                    contract = review_contract.with_model_route(
-                        contract, provider=frozen.model_provider,
-                        model=frozen.model, effort=frozen.reasoning_effort,
-                    )
+                    if not frozen.matches_reviewer(contract):
+                        raise _Reject("review_request_conflict")
+                    contract = frozen
                     route = (
                         review_contract.queued_model_route(recorded)
                         if "model_route" in recorded else None

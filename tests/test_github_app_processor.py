@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import os
@@ -12,6 +13,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -522,7 +524,6 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.github_webhook_deliveries WHERE status = 'received'").fetchone()[0], 1)
 
     def publish_documentation(self) -> tuple[int, int]:
-        from dataclasses import replace
         from review_agent.domain.documentation_review import DocumentationOutcome
         from review_agent.postgres import documentation_reviews
         from review_agent.publication.publish import (
@@ -1102,6 +1103,42 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 self.feedback_github.reactions,
                 [("CCimen/review-agent", 6001, "eyes"), ("CCimen/review-agent", 6002, "eyes")],
             )
+
+    def test_shared_command_replays_the_installed_runtime_contract(self) -> None:
+        self.enable_repository()
+        installed = review_contract.with_model_route(
+            replace(self.contract, managed_config_sha256="5" * 64),
+            provider="openai-codex", model="runtime-default", effort="high",
+        )
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.model_connections SET installed_contract = %s WHERE id = 1",
+                (Jsonb(installed.to_json()),),
+            )
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            self.register("issue_comment", self.review_payload())
+            first = self.processor().process_next(lease_owner="original")
+            assert first is not None and first.run_id is not None
+            shared = self.review_payload()
+            cast(dict[str, object], shared["comment"])["id"] = 6002
+            for worker in ("shared", "replay"):
+                self.register("issue_comment", shared)
+                result = self.processor().process_next(lease_owner=worker)
+                assert result is not None
+                self.assertEqual(result.status, "accepted")
+                self.assertEqual((result.run_id, result.job_id), (first.run_id, first.job_id))
+
+        changed = review_contract.with_model_route(
+            replace(self.contract, hermes_image="hermes@sha256:" + "b" * 64),
+            provider="openai-codex", model="gpt-test", effort="high",
+        )
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=changed):
+            self.register("issue_comment", shared)
+            conflict = self.processor().process_next(lease_owner="changed-image")
+        self.assertEqual(conflict.reason if conflict else None, "review_request_conflict")
+        with self.runtime.transaction() as connection:
+            job_ids = connection.execute("SELECT id FROM review_agent.review_jobs").fetchall()
+            self.assertEqual(job_ids, [(first.job_id,)])
 
     def test_new_model_policy_does_not_change_an_admitted_or_redelivered_review(self) -> None:
         self.enable_repository()

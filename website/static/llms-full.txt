@@ -777,6 +777,12 @@ as [Rollback boundary](#rollback-boundary) describes, not by these notes.
 
 ### Rollback boundary
 
+Once the `review_requests` migration has run, **do not roll back to an
+application image that ignores shared review requests**. That image cannot
+recognize every comment bound to a run and may reuse a command on a different
+commit. Use a forward fix or restore the verified pre-upgrade backup with its
+matching image. The readiness and smoke checks below cannot waive this limit.
+
 The admin API requires every migration shipped with its source revision. Older
 console images do not enforce team access and the separate owner and admin
 roles, and treat new team members as global viewers. Do not roll back the

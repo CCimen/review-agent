@@ -103,6 +103,15 @@ class ReviewContract:
     engine_bundle_sha256: str
     sha256: str
 
+    def matches_reviewer(self, other: ReviewContract) -> bool:
+        """Admission requires the same reviewer artifacts across runtime configurations."""
+        return (
+            self.profile == other.profile
+            and self.engine_bundle_sha256 == other.engine_bundle_sha256
+            and self.profile_bundle_sha256 == other.profile_bundle_sha256
+            and self.hermes_image == other.hermes_image
+        )
+
     def behavior_json(self) -> dict[str, object]:
         return {
             "engine_bundle_sha256": self.engine_bundle_sha256,

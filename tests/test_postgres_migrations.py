@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
 
@@ -17,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.postgres import github_app  # noqa: E402
+from review_agent.domain.review import ReviewPurpose, ReviewStatus  # noqa: E402
+from review_agent.postgres import github_app, review_runs  # noqa: E402
 from review_agent.postgres.migrations import runner  # noqa: E402
+from review_agent.review import runs  # noqa: E402
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
@@ -340,6 +343,50 @@ class PostgreSQLMigrationRunnerTests(unittest.TestCase):
                 with self.assertRaises(psycopg.errors.ForeignKeyViolation):
                     with connection.transaction():
                         connection.execute("UPDATE review_agent.publications SET purpose = 'documentation' WHERE id = 1")
+
+    def test_review_request_upgrade_preserves_promotions_after_receipt_pruning(self) -> None:
+        request = runs.RunRequest(
+            provider="github", provider_repository_id=912, repository="team/service",
+            pr_number=41, base_sha="b" * 40, head_sha="a" * 40, policy_revision="profile@1",
+            resolved_config_schema_version=1, resolved_config={"profile": "default-standard"},
+            request_key="github:automatic:original", purpose=ReviewPurpose.DOCUMENTATION,
+        )
+        with tempfile.TemporaryDirectory() as temp, psycopg.connect(DSN) as connection:
+            for migration in SHIPPED:
+                if migration.name.endswith("_review_requests.sql"):
+                    break
+                shutil.copy2(MIGRATIONS / migration.name, temp)
+            runner.apply_migrations(connection, directory=Path(temp))
+            with connection.transaction():
+                pull, subject = runs.ensure_review_scope(connection, request)
+                run_id = connection.execute(
+                    """INSERT INTO review_agent.review_runs (
+                        pull_request_id, review_subject_id, request_key, purpose,
+                        status, phase, started_at, last_heartbeat_at
+                    ) VALUES (%s, %s, %s, 'documentation', 'running', 'accepted', now(), now())
+                    RETURNING id""",
+                    (pull, subject, request.request_key),
+                ).fetchone()[0]
+                connection.execute(
+                    """INSERT INTO review_agent.documentation_admissions (
+                        review_run_id, delivery_id, trigger_kind, trigger_json, policy_json,
+                        promoted_delivery_id, promotion_json, promoted_at
+                    ) VALUES (%s, 1, 'automatic', '{}', '{}', 2,
+                              '{"event":"issue_comment","comment_id":6002}', now())""",
+                    (run_id,),
+                )
+            runner.apply_migrations(connection)
+            key = "github:issue-comment:6002"
+            with connection.transaction():
+                self.assertEqual(
+                    review_runs.find_request_config(connection, key), request.resolved_config
+                )
+                _, changed = runs.ensure_review_scope(connection, replace(request, head_sha="c" * 40))
+                with self.assertRaises(review_runs.DuplicateReviewRequest):
+                    review_runs.start_run(
+                        connection, pull_request_id=pull, review_subject_id=changed, request_key=key
+                    )
+                self.assertEqual(review_runs.get_run(connection, run_id).status, ReviewStatus.RUNNING)
 
     def test_rejects_an_applied_migration_whose_source_changed(self) -> None:
         with psycopg.connect(DSN) as connection:

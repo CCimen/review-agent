@@ -193,6 +193,15 @@ _RUN_COLUMNS = """
     last_heartbeat_at, completed_at, purpose
 """
 
+# An existing binding wins. Consult the direct trigger only for an unbound
+# command written by an older image after migration.
+_REQUEST_RUN_ID = """
+    COALESCE(
+        (SELECT review_run_id FROM review_agent.review_requests WHERE request_key = %(key)s),
+        (SELECT id FROM review_agent.review_runs WHERE request_key = %(key)s)
+    )
+"""
+
 _NEXT_PHASE = {
     ReviewPhase.ACCEPTED: ReviewPhase.FETCHING_PR,
     ReviewPhase.FETCHING_PR: ReviewPhase.COLLECTING_DIFF,
@@ -267,9 +276,8 @@ def _by_request_key(
 ) -> ReviewRun | None:
     with connection.cursor(row_factory=class_row(_ReviewRunRow)) as cursor:
         row = cursor.execute(
-            f"SELECT {_RUN_COLUMNS} FROM review_agent.review_runs "
-            "WHERE id = (SELECT review_run_id FROM review_agent.review_requests WHERE request_key = %s)",
-            (request_key,),
+            f"SELECT {_RUN_COLUMNS} FROM review_agent.review_runs WHERE id = {_REQUEST_RUN_ID}",
+            {"key": request_key},
         ).fetchone()
     return _run(row) if row is not None else None
 
@@ -279,10 +287,10 @@ def find_request_config(
 ) -> JsonObject | None:
     """Read the frozen configuration for an already admitted request key."""
     row = connection.execute(
-        "SELECT subject.resolved_config FROM review_agent.review_requests AS request "
-        "JOIN review_agent.review_runs AS run ON run.id = request.review_run_id "
+        "SELECT subject.resolved_config FROM review_agent.review_runs AS run "
         "JOIN review_agent.review_subjects AS subject ON subject.id = run.review_subject_id "
-        "WHERE request.request_key = %s", (_request_key(request_key),),
+        f"WHERE run.id = {_REQUEST_RUN_ID}",
+        {"key": _request_key(request_key)},
     ).fetchone()
     return cast(JsonObject, row[0]) if row else None
 

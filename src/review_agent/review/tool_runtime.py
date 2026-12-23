@@ -16,7 +16,7 @@ from .. import capacity, settings
 from ..domain import failure_codes, review_validation
 from ..domain.model_execution import ModelWindow
 from . import contract as review_contract, runs as review_runs
-from ..domain.review import ReviewRunId
+from ..domain.review import ReviewDomainError, ReviewRunId, resolve_review_path
 from ..github.gateway import (
     GitHubGatewayError,
     GitHubGatewayRejected,
@@ -178,12 +178,13 @@ def _positive_id(raw: Any, *, field: str) -> int:
 
 
 def parse_path(raw: Any, *, required: bool = True) -> str:
-    value = str(raw or "").strip().replace("\\", "/")
-    if not value and not required:
+    if not required and (raw is None or raw == ""):
         return ""
+    if not isinstance(raw, str):
+        raise ToolInputError("path must be text")
     try:
-        return review_validation.normalize_path(value)
-    except review_validation.ReviewValidationError as exc:
+        return resolve_review_path(raw)
+    except ReviewDomainError as exc:
         raise ToolInputError(str(exc)) from exc
 
 

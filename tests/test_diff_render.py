@@ -265,6 +265,13 @@ class AssembleRenderedDiffTests(unittest.TestCase):
         self.assertNotIn("src/app.py.extra", result.text)
         self.assertIn("+exact", result.text)
 
+    def test_unquoted_path_keeps_the_space_before_the_marker_tab(self):
+        diff = domain_diff.prepare_rendered_diff(
+            "diff --git a/a.py  b/a.py \n--- a/a.py \t\n+++ b/a.py \t\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+        self.assertEqual(diff.assemble(only_path=None, max_chars=500).exposed_paths, ["a.py "])
+        self.assertFalse(diff.assemble(only_path="a.py", max_chars=500).path_present)
+
     def test_rendered_quoted_path_decodes_git_c_escapes(self):
         text = (
             'diff --git "a/src/old name.py" "b/src/new\\303\\251 name.py"\n'

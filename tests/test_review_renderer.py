@@ -857,6 +857,11 @@ class ReviewRendererTests(unittest.TestCase):
         self.assertIn("`docs/a%5Db (draft).md:7`", link)
         self.assertIn("docs/a%5Db%20%28draft%29.md#L7", link)
 
+    def test_source_link_shows_a_trailing_space_in_the_label_and_url(self) -> None:
+        link = publication_renderer.source_link("org/repo", "a" * 40, "a.py ", 7)
+        self.assertIn("`a.py%20:7`", link)
+        self.assertIn("/a.py%20#L7", link)
+
     def test_bidi_padding_cannot_hide_the_visible_path_suffix(self) -> None:
         label = publication_renderer.safe_source_label(
             "\u202e" * 200 + "backend/visible.py:7", maximum=30

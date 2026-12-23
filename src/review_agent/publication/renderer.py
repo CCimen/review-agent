@@ -247,8 +247,9 @@ def source_link(
 ) -> str:
     repository_part = urllib.parse.quote(repository, safe="/")
     path_part = urllib.parse.quote(path, safe="/")
+    display_path = path_part if path != path.strip() else path
     label = safe_source_label(
-        f"{path}:{line}" if line is not None else path, maximum=520
+        f"{display_path}:{line}" if line is not None else display_path, maximum=520
     )
     anchor = f"#L{line}" if line is not None else ""
     return f"[`{label}`](https://github.com/{repository_part}/blob/{head_sha}/{path_part}{anchor})"

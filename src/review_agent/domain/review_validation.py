@@ -116,15 +116,3 @@ def normalize_repository(repository: str) -> str:
     if value.count("/") != 1 or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", value):
         raise ReviewValidationError("repository must be owner/name")
     return value
-
-
-def normalize_path(path: str) -> str:
-    value = path.strip().replace("\\", "/")
-    if not value or value.startswith("/") or "\x00" in value:
-        raise ReviewValidationError("invalid repository path")
-    parts = value.split("/")
-    if any(part in {"", ".", ".."} for part in parts):
-        raise ReviewValidationError("repository path may not contain traversal segments")
-    if len(value) > 500:
-        raise ReviewValidationError("repository path is too long")
-    return value

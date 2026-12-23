@@ -18,8 +18,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
-from .review import DiffPage
-from .review_validation import ReviewValidationError, normalize_path
+from .review import DiffPage, ReviewDomainError, resolve_review_path
 
 PatchState = Literal["available", "missing", "oversized", "binary", "rename_only"]
 
@@ -406,7 +405,7 @@ def _decode_git_path(value: str) -> str | None:
         return decoded
     # Marker lines may carry a tab-separated timestamp. Git quotes real tabs in
     # paths, so a literal tab is safe to treat as the metadata boundary here.
-    return value.split("\t", 1)[0].rstrip()
+    return value.split("\t", 1)[0]
 
 
 def _validated_path(value: str, *, prefix: str = "") -> str | None:
@@ -415,8 +414,8 @@ def _validated_path(value: str, *, prefix: str = "") -> str | None:
         return None
     candidate = decoded[len(prefix) :] if prefix else decoded
     try:
-        return normalize_path(candidate)
-    except ReviewValidationError:
+        return resolve_review_path(candidate)
+    except ReviewDomainError:
         return None
 
 

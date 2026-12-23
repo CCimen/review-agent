@@ -14,7 +14,6 @@ from psycopg.rows import TupleRow
 
 from .. import capacity
 from . import changed_files
-from ..domain import review_validation
 from ..code_graph.contract import (
     ARCHIVE_MAX_BYTES,
     GraphError,
@@ -23,7 +22,7 @@ from ..code_graph.contract import (
     GraphSubject,
 )
 from ..code_graph.embeddings import embedding_inputs, openai_embeddings
-from ..domain.review import ReviewPurpose, ReviewRunId
+from ..domain.review import ReviewDomainError, ReviewPurpose, ReviewRunId, resolve_review_path
 from ..domain.documentation_review import DocumentationReviewError, EvidenceRead, EvidenceRole
 from ..postgres import (
     documentation_admissions,
@@ -131,8 +130,8 @@ def _source_path(value: object) -> str:
     if not isinstance(value, str):
         raise GitHubGatewayProtocolError("path must be text")
     try:
-        return review_validation.normalize_path(value)
-    except review_validation.ReviewValidationError as exc:
+        return resolve_review_path(value)
+    except ReviewDomainError as exc:
         raise GitHubGatewayProtocolError(str(exc)) from exc
 
 

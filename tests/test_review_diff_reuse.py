@@ -201,6 +201,16 @@ class ReviewDiffReuseTests(unittest.TestCase):
             "run_id": self.source.run_id, "paths": paths, "max_chars": 1000, **extra
         }))
 
+    def test_omitted_diff_keeps_distinct_paths_and_coverage_for_sibling_files(self) -> None:
+        self.use_files({"a.py": "@@ -0,0 +1 @@\n+plain", "a.py ": "@@ -0,0 +1 @@\n+padded"})
+        page = self.read("a.py ")
+        self.assertIn("+padded", page["diff"])
+        self.assertNotIn("+plain", page["diff"])
+        self.assertEqual(self.record.call_args.args[2].exposed_paths, ("a.py ",))
+        batch = self.read_batch(["a.py", "a.py "])
+        self.assertEqual(batch["paths_returned"], ["a.py", "a.py "])
+        self.assertEqual(self.record.call_args.args[2].exposed_paths, ("a.py", "a.py "))
+
     def test_batch_returns_whole_files_and_accounts_for_every_requested_path(self) -> None:
         def patch_of(size: int) -> str:
             return "@@ -0,0 +1 @@\n+" + "x" * size
@@ -269,6 +279,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
             {"paths": ["a.py"], "path": "b.py"},
             {"paths": ["a.py"], "start_char": 10},
             {"paths": ["a.py", "a.py"]},
+            {"paths": [r"src\a.py"]},
             {"paths": []},
             {"paths": "a.py"},
             {"paths": [f"f{index}.py" for index in range(51)]},

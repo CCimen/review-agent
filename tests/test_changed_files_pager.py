@@ -163,6 +163,7 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         master[0]["sha"] = ""  # Hash this patch even though the body will be discarded.
         master[100]["filename"] = "src/file_0001.py"
         master[100]["patch"] = "@@ -1 +1 @@\n-x\n+y"
+        master[99]["filename"] = "src/file_0001.py "
         master[101]["filename"] = "src\\file_0101.py"
         full = source_tools.load_changed_files(self._source(master))
         selected = source_tools.load_changed_files(
@@ -170,7 +171,7 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(
             selected,
-            [entry if i in (1, 100, 101) else {**entry, "patch": None}
+            [entry if i in (1, 100) else {**entry, "patch": None}
              for i, entry in enumerate(full)],
         )
 

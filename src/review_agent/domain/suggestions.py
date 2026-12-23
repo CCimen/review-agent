@@ -10,7 +10,8 @@ import re
 from typing import Literal, TypedDict, cast
 
 from . import diff as domain_diff
-from .review_validation import normalize_path, normalize_repository
+from .review import resolve_review_path
+from .review_validation import normalize_repository
 
 
 MAX_ATOMIC_SUGGESTIONS_PER_REVIEW = 12
@@ -165,6 +166,9 @@ def suggestion_eligibility_rejection(
     smallest_fix: str,
 ) -> SuggestionStatus | Literal[""]:
     """Fail closed for high-risk domains that must never get one-click patches."""
+    # The inline publisher rejects boundary whitespace. Keep the finding in the summary.
+    if path != path.strip():
+        return "suggestion_validation_failed"
     if category.strip().casefold().replace("_", "-") in {
         "security",
         "privacy",
@@ -263,7 +267,7 @@ def validate_suggestion(
 
     return SuggestionValidation(
         {
-            "path": normalize_path(path),
+            "path": resolve_review_path(path),
             "start_line": start_line,
             "end_line": end_line,
             "expected_hash": hashlib.sha256(trusted_text.encode("utf-8")).hexdigest(),

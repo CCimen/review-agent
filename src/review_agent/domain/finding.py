@@ -376,11 +376,6 @@ def _rule_id(value: str) -> str:
     return normalized
 
 
-def resolve_finding_path(value: str) -> str:
-    """Normalize the existing application path contract into durable form."""
-    return resolve_review_path(value.strip().replace("\\", "/"))
-
-
 def compute_fingerprint(
     *, rule_id: str, path: str, symbol: str, anchor: str
 ) -> str:
@@ -388,7 +383,7 @@ def compute_fingerprint(
     canonical = "\n".join(
         (
             _rule_id(rule_id),
-            resolve_finding_path(path),
+            resolve_review_path(path),
             _single_line(symbol, field="symbol", maximum=200, required=False).lower(),
             _single_line(anchor, field="anchor", maximum=240).lower(),
         )
@@ -436,7 +431,7 @@ def resolve_finding_content(
 ) -> FindingDefinition:
     """Validate shared finding content after its purpose-specific evidence gate."""
     rule_id = _rule_id(item.rule_id)
-    path = resolve_finding_path(item.path)
+    path = resolve_review_path(item.path)
     symbol = (
         _single_line(item.symbol, field="symbol", maximum=200, required=False).lower()
         or None

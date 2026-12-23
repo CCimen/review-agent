@@ -108,8 +108,8 @@ async function verify(browser, width) {
     ["/model-connections/1", "Save connection", "/api/model-connections/1"],
   ]) {
     await page.goto(url);
-    if (url !== "/settings")
-      await click(page.getByRole("button", { name: /Edit name, capacity/ }));
+    const editor = page.getByRole("button", { name: /Edit name, capacity/ });
+    if (url !== "/settings") await click(editor);
     const provider = page.getByRole("combobox", { name: "Provider", exact: true });
     const model = page.getByRole("combobox", { name: /^Model\b/ });
     const submit = btn(label);
@@ -131,13 +131,16 @@ async function verify(browser, width) {
       assert(await twoPerRepository.isChecked());
     }
     await selectLast(provider, /^Anthropic$/);
-    // An incomplete draft must not disappear on sign-out.
+    // The guard must stay visible even when the dirty editor is collapsed.
+    if (url !== "/settings") await click(editor);
     await click(btn("Sign out"));
     const guard = page.getByRole("dialog", { name: /^Discard/ });
     await guard.or(btn("Sign in")).first().waitFor();
     assert.equal(logouts, 0);
     await click(guard.getByRole("button", { name: "Keep editing" }));
     await guard.waitFor({ state: "hidden" });
+    if (!touch) await btn("Sign out").and(page.locator(":focus")).waitFor();
+    if (url !== "/settings") await click(editor);
     assert.equal(await model.inputValue(), "");
     assert.equal(await btn("original").count(), 0);
     assert(await submit.isDisabled());

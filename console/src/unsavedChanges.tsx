@@ -5,6 +5,7 @@ import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { VStack } from "@astryxdesign/core/Layout";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useContext, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useBeforeUnload, useBlocker } from "react-router-dom";
 import { SignOutGuard } from "./console";
 
@@ -35,14 +36,16 @@ export function UnsavedChanges({
     event.returnValue = true;
   });
   const leave = signOut ?? blocker.proceed;
-  if (!leave) return null;
+  if (typeof document === "undefined") return null;
   function stay() {
     setSignOut(null);
     blocker.reset?.();
   }
-  return (
+  // A collapsed editor still owns its draft. Keep the dialog inside the
+  // console theme but outside the hidden panel, including while it closes.
+  return createPortal(
     <Dialog
-      isOpen
+      isOpen={Boolean(leave)}
       width={440}
       padding={5}
       aria-labelledby="discard-changes-title"
@@ -77,11 +80,12 @@ export function UnsavedChanges({
             variant="destructive"
             onClick={() => {
               setSignOut(null);
-              leave();
+              leave?.();
             }}
           />
         </Grid>
       </VStack>
-    </Dialog>
+    </Dialog>,
+    document.body.querySelector("[data-astryx-theme]") ?? document.body,
   );
 }

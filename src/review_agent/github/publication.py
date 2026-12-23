@@ -563,10 +563,10 @@ class GitHubIssueCommentGateway:
             last = number
             if number == 1 or (link and ('rel="next"' in link or 'rel="last"' in link)):
                 last = _last_page_from_link_header(link or None)
-                # Compare positions across page sizes. An empty probe past
-                # the end carries no evidence that a comment existed there.
-                if last * size < seen_through:
-                    raise GitHubPublicationError("github_comments_changed", retryable=True)
+            # A terminal page can lose its next/last links after a deletion.
+            # Empty probes don't advance seen_through.
+            if last * size < seen_through:
+                raise GitHubPublicationError("github_comments_changed", retryable=True)
             if oversized:
                 return None, last
             items = _json_list(raw, "github_bad_comments_response")
@@ -596,6 +596,7 @@ class GitHubIssueCommentGateway:
             first = (number - 1) * count + 1
             tail = first + count - 1
             chunks: list[list[IssueComment]] = []
+            oversized_probe = None
             if number == last:
                 # When every read counts, start at the last affordable chunk.
                 # Otherwise probe chunk two, so short windows that need
@@ -610,8 +611,12 @@ class GitHubIssueCommentGateway:
                     if probe is None:
                         probe = split(end, small, end, reserved + end - first)
                     chunks.append(probe)
+                elif probe is None:
+                    # Only reuse the size signal. Read the actual comments in
+                    # reverse order so changes cannot hide a shifted marker.
+                    oversized_probe = probe_number
             for part in range(tail - len(chunks), first - 1, -1):
-                chunk, end = fetch(part, small)
+                chunk, end = (None, tail) if part == oversized_probe else fetch(part, small)
                 if number == last and end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 if chunk is None:

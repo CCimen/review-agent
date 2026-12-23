@@ -292,7 +292,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         opener.open.side_effect = (
             _Response(page(*range(1, 101)), headers=link_headers),
             _Response(page(1901, 1902)),
-            _Response(page(1801, 1802)),
+            _Response(page(*range(1801, 1901)), headers=link_headers),
         )
         gateway = GitHubIssueCommentGateway(
             "installation-token",
@@ -309,7 +309,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
         self.assertEqual(
             [comment.comment_id for comment in comments],
-            [1902, 1901, 1802, 1801],
+            list(range(1902, 1800, -1)),
         )
         requests = [item.args[0] for item in opener.open.call_args_list]
         self.assertEqual(len(requests), 3)
@@ -337,24 +337,21 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_oversized_issue_comment_pages_keep_order_and_offsets(self) -> None:
         large = "x" * 61_500
+        # Total comments, range with large bodies (inclusive), body and read budget.
         cases = (
-            (0, 33, large, 3), (100, 33, large, 4), (0, 50, large, 3), (100, 50, large, 4),
-            (0, 100, large, 5), (0, 12, "界" * 61_500, 7),
-            (0, 101, large, 6), (0, 135, large, 8), (0, 136, large, 8),
-            (0, 200, "x" * 25_000, 10),
+            (33, 1, 33, large, 3), (133, 101, 133, large, 4), (50, 1, 50, large, 3),
+            (150, 101, 150, large, 4), (100, 1, 100, large, 5), (12, 1, 12, "界" * 61_500, 7),
+            (101, 1, 101, large, 6), (135, 1, 135, large, 8), (136, 1, 136, large, 8),
+            (200, 1, 200, "x" * 25_000, 10), (100, 26, 50, "界" * 40_000, 10),
         )
-        for offset, count, body, requests in cases:
+        for total, start, end, body, requests in cases:
             items = [
-                {
-                    "id": i,
-                    "body": body if i > offset else "",
-                    "user": {"login": "bot"},
-                }
-                for i in range(1, offset + count + 1)
+                {"id": i, "body": body if start <= i <= end else "", "user": {"login": "bot"}}
+                for i in range(1, total + 1)
             ]
             for newest in (False, True):
-                budget = requests + int(bool(offset) and newest)
-                with self.subTest(offset=offset, newest=newest, count=count):
+                budget = requests + int(start > 100 and newest)
+                with self.subTest(start=start, newest=newest, total=total):
                     opener = Mock(spec=urllib.request.OpenerDirector)
                     opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
                     gateway = GitHubIssueCommentGateway("token", opener=opener)
@@ -370,13 +367,20 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_comment_recovery_retries_when_a_collected_tail_disappears(self) -> None:
         # Delete the sole marker on the last chunk or page after it was read.
-        for count, body in ((51, "x" * 42_000), (101, ""), (901, "")):
+        for count, body in ((51, "x" * 42_000), (101, ""), (126, "界" * 26_500), (901, "")):
             with self.subTest(count=count):
                 items = [{"id": i, "body": body, "user": {}} for i in range(1, count)]
-                items.append({"id": count, "body": "pending review marker", "user": {}})
+                marker = "pending review marker"
+                if count == 126:
+                    # Only the second page overflows. Its first 25 comments fit.
+                    for item in items[:100]:
+                        item["body"] = ""
+                    marker += "x" * 20_000
+                items.append({"id": count, "body": marker, "user": {}})
                 opener = Mock(spec=urllib.request.OpenerDirector)
                 opener.open.side_effect = lambda request, **_: self.comment_page(
-                    request, items, delete_id=count
+                    request, items,
+                    delete_id=count if count != 126 or "per_page=25" in request.full_url else None,
                 )
                 gateway = GitHubIssueCommentGateway("token", opener=opener)
                 with self.assertRaisesRegex(GitHubPublicationError, "github_comments_changed") as caught:
@@ -409,11 +413,11 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         opener.open.side_effect = (
             _Response(b"x" * (publication_module.PROVIDER_RESPONSE_MAX_BYTES + 1), headers=headers),
             _Response(b'[{"id":301,"user":{}}]'),
-            _Response(b'[{"id":201,"user":{}}]'),
+            _Response(json.dumps([{"id": i, "user": {}} for i in range(201, 301)]).encode(), headers=headers),
         )
         gateway = GitHubIssueCommentGateway("token", opener=opener)
         comments = gateway.list_issue_comments("org/repo", 42, max_pages=3, newest_first=True)
-        self.assertEqual([item.comment_id for item in comments], [301, 201])
+        self.assertEqual([item.comment_id for item in comments], list(range(301, 200, -1)))
         self.assertEqual(opener.open.call_count, 3)
 
     def test_oversized_issue_comment_scan_cannot_return_partial_results(self) -> None:

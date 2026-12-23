@@ -31,8 +31,12 @@ async function verify(browser, width) {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
     revision: 1, startup_loads: [], history: [],
   };
-  const connection = { ...shared, accounts: [], can_configure: true,
+  const connection = { ...shared, accounts: [], can_configure: true, can_manage: true,
     allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
+  const repository = {
+    repository_id: 7, repository: "demo/payments", enabled: true, access: "available",
+    revision: "a".repeat(64),
+  };
   const models = [
     { provider: "openai-codex", model: "original" },
     { provider: "anthropic", model: "replacement" },
@@ -75,10 +79,27 @@ async function verify(browser, width) {
       Object.assign(connection, { name, allowed_routes, max_concurrency });
       connection.revision++;
     }
+    if (api === "/api/model-connections/1/enabled" && req.method() === "POST") {
+      writes.push(req.postDataJSON());
+      return route.fulfill({ status: 409, json: { detail: "Reload the connection." } });
+    }
+    if (api === "/api/access/repositories/7/disable" && req.method() === "POST") {
+      writes.push(req.postDataJSON());
+      repository.enabled = false;
+      repository.revision = "b".repeat(64);
+      return route.fulfill({ status: 504 });
+    }
     const data = {
+      "/api/access/repositories": {
+        capability: { configured: true, default_profile: "standard" }, items: [repository], next_after_id: null,
+      },
+      "/api/access/installations": { items: [], next_after_id: null },
       "/api/settings": settingsPage,
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
+      "/api/model-connections/1/pause-impact": {
+        revision: 2, team_names: url.searchParams.get("team_id") === "1" ? [] : ["Payments"], has_more: false,
+      },
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
@@ -101,6 +122,256 @@ async function verify(browser, width) {
     }
     await option.waitFor({ state: "hidden" });
   }
+
+  const pause = btn("Pause connection");
+  await page.goto("/model-connections/1?team_id=1");
+  await click(pause);
+  await page.getByText("No teams currently assigned in this view").waitFor();
+  await page.getByText("Pauses the whole connection").waitFor();
+  await page.getByText(/new requests can still queue/i).waitFor();
+  await click(btn("Cancel"));
+  assert.equal(writes.length, 0);
+
+  // Hold real fetches open until their confirmation and read deadlines fire.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    window.expire = {};
+    AbortSignal.timeout = ms => {
+      if (![10_000, 15_000, 30_000].includes(ms)) return timeout(ms);
+      const timer = new AbortController();
+      window.expire[ms] = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
+      return timer.signal;
+    };
+  });
+
+  // Only an outage before any conflict permits pausing without a preview.
+  await page.goto("/model-connections/1");
+  const outage = page.waitForRequest("**/pause-impact");
+  await page.route("**/pause-impact", () => {}, { times: 1 });
+  await click(pause);
+  await outage;
+  await page.getByText("Checking team assignments…").waitFor();
+  assert(await pause.nth(1).isDisabled());
+  await page.evaluate(() => window.expire[10_000]());
+  await page.getByText(/pause without a preview/).waitFor();
+  assert(await pause.nth(1).isEnabled());
+  await click(pause.nth(1));
+  await page.getByText("Reload the connection.", { exact: true }).waitFor();
+  assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
+
+  // A newer preview cannot authorize a pause against the older detail.
+  await page.goto("/model-connections/1");
+  await pause.waitFor();
+  const detail = page.waitForRequest("**/api/model-connections/1");
+  await page.route("**/api/model-connections/1", () => {}, { times: 1 });
+  await page.route("**/pause-impact", r => r.fulfill({
+    json: { revision: 3, team_names: ["New owner"], has_more: false },
+  }), { times: 1 });
+  await click(pause);
+  await detail;
+  await page.getByText("This connection changed. Reload it before pausing.").waitFor();
+  assert.equal(await page.getByText("New owner").count(), 0);
+  assert(await pause.nth(1).isDisabled());
+  assert.equal(writes.length, 0);
+
+  // A failed preview must stay blocked while access is being rechecked.
+  await page.goto("/model-connections/1");
+  await pause.waitFor();
+  const access = Promise.withResolvers();
+  await page.route("**/api/model-connections/1", async route => {
+    await access.promise;
+    await route.fallback();
+  }, { times: 1 });
+  await page.route("**/pause-impact", r => r.fulfill({ status: 403 }), { times: 1 });
+  await Promise.all([
+    page.waitForRequest("**/api/model-connections/1", { timeout: 5000 }),
+    click(pause),
+  ]);
+  await page.getByText("Cannot verify access").waitFor();
+  await click(btn("Cancel"));
+  await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });
+  await click(pause.first());
+  await btn("Retry").waitFor();
+  assert(await pause.nth(1).isDisabled());
+  assert.equal(writes.length, 0);
+  access.resolve();
+  await click(btn("Retry"));
+
+  // Team assignments can change without a new connection revision.
+  const payment = page.getByText("Payments", { exact: true });
+  await payment.waitFor();
+  await page.route("**/pause-impact", r => r.fulfill({
+    json: { revision: 2, team_names: ["Orders"], has_more: false },
+  }), { times: 1 });
+  await click(btn("Refresh list"));
+  const orders = page.getByText("Orders", { exact: true });
+  await orders.waitFor();
+  assert.equal(await payment.count(), 0);
+  assert.equal(writes.length, 0);
+
+  // A conflict invalidates the open preview even before a newer detail arrives.
+  await click(pause.nth(1));
+  await page.getByText("Reload the connection.", { exact: true }).waitFor();
+  assert(await pause.nth(1).isDisabled());
+  assert.equal(await orders.count(), 0);
+  assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
+  await click(btn("Cancel"));
+  await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });
+  await click(pause.first());
+  await btn("Retry").waitFor();
+  assert(await pause.nth(1).isDisabled());
+  await click(btn("Retry"));
+  await payment.waitFor();
+
+  // Offline confirmations must fail immediately and never run on reconnect.
+  await page.route("**/enabled", r => r.abort("internetdisconnected"), { times: 1 });
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await click(pause.nth(1));
+  await page.getByText(/Could not confirm the action/).waitFor();
+  assert(await btn("Close").isEnabled());
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  assert.equal(writes.length, 0);
+
+  const approval = btn("Approve repository");
+  await page.route("**/api/repository-requests?*", r => r.fulfill({ json: {
+    pending: 1, items: [{ id: 8, team_id: 1, team_name: team.name, status: "pending",
+      repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" }],
+  } }));
+  await page.goto("/repository-requests");
+  for (const [status, detail, refused] of [
+    [504, "Upstream timed out", false],
+    [503, "GitHub App credentials are not configured for approval", true],
+    [502, "GitHub could not verify this repository. Check its current name and App grant", true],
+  ]) {
+    const headers = refused ? { "Review-Agent-Write-Status": "not-started" } : {};
+    let attempts = 0;
+    await page.route("**/8/approve", r => {
+      attempts++;
+      return r.fulfill({ status, headers, json: { detail } });
+    });
+    await click(approval);
+    await click(approval.nth(1));
+    await page.getByText(detail).waitFor();
+    await page.getByText(refused ? /This attempt did not start. An earlier attempt may still complete/ : /It may still complete/).waitFor();
+    if (refused) assert.equal(await page.getByText(/It may still complete/).count(), 0);
+    assert(await approval.nth(1).isDisabled());
+    await click(btn("Close"));
+    await page.unroute("**/8/approve");
+    assert.equal(attempts, 1);
+  }
+
+  await page.goto("/access");
+  const disable = btn("Disable reviews");
+  const stalled = page.waitForRequest("**/7/disable");
+  await page.route("**/7/disable", r => touch ? undefined : r.fulfill({ status: 504 }), { times: 1 });
+  await click(disable);
+  const disableRefresh = Promise.withResolvers();
+  await page.route("**/api/access/repositories?*", async route => {
+    await disableRefresh.promise;
+    await route.fallback();
+  }, { times: 1 });
+  await click(disable.nth(1));
+  await stalled;
+  if (touch) await page.evaluate(() => window.expire[30_000]());
+  await page.getByText(/It may still complete/).waitFor();
+  await page.getByText("Could not confirm the action.").waitFor();
+  await click(btn("Close"));
+  assert.equal(writes.length, 0);
+
+  // The server applied this change even though the gateway timed out.
+  await click(disable);
+  assert(await disable.nth(1).isDisabled());
+  disableRefresh.resolve();
+  await click(disable.nth(1).and(page.locator(":enabled")));
+  await btn("Enable reviews").waitFor();
+  assert(await btn("Refresh repositories").isEnabled());
+  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "a".repeat(64) }]);
+
+  // Older list responses must never offer an unconditional write.
+  const revision = repository.revision;
+  delete repository.revision;
+  await click(btn("Refresh repositories"));
+  await page.getByText(/Access version unavailable/).waitFor();
+  assert.equal(await disable.or(btn("Enable reviews")).count(), 0);
+  repository.revision = revision;
+  repository.profile = "latest-profile";
+  await click(btn("Refresh repositories"));
+  await page.getByText(/latest-profile/).waitFor();
+  await click(btn("Enable reviews"));
+  const profile = page.getByRole("textbox", { name: /Profile/ });
+  const enable = btn("Enable reviews").nth(1);
+  await profile.fill("edited");
+  const compact = page.getByText(/^GitHub access available/);
+  const wide = page.getByText("Provider access", { exact: true });
+  await page.setViewportSize({ width: touch ? 1440 : 390, height: 850 });
+  await (touch ? wide : compact).waitFor();
+  assert.equal(await profile.inputValue(), "edited");
+  await page.setViewportSize({ width, height: 850 });
+  await (touch ? compact : wide).waitFor();
+  assert.equal(await profile.inputValue(), "edited");
+  const list = "**/api/access/repositories?*";
+  const refresh = page.waitForRequest(list);
+  let reads = 0;
+  await page.route(list, route => ++reads === 1 ? undefined : route.fulfill({ status: 503 }), { times: 2 });
+  await click(btn("Refresh repositories"));
+  await refresh;
+  await btn("Refresh repositories").and(page.locator(":disabled")).waitFor();
+  assert(await enable.isDisabled());
+  await page.evaluate(() => window.expire[15_000]());
+  await btn("Retry").waitFor();
+  assert(await enable.isDisabled());
+  await click(btn("Retry"));
+  await btn("Retry").waitFor({ state: "hidden" });
+  await btn("Refresh repositories").and(page.locator(":enabled")).waitFor();
+  assert(await enable.isEnabled());
+  assert.equal(await profile.inputValue(), "edited");
+  await click(btn("Cancel"));
+  await click(btn("Enable reviews"));
+  repository.profile = "concurrent-change";
+  repository.revision = "c".repeat(64);
+  await click(btn("Refresh repositories"));
+  await page.getByText(/concurrent-change/).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: /Profile/ }).inputValue(), "latest-profile");
+  assert(await btn("Enable reviews").nth(1).isDisabled());
+
+  // An invalid profile can also return 409, without changing the grant.
+  await click(btn("Cancel"));
+  await click(btn("Enable reviews"));
+  const profileInput = page.getByRole("textbox", { name: /Profile/ });
+  await profileInput.fill("Invalid");
+  const recheck = Promise.withResolvers();
+  await page.route("**/api/access/repositories?*", async route => {
+    await recheck.promise;
+    await route.fallback();
+  }, { times: 1 });
+  await page.route("**/7/enable", r => r.fulfill({ status: 409, json: { detail: "Invalid profile" } }), { times: 1 });
+  await click(btn("Enable reviews").nth(1));
+  await page.getByText("Invalid profile", { exact: true }).waitFor();
+  assert.equal(await profileInput.inputValue(), "Invalid");
+  await profileInput.fill("corrected");
+
+  // Another admin's profile can appear after a conflict or a lost response.
+  await page.route("**/7/enable", r => {
+    writes.push(r.request().postDataJSON());
+    Object.assign(repository, { enabled: true, profile: "other-profile", revision: "d".repeat(64) });
+    return r.fulfill(touch ? { status: 504 } : { status: 409, json: { detail: "Repository access changed." } });
+  });
+  const retry = btn("Enable reviews").nth(1);
+  assert(await retry.isDisabled());
+  recheck.resolve();
+  await click(retry.and(page.locator(":enabled")));
+  await page.getByText(/other-profile/).waitFor();
+  await page.getByRole("alert").getByText(touch ? /It may still complete/ : /Cancel this confirmation/).waitFor();
+  assert.equal(await profileInput.inputValue(), "corrected");
+  assert(await btn("Enable reviews").nth(1).isDisabled());
+  await profileInput.press("Enter");
+  await click(btn(touch ? "Close" : "Cancel"));
+  await disable.waitFor();
+  assert.deepEqual(writes.splice(0), [
+    { profile: "corrected", expected_revision: "c".repeat(64), reason: "Enable reviews" },
+  ]);
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [

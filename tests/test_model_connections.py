@@ -132,6 +132,21 @@ class ModelConnectionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
+    def test_failed_connection_status_prevents_enable_and_reconcile(self) -> None:
+        managed = self.create_connection()
+        path = f"/api/model-connections/{managed['id']}"
+        self.control.managed_status.side_effect = HermesControlError("private response")
+        for action, extra in (("enabled", {"enabled": True}), ("reconcile", {})):
+            with self.subTest(action=action):
+                result = self.client.post(
+                    f"{path}/{action}",
+                    json={"expected_revision": managed["revision"], "reason": "Resume", **extra},
+                )
+                self.assertEqual(result.status_code, 502, result.text)
+                self.assertNotIn("private response", result.text)
+                self.assertEqual(result.headers.get("Review-Agent-Write-Status"), "not-started")
+                self.assertEqual(self.client.get(path).json()["revision"], managed["revision"])
+
     def test_connection_lists_hermes_models_without_restricting_choices(self) -> None:
         managed = self.create_connection()
         path = f"/api/model-connections/{managed['id']}"
@@ -157,9 +172,54 @@ class ModelConnectionTests(unittest.TestCase):
         self.control.models.side_effect = HermesControlError("unavailable")
         self.assertEqual(self.client.get(path + "/models").status_code, 502)
 
+    def test_pause_preview_bounds_inherited_teams_after_scope(self) -> None:
+        path = "/api/model-connections/1/pause-impact"
+        selected = f"{path}?team_id={self.team['id']}"
+        initial = self.client.get(selected)
+        self.assertEqual(initial.status_code, 200, initial.text)
+        self.assertEqual(initial.json()["team_names"], ["Payments"])
+        self.assertFalse(initial.json()["has_more"])
+        with psycopg.connect(test_admin_api.DSN) as database:
+            database.execute(
+                "INSERT INTO review_agent.team_model_policies (team_id) VALUES (%s)",
+                (self.team["id"],),
+            )
+            database.execute(
+                """INSERT INTO review_agent.teams (name)
+                   SELECT 'Other ' || i FROM generate_series(1, 10) i"""
+            )
+            late_team, = database.execute(
+                "INSERT INTO review_agent.teams (name) VALUES ('Last team') RETURNING id"
+            ).fetchone()
+        self.assertEqual(self.client.get(selected).json(), initial.json())
+        all_teams = self.client.get(path).json()
+        self.assertEqual(len(all_teams["team_names"]), 10)
+        self.assertTrue(all_teams["has_more"])
+        self.assertEqual(
+            self.client.get(f"{path}?team_id={late_team}").json(),
+            {**initial.json(), "team_names": ["Last team"]},
+        )
+
+        # A team maintainer can see the inherited connection, not its other teams.
+        email = "maintainer@example.com"
+        self.client.post(
+            "/api/users", json={"email": email, "password": test_admin_api.PASSWORD}
+        ).raise_for_status()
+        self.client.put(
+            f"/api/teams/{self.team['id']}/members",
+            json={"email": email, "role": "maintainer", "reason": "Maintain"},
+        ).raise_for_status()
+        self.fixture.login(email)
+        self.assertEqual(self.client.get("/api/model-connections/1").status_code, 200)
+        denied = self.client.get(path)
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn("Other 1", denied.text)
+
     def test_owned_connection_permissions_policy_and_audit(self) -> None:
         managed = self.create_connection()
         connection_id = managed["id"]
+        preview = f"/api/model-connections/{connection_id}/pause-impact"
+        self.assertEqual(self.client.get(preview).json()["team_names"], [])
         response = self.client.post(
             f"/api/model-connections/{connection_id}/enabled",
             json={
@@ -182,6 +242,10 @@ class ModelConnectionTests(unittest.TestCase):
         )
         self.assertEqual(policy.status_code, 200, policy.text)
         self.assertEqual(policy.json()["effective_model"], "allowed-model")
+        self.assertEqual(
+            self.client.get("/api/model-connections/1/pause-impact").json()["team_names"],
+            [],
+        )
         for email, role in (
             ("maintainer@example.com", "maintainer"),
             ("reader@example.com", "viewer"),
@@ -194,6 +258,7 @@ class ModelConnectionTests(unittest.TestCase):
                 json={"email": email, "role": role, "reason": "Team access"},
             )
         self.fixture.login("reader@example.com")
+        self.assertEqual(self.client.get(preview).status_code, 403)
         self.assertEqual(
             self.client.get(f"/api/model-connections/{connection_id}").status_code, 200
         )
@@ -205,6 +270,13 @@ class ModelConnectionTests(unittest.TestCase):
             403,
         )
         self.fixture.login("maintainer@example.com")
+        self.assertEqual(
+            self.client.get(preview).json(),
+            {"team_names": ["Payments"], "has_more": False, "revision": 2},
+        )
+        self.assertEqual(
+            self.client.get("/api/model-connections/1/pause-impact").status_code, 404
+        )
         response = self.client.post(
             f"/api/model-connections/{connection_id}/enabled",
             json={
@@ -467,6 +539,7 @@ class ModelConnectionTests(unittest.TestCase):
         )
         self.assertEqual(uncertain.status_code, 502, uncertain.text)
         self.assertNotIn("secret upstream", uncertain.text)
+        self.assertNotIn("Review-Agent-Write-Status", uncertain.headers)
         current = self.client.get(prefix).json()
         self.assertEqual(current["state"], "needs_attention")
         rejected = self.client.post(

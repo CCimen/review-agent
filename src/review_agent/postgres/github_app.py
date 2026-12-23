@@ -165,6 +165,7 @@ class RepositoryAccessState:
     updated_by: str
     update_reason: str
     updated_at: datetime
+    revision: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +236,7 @@ class _RepositoryAccessRow:
     updated_by: str
     update_reason: str
     updated_at: datetime
+    revision: str
 
 
 _INSTALLATION_COLUMNS = """
@@ -246,13 +248,18 @@ _INSTALLATION_COLUMNS = """
     suspended_at, deleted_at, checks_permission
 """
 
+# A confirmation belongs to one grant. Transaction timestamps can tie, while
+# xmin alone can wrap. Read both from the same tuple as the displayed state.
 _ACCESS_COLUMNS = """
     access.repository_id, access.installation_id,
     repository.provider_repository_id, repository.full_name,
     access.access_state, access.enabled, access.automatic_activation_blocked,
     access.trigger_mode, access.profile_key, access.enabled_at,
     access.disabled_at, access.updated_by, access.update_reason,
-    access.updated_at
+    access.updated_at,
+    encode(sha256(convert_to(concat_ws(':', access.repository_id,
+        repository.provider_repository_id, access.xmin,
+        extract(epoch FROM access.updated_at)), 'UTF8')), 'hex') AS revision
 """
 
 
@@ -332,6 +339,7 @@ def _access(row: _RepositoryAccessRow) -> RepositoryAccessState:
         updated_by=row.updated_by,
         update_reason=row.update_reason,
         updated_at=row.updated_at,
+        revision=row.revision,
     )
 
 
@@ -800,7 +808,10 @@ def authorize_review_admission(
 
 
 def _lock_repository_access(
-    connection: psycopg.Connection[TupleRow], repository_id: RepositoryId
+    connection: psycopg.Connection[TupleRow],
+    repository_id: RepositoryId,
+    *,
+    expected_revision: str | None = None,
 ) -> RepositoryAccessState:
     _require_transaction(connection)
     with connection.cursor(row_factory=class_row(_RepositoryAccessRow)) as cursor:
@@ -817,6 +828,8 @@ def _lock_repository_access(
         ).fetchone()
     if row is None:
         raise GitHubAppRepositoryNotFound("GitHub App repository access was not found")
+    if expected_revision is not None and row.revision != expected_revision:
+        raise RepositoryAccessChanged("repository access changed before confirmation")
     return _access(row)
 
 
@@ -962,6 +975,7 @@ def enable_repository(
     trigger_mode: TriggerMode,
     actor: str,
     reason: str,
+    expected_revision: str | None = None,
 ) -> RepositoryAccessState:
     """Enable reviews only while the App has active access to the repository."""
     _require_transaction(connection)
@@ -969,7 +983,9 @@ def enable_repository(
     installation = _lock_installation(
         connection, current.installation_id, exclusive=False
     )
-    current = _lock_repository_access(connection, repository_id)
+    current = _lock_repository_access(
+        connection, repository_id, expected_revision=expected_revision
+    )
     if (
         current.installation_id != installation.id
         or current.access_state is not RepositoryAccess.AVAILABLE
@@ -1019,10 +1035,13 @@ def disable_repository(
     repository_id: RepositoryId,
     actor: str,
     reason: str,
+    expected_revision: str | None = None,
 ) -> RepositoryAccessState:
     """Disable review admission while retaining the installation grant."""
     _require_transaction(connection)
-    current = _lock_repository_access(connection, repository_id)
+    current = _lock_repository_access(
+        connection, repository_id, expected_revision=expected_revision
+    )
     if current.access_state is not RepositoryAccess.AVAILABLE:
         raise GitHubAppStateError("repository access is not available")
     changed = connection.execute(

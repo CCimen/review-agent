@@ -72,6 +72,43 @@ class AdminAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         self.client.headers["X-Audit-Access-ID"] = response.json()["id"]
 
+    def test_repository_confirmations_require_the_observed_grant_when_supplied(self) -> None:
+        from review_agent.postgres import github_app
+        from tests import test_postgres_github_app
+
+        self.login()
+        installation = test_postgres_github_app.PostgreSQLGitHubAppTests("runTest").installation()
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            # The two grants share both a transaction and its timestamp.
+            for number in (9001, 9002):
+                github_app.grant_repository_access(
+                    connection, installation_id=installation.id,
+                    provider_repository_id=number, full_name=f"CCimen/test-{number}",
+                    actor="test", reason="Grant",
+                )
+        path = "/api/access/repositories"
+        original, other = self.client.get(path).json()["items"]
+
+        def enable(revision: str):
+            return self.client.post(f"{path}/9001/enable", json={
+                "expected_revision": revision, "profile": "standard", "reason": "Enable",
+            })
+
+        def disable(revision: str):
+            return self.client.post(f"{path}/9001/disable", json={
+                "expected_revision": revision, "reason": "Disable",
+            })
+
+        self.assertEqual(enable(other["revision"]).status_code, 409)
+        first = enable(original["revision"]).json()
+        self.assertTrue(first["enabled"])
+        self.assertEqual(enable(original["revision"]).status_code, 409)
+        paused = disable(first["revision"]).json()
+        self.assertFalse(paused["enabled"])
+        restored = enable(paused["revision"]).json()
+        self.assertEqual(disable(first["revision"]).status_code, 409)
+        self.assertEqual(self.client.get(path).json()["items"], [restored, other])
+
     def test_viewer_cannot_manage_users_and_logout_revokes_session(self) -> None:
         for path in (
             "/api/me",

@@ -861,6 +861,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model-connections/{connection_id}/pause-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pause Impact
+         * @description Preview current team assignments in scope before pausing dispatch.
+         */
+        get: operations["pause_impact_api_model_connections__connection_id__pause_impact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/model-connections/{connection_id}/reconcile": {
         parameters: {
             query?: never;
@@ -2114,6 +2134,15 @@ export interface components {
             items: components["schemas"]["ModelConnection"][];
             /** Next After Id */
             next_after_id: number | null;
+        };
+        /** ConnectionPauseImpact */
+        ConnectionPauseImpact: {
+            /** Revision */
+            revision: number;
+            /** Team Names */
+            team_names: string[];
+            /** Has More */
+            has_more: boolean;
         };
         /** ConnectionReconcile */
         ConnectionReconcile: {
@@ -3781,6 +3810,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Revision */
+            revision: string;
         };
         /** RepositoryAccessPage */
         RepositoryAccessPage: {
@@ -3837,6 +3868,21 @@ export interface components {
             /** Expected Documentation Revision */
             expected_documentation_revision?: string | null;
         };
+        /** RepositoryChange */
+        RepositoryChange: {
+            /** Reason */
+            reason: string;
+            /**
+             * Expected Revision
+             * @description Use this repository's revision from GET /api/access/repositories. A mismatch returns 409 without applying the change. Omitting the field skips the revision check. Null or malformed values return 422.
+             */
+            expected_revision?: string;
+        };
+        /** RepositoryChangeConflict */
+        RepositoryChangeConflict: {
+            /** Detail */
+            detail: string;
+        };
         /** RepositoryDocumentationPolicy */
         RepositoryDocumentationPolicy: {
             /** Repository Id */
@@ -3887,6 +3933,11 @@ export interface components {
         RepositoryEnablement: {
             /** Reason */
             reason: string;
+            /**
+             * Expected Revision
+             * @description Use this repository's revision from GET /api/access/repositories. A mismatch returns 409 without applying the change. Omitting the field skips the revision check. Null or malformed values return 422.
+             */
+            expected_revision?: string;
             /** Profile */
             profile: string;
         };
@@ -6709,6 +6760,39 @@ export interface operations {
             };
         };
     };
+    pause_impact_api_model_connections__connection_id__pause_impact_get: {
+        parameters: {
+            query?: {
+                team_id?: number | null;
+            };
+            header?: never;
+            path: {
+                connection_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionPauseImpact"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     reconcile_api_model_connections__connection_id__reconcile_post: {
         parameters: {
             query?: {
@@ -7422,6 +7506,15 @@ export interface operations {
                     "application/json": components["schemas"]["RepositoryAccessItem"];
                 };
             };
+            /** @description The expected revision no longer matches or the repository change cannot be applied. Refresh the repository list and review the current settings before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryChangeConflict"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -7444,7 +7537,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AuditReason"];
+                "application/json": components["schemas"]["RepositoryChange"];
             };
         };
         responses: {
@@ -7455,6 +7548,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepositoryAccessItem"];
+                };
+            };
+            /** @description The expected revision no longer matches or the repository change cannot be applied. Refresh the repository list and review the current settings before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryChangeConflict"];
                 };
             };
             /** @description Validation Error */

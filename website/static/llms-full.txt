@@ -2518,6 +2518,23 @@ stored state. GitHub's removal API does not accept installation tokens, so the
 console links to GitHub instead
 ([modifying installed Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)).
 
+Opening **Enable reviews** or **Disable reviews** captures the repository's
+access revision. If another change wins, check the latest settings and reopen
+the action. The console waits up to 30 seconds for a response when you confirm.
+The change can still complete on the server after a timeout.
+The console checks the repository list again without
+resending the change. Choose **Refresh repositories** to check for a later
+update before trying again.
+
+API clients can send the repository's `revision` from `GET /api/access/repositories`
+as `expected_revision` in the enable or disable request. A mismatch returns
+409 without applying the change. Read again before deciding whether to retry.
+Omitting the field keeps the earlier unconditional behavior. Explicit null and
+malformed values return 422. Upgrade every API instance and reload open
+console tabs before relying on the check. Older servers ignore the field
+and older tabs omit it. The new console requires a revision to offer these
+actions.
+
 ### Repository requests and ownership
 
 Each repository has at most one owning team. Unassigned repositories are visible
@@ -2883,6 +2900,21 @@ drained, unassigned connection. Admins assign a connection and set team capacity
 in the team's **Models** tab; maintainers pick the team's model and reasoning
 from the connection's allowed choices or inherit the deployment default.
 
+### Pause a connection
+
+Choose **Pause connection** to see up to ten teams currently assigned to it,
+including teams that inherit the default connection. **Refresh list** checks
+again. Assignments may change before you confirm. Select **All teams** to
+check across the platform. A team filter limits the preview, but the pause
+and workload figures apply to the entire connection. Repositories without
+a team use the default connection.
+
+Running reviews can finish. Queued reviews wait on their original connection
+even if their team switches. If the preview is temporarily unavailable, retry
+or pause without it. After an access denial or revision conflict, verify the
+current connection again before pausing. If confirmation fails without a
+response, check the connection's status before trying again.
+
 ### Quota and concurrent reviews
 
 Each Codex connection shows the account's plan, actual window durations,
@@ -3062,6 +3094,7 @@ ones.
 | `GET /api/model-connections`, `GET /api/model-connections/{id}` | Scoped member, owner or admin | Shared or team connections, recorded accounts and permitted controls. |
 | `POST /api/model-connections`, `GET /api/model-connections/runtimes` | Owner | Register a runtime from the catalog. |
 | `GET /api/model-connections/{id}/models` | Scoped member, owner or admin | Models Hermes lists for the connection's accounts. |
+| `GET /api/model-connections/{id}/pause-impact` | Connection manager | Current connection revision, up to ten assigned team names in scope and whether more match. |
 | `PATCH /api/model-connections/{id}`, `POST /api/model-connections/{id}/retire` | Owner; admin for a team connection | Edit allowed models and concurrency, or retire a connection. |
 | `POST /api/model-connections/{id}/enabled`, `POST /api/model-connections/{id}/reconcile` | Owner; admin or owning maintainer for a team connection | Pause or enable dispatch, or record an account change. Recovery after an interrupted operation needs an owner and a runtime restart. |
 | `GET /api/model-connections/{id}/runtime` | Connection manager | Redacted account observation from the Hermes process. |

@@ -375,7 +375,9 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                 <VStack gap={4}>
                   <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center">
                     <Heading level={2}>Result</Heading>
-                    {data.can_maintain && <RunControls runId={item.id} />}
+                    {data.can_maintain && (
+                      <RunControls item={item} historyError={query.isRefetchError} />
+                    )}
                   </HStack>
                   {/* The outcome is the one thing the reader came to learn, so
                     it leads at a weight the body text does not use, with its

@@ -12,30 +12,37 @@ import {
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
 import { useState } from "react";
-import { APIError, read, write } from "./api";
+import { APIError, type HistoryItem, read, write } from "./api";
 import type { components } from "./api.generated";
 import { useScope } from "./scope";
-import { Form } from "./ui";
+import { Form, time } from "./ui";
 
 type RunControlsResponse = components["schemas"]["RunControls"];
 type RunAction = "release_retry" | "cancel" | "mark_stalled";
 
 const labels: Record<RunAction, string> = {
-  release_retry: "Retry now",
+  release_retry: "Remove retry delay",
   cancel: "Cancel review",
   mark_stalled: "Mark as stalled",
 };
 
 const summaries: Record<RunAction, string> = {
   release_retry:
-    "Release this delayed retry now. This keeps the same review request and attempt budget.",
+    "This keeps the same review request and attempt limit. Removing the delay does not bypass a pause, quota limit or the worker queue.",
   cancel:
     "Cancel this review and stop further processing of its queued or running job.",
   mark_stalled:
-    "Mark this review failed only if its heartbeat is older than the selected cutoff and no live worker lease remains.",
+    "Fail the entire review if its last heartbeat is older than the cutoff and no worker holds a live lease.",
 };
 
-export function RunControls({ runId }: { runId: number }) {
+export function RunControls({
+  item,
+  historyError,
+}: {
+  item: HistoryItem;
+  historyError: boolean;
+}) {
+  const runId = item.id;
   const scope = useScope();
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
@@ -51,6 +58,8 @@ export function RunControls({ runId }: { runId: number }) {
         signal,
       ),
   });
+  const refreshReview = () =>
+    queryClient.invalidateQueries({ queryKey: ["review", String(runId)] });
   const mutation = useMutation({
     mutationFn: async () => {
       const job = snapshot;
@@ -80,16 +89,15 @@ export function RunControls({ runId }: { runId: number }) {
       setSnapshot(null);
       setAction(null);
       setIsOpen(false);
-      void queryClient.invalidateQueries({
-        queryKey: ["review", String(runId)],
-      });
+      void refreshReview();
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       void queryClient.invalidateQueries({ queryKey: ["activity"] });
     },
-    onError: async (error) => {
+    onError: (error) => {
       if (error instanceof APIError && error.status === 409) {
         setAction(null);
-        await query.refetch();
+        void query.refetch();
+        void refreshReview();
       }
     },
   });
@@ -101,6 +109,20 @@ export function RunControls({ runId }: { runId: number }) {
   }
 
   const controls = query.data;
+  // History may describe another part. Only the connection and quota
+  // apply to the whole review. The job snapshot owns the retry delay.
+  const waitReason =
+    !query.isError && controls?.job?.status === "queued" && item.state === "queued" && (
+      historyError ? (
+        <Text as="p">Could not refresh the waiting reason.</Text>
+      ) : (item.model_connection_paused || item.quota_wait_until) ? (
+        <Text as="p">
+          {item.model_connection_paused && "The model connection is paused. "}
+          {item.quota_wait_until &&
+            `The next quota check is due ${time(item.quota_wait_until)}.`}
+        </Text>
+      ) : null
+    );
   return (
     <>
       <Button
@@ -113,6 +135,7 @@ export function RunControls({ runId }: { runId: number }) {
           setAction(null);
           setIsOpen(true);
           void query.refetch();
+          if (item.state === "queued") void refreshReview();
         }}
       />
       <Dialog
@@ -169,19 +192,20 @@ export function RunControls({ runId }: { runId: number }) {
                 )}
                 {controls && !query.isError && (
                   <>
+                    {waitReason}
                     <HStack gap={3} wrap="wrap" vAlign="center">
                       {controls.actions.release_retry.available && (
                         <VStack gap={3}>
                           <Button
-                            label={"Retry now"}
+                            label={labels.release_retry}
                             variant="primary"
                             type="button"
                             isDisabled={query.isFetching}
                             onClick={() => confirm("release_retry")}
                           />
                           <Text as="p">
-                            Start the delayed retry without waiting for its
-                            scheduled time.
+                            Remove the scheduled wait for this job. A pause or
+                            quota limit can still delay it.
                           </Text>
                         </VStack>
                       )}
@@ -268,6 +292,12 @@ export function RunControls({ runId }: { runId: number }) {
                   {labels[action]}
                 </Heading>
                 <Text as="p">{summaries[action]}</Text>
+                {waitReason}
+                {action === "mark_stalled" && controls && !query.isError && (
+                  <Text as="p">
+                    Last review heartbeat: {time(controls.run.last_heartbeat_at)}
+                  </Text>
+                )}
                 {action === "mark_stalled" && (
                   <NumberInput
                     label="Stale after (minutes)"
@@ -299,9 +329,11 @@ export function RunControls({ runId }: { runId: number }) {
                     label={
                       mutation.isPending
                         ? "Saving…"
-                        : `Confirm ${labels[action].toLowerCase()}`
+                        : action === "mark_stalled"
+                          ? "Mark review as failed"
+                          : labels[action]
                     }
-                    variant="primary"
+                    variant={action === "release_retry" ? "primary" : "destructive"}
                     isDisabled={mutation.isPending}
                     type="submit"
                   />

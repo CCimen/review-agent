@@ -304,12 +304,19 @@ test("queue health uses all worker reports and explains capacity waits with a tr
         last_progress_at: "2026-09-09T11:49:00Z",
         last_terminal_reason: "review_permission_denied",
         last_terminal_at: "2026-09-09T11:48:00Z",
+      }, {
+        kind: "review", waiting: 3, due: 3, paused_due: 1, delayed: 0, leased: 0,
+        expired_leases: 0, failed: 0, live_workers: 1, worker_capacity: 4,
       }],
     },
   ]]);
   assert.match(html, /Work is waiting without an online worker report/);
   assert.match(html, /Waiting for review capacity: 1/);
   assert.match(html, /Oldest due since/);
+  assert.match(html, /Due now/);
+  assert.match(html, /1 of 3 due jobs is blocked by a paused model connection/);
+  assert.match(html, /href="\/model-connections"/);
+  assert.doesNotMatch(html, /Ready to start/);
   assert.match(html, /Retained failures/);
   assert.doesNotMatch(html, /Worker list incomplete/);
 });
@@ -1053,7 +1060,7 @@ test("queued reviews expose contextual admin actions without premature coverage 
     audit: [],
   });
   const html = await renderReader(client, "admin");
-  assert.match(html, /Waiting for a worker/);
+  assert.doesNotMatch(html, /Waiting for a worker/);
   assert.doesNotMatch(html, /0 of 0 attempts/);
   assert.doesNotMatch(
     html,

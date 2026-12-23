@@ -190,6 +190,7 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 max_attempts=3, active_job_limit=10,
             )
             postgres_review_runs.fail_run(connection, failed.run.id, failure_code="review_failed")
+            connection.execute("UPDATE review_agent.model_connections SET state = 'disabled' WHERE id = 1")
             connection.execute(
                 """UPDATE review_agent.model_accounts
                    SET quota_wait_until = statement_timestamp() + interval '1 hour'
@@ -215,7 +216,7 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         self.assertIsNotNone(queues["webhook"].last_progress_at)
         for kind, delayed_count in (("review", 1), ("publisher", 2), ("webhook", 1)):
             with self.subTest(queue=kind):
-                self.assertEqual(queues[kind].due, 0)
+                self.assertEqual((queues[kind].due, queues[kind].paused_due), (0, 0))
                 self.assertEqual(queues[kind].delayed, delayed_count)
                 self.assertIsNone(queues[kind].oldest_due_at)
                 self.assertGreater(queues[kind].next_available_at, snapshot.generated_at)
@@ -341,11 +342,12 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             (1, 2, 2, 40),
         )
         # The main job only waits for its parts; the second part is the queued work.
-        review_queue = next(
-            queue for queue in inspection.queue_health(self.runtime).progress
-            if queue.kind == "review"
-        )
-        self.assertEqual((review_queue.waiting, review_queue.leased), (1, 1))
+        for state, paused_due in (("disabled", 1), ("enabled", 0)):
+            with self.runtime.transaction() as connection:
+                connection.execute("UPDATE review_agent.model_connections SET state = %s WHERE id = 1", (state,))
+            queues = {queue.kind: queue for queue in inspection.queue_health(self.runtime).progress}
+            review = queues["review"]
+            self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (1, 1, 1, paused_due))
 
     def test_review_history_keeps_publication_retry_and_recovery_in_delivery(self) -> None:
         from review_agent.console import application as console_application

@@ -747,8 +747,11 @@ configured, container state.
   stopped. A graceful shutdown reports `draining`, then `stopped`. Lists show at
   most 100 workers. `active_leases` is null when several retained processes
   share a lease-owner name. Only processes that report to this database appear.
-- Queue `due` means the availability time has passed; repository scheduling and
-  authorization may still prevent a claim. `delayed`, `next_available_at`,
+- Queue `due` counts waiting jobs whose scheduled time and recorded quota wait
+  have passed. `paused_due` counts the subset assigned to paused model
+  connections. Check **Model connections** for the **Paused** state. Repository
+  scheduling, capacity and authorization can also delay a claim.
+  `delayed`, `next_available_at`,
   `oldest_waiting_at`, expired leases and failed work separate a backlog from a
   missing consumer.
 - Structured events record process lifecycle and review handoff with run and job

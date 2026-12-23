@@ -1035,11 +1035,13 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 "SELECT id, %s, %s FROM review_agent.repositories WHERE full_name = %s",
                 (team.id, self.admin_access.user_id, first_repository),
             )
-            for run, requester, attempts, token_pairs in (
-                (alice, "Alice", 3, ((12, 3), (20, 5))),
-                (failed, "ALICE", 0, ()),
-                (bob, "bob", 1, ((160, 40),)),
-                (unknown, None, 1, ()),
+            # For Alice only generation 2 has both a start and a token report.
+            # Bob has historical usage without a corresponding start record.
+            for run, requester, attempts, starts, token_pairs in (
+                (alice, "Alice", 3, (2, 3), ((12, 3), (20, 5))),
+                (failed, "ALICE", 0, (), ()),
+                (bob, "bob", 1, (), ((160, 40),)),
+                (unknown, None, 1, (1,), ()),
             ):
                 connection.execute(
                     "UPDATE review_agent.review_runs SET trigger_user = %s, started_at = %s WHERE id = %s",
@@ -1058,6 +1060,14 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                     "UPDATE review_agent.review_jobs SET lease_generation = %s WHERE id = %s",
                     (attempts, job.id),
                 )
+                for generation in starts:
+                    connection.execute(
+                        "INSERT INTO review_agent.model_executions "
+                        "(job_id, lease_generation, connection_id, provider, account_revision, "
+                        "runtime_instance, finished_at) VALUES "
+                        "(%s, %s, 1, 'openai-codex', 1, %s, CASE WHEN %s THEN statement_timestamp() END)",
+                        (job.id, generation, uuid4(), run is not unknown),
+                    )
                 for generation, (prompt, completion) in enumerate(token_pairs, start=1):
                     connection.execute(
                         "INSERT INTO review_agent.review_attempt_usage "
@@ -1108,11 +1118,13 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 (
                     totals.started_attempts,
                     totals.reported_attempts,
+                    totals.model_starts,
+                    totals.reported_model_starts,
                     totals.prompt_tokens,
                     totals.completion_tokens,
                     totals.total_tokens,
                 ),
-                (5, 3, 192, 48, 240),
+                (5, 3, 3, 1, 192, 48, 240),
             )
             self.assertEqual(sum(item.requests for item in report.items), 4)
             self.assertEqual(sum(item.total_tokens or 0 for item in report.items), 240)
@@ -1146,6 +1158,9 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         )
         self.assertIsNone(last.items[0].requester)
         self.assertIsNone(last.items[0].total_tokens)
+        self.assertEqual(
+            (last.items[0].model_starts, last.items[0].reported_model_starts), (1, 0)
+        )
         self.assertFalse(last.has_more)
         scoped = console_application.usage(
             self.runtime,
@@ -1156,6 +1171,9 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         )
         self.assertEqual(
             [(item.requester, item.requests) for item in scoped.items], [("alice", 2)]
+        )
+        self.assertEqual(
+            (scoped.items[0].model_starts, scoped.items[0].reported_model_starts), (2, 1)
         )
         filtered = console_application.usage(
             self.runtime,
@@ -1171,8 +1189,10 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 filtered.totals.groups,
                 filtered.totals.requests,
                 filtered.items[0].total_tokens,
+                filtered.items[0].model_starts,
+                filtered.items[0].reported_model_starts,
             ),
-            (1, 1, 200),
+            (1, 1, 200, 0, 0),
         )
         # One person's follow-up: every grouping narrows to what they asked for,
         # whatever case the login was recorded in.

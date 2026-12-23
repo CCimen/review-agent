@@ -2647,6 +2647,12 @@ report. The feedback inbox is separate from that period.
   and failed counts reflect the current outcome; tokens include every reported
   attempt, even if reported after the period. Statistics, by contrast, count
   publications and tokens at their event time.
+- Job attempts count worker assignments, including retries and review parts.
+  A worker can stop before it reaches a model. Model starts count registered
+  sessions, including active ones. Only a token report for the same job and
+  attempt counts toward model coverage. Older reports without a recorded
+  start still contribute tokens. These counts cannot establish how many calls
+  the provider received or billed.
 - Totals cover all matching groups before pagination. Repository and user counts
   are distinct within the scope, so do not sum them across groups. Requests
   without a saved login form an explicit unknown group.

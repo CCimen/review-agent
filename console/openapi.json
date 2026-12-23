@@ -2150,7 +2150,7 @@
     "/api/usage": {
       "get": {
         "summary": "Usage",
-        "description": "Usage for owners and admins, grouped by team, repository or GitHub login.\n\nA requester narrows every grouping to the reviews one GitHub login asked\nfor, so a team or repository breakdown can be read for one person.\nThe period selects retained requests by start time. Outcomes and all\nreported attempt tokens reflect the current snapshot, including retries\nand later reports. Team scope always selects currently owned repositories.\nThe team grouping uses current ownership. The admission_team grouping uses\nthe team ID recorded at admission and its current name, with an unknown\ngroup for missing IDs. Null token totals mean no usage was reported.\nReported and started attempts show coverage.",
+        "description": "Usage for owners and admins, grouped by team, repository or GitHub login.\n\nA requester narrows every grouping to the reviews one GitHub login asked\nfor, so a team or repository breakdown can be read for one person.\nThe period selects retained requests by start time. Outcomes and all\nreported attempt tokens reflect the current snapshot, including retries\nand later reports. Team scope always selects currently owned repositories.\nThe team grouping uses current ownership. The admission_team grouping uses\nthe team ID recorded at admission and its current name, with an unknown\ngroup for missing IDs. Null token totals mean no usage was reported.\nJob attempts count worker leases. Model starts count registered sessions.\nA reported model start has a token report for the same job and lease.\nOlder reports may lack a recorded start.",
         "operationId": "usage_api_usage_get",
         "security": [
           {
@@ -16777,6 +16777,14 @@
             "type": "integer",
             "title": "Unknown Requester Requests"
           },
+          "model_starts": {
+            "type": "integer",
+            "title": "Model Starts"
+          },
+          "reported_model_starts": {
+            "type": "integer",
+            "title": "Reported Model Starts"
+          },
           "key": {
             "type": "string",
             "title": "Key"
@@ -16832,6 +16840,8 @@
           "repository_count",
           "requester_count",
           "unknown_requester_requests",
+          "model_starts",
+          "reported_model_starts",
           "key",
           "label",
           "team_id",
@@ -16907,6 +16917,14 @@
             "type": "integer",
             "title": "Unknown Requester Requests"
           },
+          "model_starts": {
+            "type": "integer",
+            "title": "Model Starts"
+          },
+          "reported_model_starts": {
+            "type": "integer",
+            "title": "Reported Model Starts"
+          },
           "groups": {
             "type": "integer",
             "title": "Groups"
@@ -16925,6 +16943,8 @@
           "repository_count",
           "requester_count",
           "unknown_requester_requests",
+          "model_starts",
+          "reported_model_starts",
           "groups"
         ],
         "title": "UsageTotals"

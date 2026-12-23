@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from review_agent.domain.model_connections import ModelProvider  # noqa: E402
 from review_agent.review import contract as review_contract  # noqa: E402
 from review_agent.console.api.settings import create_router  # noqa: E402
 from review_agent.deployment_settings import DeploymentSettings  # noqa: E402
@@ -155,7 +156,12 @@ class DeploymentSettingsTests(unittest.TestCase):
             "reason": "adjust capacity",
         }
         with patch.object(console_application, "save_deployment_settings", side_effect=store.SettingsConflict("Reload")):
-            self.assertEqual(client.put("/api/settings", json=body).status_code, 409)
+            for provider in ModelProvider:
+                body["settings"]["model_provider"] = provider.value
+                self.assertEqual(client.put("/api/settings", json=body).status_code, 409)
+            body["settings"]["model_provider"] = "unavailable"
+            self.assertEqual(client.put("/api/settings", json=body).status_code, 422)
+            body["settings"]["model_provider"] = ModelProvider.CODEX.value
 
         def denied() -> None:
             raise HTTPException(403, "Forbidden")

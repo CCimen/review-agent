@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, cast
 
+from .domain.model_connections import MODEL_PROVIDER_IDS
 from .review.contract import REASONING_EFFORTS
 from .settings import (
     DEFAULT_PUBLISH_MAX_BYTES,
@@ -77,7 +78,7 @@ class DeploymentSettings:
                 f"Publication size must be between {MIN_PUBLISH_MAX_BYTES} "
                 f"and {MAX_PUBLISH_MAX_BYTES} bytes"
             )
-        if self.model_provider not in {"openai-codex", "anthropic"}:
+        if self.model_provider not in MODEL_PROVIDER_IDS:
             raise ValueError("Unsupported model provider")
         if self.reasoning_effort not in REASONING_EFFORTS:
             raise ValueError("Unsupported reasoning effort")
@@ -159,7 +160,7 @@ class DeploymentSettings:
         effort = env.get("REVIEW_AGENT_REASONING_EFFORT", "xhigh")
         embeddings = env.get("REVIEW_AGENT_CODE_GRAPH_EMBEDDINGS", "none")
         if (
-            provider not in {"openai-codex", "anthropic"}
+            provider not in MODEL_PROVIDER_IDS
             or effort not in REASONING_EFFORTS
             or embeddings not in {"none", "openai"}
         ):

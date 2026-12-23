@@ -201,6 +201,15 @@ class HermesControlTests(unittest.TestCase):
         for secret in ("SECRET", "raw", "provider-secret", "private-model"):
             self.assertNotIn(secret, safe)
 
+    def test_unknown_provider_cannot_reuse_another_accounts_quota_route(self) -> None:
+        provider = SimpleNamespace(value="future-provider")
+        for client in (HermesControlClient("http://hermes.test", TOKEN),
+                       HermesRuntimeClient("http://hermes.test", TOKEN)):
+            with self.subTest(client=type(client).__name__), patch.object(client.opener, "open") as send:
+                with self.assertRaisesRegex(HermesControlError, "unsupported provider"):
+                    client.quota(provider)
+                send.assert_not_called()
+
     def test_configuration_payload_and_redirect_rules_are_strict(self) -> None:
         for invalid in (
             "https://user:pass@hermes.test",

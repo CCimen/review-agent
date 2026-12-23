@@ -1,38 +1,38 @@
 /* Landing-page tokens. Blue marks navigation and green marks success. */
-.main {
+.landing {
   --landing-band: #f4f6f8;
   --landing-success: #00733b;
   --landing-danger: #b92424;
   --landing-radius: 6px;
 }
 
-:global(html[data-theme='dark']) .main {
+html[data-theme='dark'] .landing {
   --landing-band: #1d2127;
   --landing-success: #65b88f;
   --landing-danger: #f78282;
 }
 
-.container {
+.landing .container {
   margin: 0 auto;
   max-width: 1180px;
   padding: 0 2rem;
 }
 
-.main section {
+.landing section {
   padding: 4.5rem 0;
 }
 
-.main section:first-child {
+.landing section:first-child {
   padding-top: 5rem;
 }
 
-.band {
+.landing .band {
   background: var(--landing-band);
   border-bottom: 1px solid var(--ifm-toc-border-color);
   border-top: 1px solid var(--ifm-toc-border-color);
 }
 
-.sectionTitle {
+.landing .sectionTitle {
   font-size: clamp(1.55rem, 3vw, 2rem);
   letter-spacing: -0.02em;
   margin-bottom: 2rem;
@@ -40,14 +40,14 @@
 
 /* Hero */
 
-.hero {
+.landing .hero {
   align-items: start;
   display: grid;
   gap: 4rem;
   grid-template-columns: minmax(0, 1.1fr) minmax(20rem, 0.9fr);
 }
 
-.title {
+.landing .title {
   font-size: clamp(2.35rem, 4.5vw, 3.5rem);
   letter-spacing: -0.03em;
   line-height: 1.08;
@@ -55,7 +55,7 @@
   text-wrap: balance;
 }
 
-.summary {
+.landing .summary {
   color: var(--ifm-color-emphasis-700);
   font-size: 1.125rem;
   line-height: 1.6;
@@ -63,7 +63,7 @@
   max-width: 34rem;
 }
 
-.actions {
+.landing .actions {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
@@ -71,8 +71,8 @@
   margin-top: 2rem;
 }
 
-.primaryAction,
-.secondaryAction {
+.landing .primaryAction,
+.landing .secondaryAction {
   align-items: center;
   display: inline-flex;
   font-weight: 700;
@@ -80,7 +80,7 @@
   text-underline-offset: 0.24em;
 }
 
-.primaryAction {
+.landing .primaryAction {
   background: var(--ifm-color-primary);
   border-radius: var(--landing-radius);
   color: var(--review-agent-button-text);
@@ -88,7 +88,7 @@
   text-decoration: none;
 }
 
-.primaryAction:hover {
+.landing .primaryAction:hover {
   background: var(--ifm-color-primary-dark);
   color: var(--review-agent-button-text);
   text-decoration: none;
@@ -96,30 +96,32 @@
 
 /* Example-review artifact */
 
-.artifact {
+.landing .artifact {
   background: var(--ifm-background-color);
   border: 1px solid var(--ifm-toc-border-color);
   border-radius: var(--landing-radius);
   padding: 1.25rem 1.5rem;
 }
 
-.artifactHead {
+.landing .artifactHead {
   border-bottom: 1px solid var(--ifm-toc-border-color);
   font-weight: 700;
   margin: 0 0 0.9rem;
   padding-bottom: 0.9rem;
 }
 
-.artifactMeta {
+.landing .artifactMeta {
   align-items: center;
   color: var(--ifm-color-emphasis-700);
   display: flex;
   font-size: 0.9rem;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 0.25rem 0.5rem;
   margin-bottom: 0.6rem;
 }
 
-.severity {
+.landing .severity {
   border: 1px solid var(--ifm-toc-border-color);
   border-radius: var(--landing-radius);
   color: var(--ifm-font-color-base);
@@ -128,32 +130,32 @@
   padding: 0.1rem 0.5rem;
 }
 
-.artifactBody {
+.landing .artifactBody {
   border-top: 1px solid var(--ifm-toc-border-color);
   margin-top: 0.9rem;
   padding-top: 0.9rem;
 }
 
-.artifactTitle {
+.landing .artifactTitle {
   font-weight: 700;
   line-height: 1.4;
   margin: 0 0 0.35rem;
 }
 
-.artifactPath {
+.landing .artifactPath {
   color: var(--ifm-color-emphasis-700);
   font-size: 0.9rem;
   margin: 0 0 0.6rem;
 }
 
-.artifactText {
+.landing .artifactText {
   color: var(--ifm-color-emphasis-700);
   font-size: 0.9rem;
   line-height: 1.55;
   margin: 0;
 }
 
-.artifactStatus {
+.landing .artifactStatus {
   border-top: 1px solid var(--ifm-toc-border-color);
   color: var(--landing-success);
   font-size: 0.9rem;
@@ -164,7 +166,7 @@
 
 /* Lifecycle */
 
-.lifecycle {
+.landing .lifecycle {
   display: grid;
   gap: 0 1.5rem;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -173,18 +175,18 @@
   padding: 0;
 }
 
-.lifecycle li {
+.landing .lifecycle li {
   border-top: 2px solid var(--ifm-color-primary);
   padding-top: 1.1rem;
 }
 
-.lifecycle span {
+.landing .lifecycle span {
   display: block;
   font-size: 1.05rem;
   font-weight: 700;
 }
 
-.lifecycle small {
+.landing .lifecycle small {
   color: var(--ifm-color-emphasis-700);
   display: block;
   font-size: 0.875rem;
@@ -192,7 +194,7 @@
   margin-top: 0.4rem;
 }
 
-.lifecycleReturn {
+.landing .lifecycleReturn {
   border-top: 1px solid var(--ifm-toc-border-color);
   color: var(--ifm-color-emphasis-700);
   margin: 2.5rem 0 0;
@@ -201,14 +203,14 @@
 
 /* Setup */
 
-.setup {
+.landing .setup {
   align-items: start;
   display: grid;
   gap: 4rem;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
 }
 
-.setupNote {
+.landing .setupNote {
   border: 1px solid var(--ifm-toc-border-color);
   border-radius: var(--landing-radius);
   color: var(--ifm-color-emphasis-700);
@@ -217,25 +219,25 @@
   padding: 1.25rem;
 }
 
-.setupLinks {
+.landing .setupLinks {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 2rem;
   margin: 1.25rem 0 0;
 }
 
-.setupLinks a {
+.landing .setupLinks a {
   font-weight: 700;
 }
 
-.setupSteps {
+.landing .setupSteps {
   counter-reset: setup-step;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.setupSteps li {
+.landing .setupSteps li {
   border-top: 1px solid var(--ifm-toc-border-color);
   counter-increment: setup-step;
   display: grid;
@@ -244,18 +246,18 @@
   padding: 1.1rem 0;
 }
 
-.setupSteps li::before {
+.landing .setupSteps li::before {
   color: var(--review-agent-accent-text);
   content: counter(setup-step);
   font-weight: 700;
   grid-row: span 2;
 }
 
-.setupSteps span {
+.landing .setupSteps span {
   font-weight: 700;
 }
 
-.setupSteps small {
+.landing .setupSteps small {
   color: var(--ifm-color-emphasis-700);
   font-size: 0.9rem;
   line-height: 1.5;
@@ -263,7 +265,7 @@
 
 /* Task rows */
 
-.task {
+.landing .task {
   align-items: baseline;
   border-top: 1px solid var(--ifm-toc-border-color);
   display: grid;
@@ -272,98 +274,98 @@
   padding: 1.25rem 0;
 }
 
-.taskName {
+.landing .taskName {
   font-weight: 700;
 }
 
-.taskDescription {
+.landing .taskDescription {
   color: var(--ifm-color-emphasis-700);
   margin: 0;
 }
 
-.task a {
+.landing .task a {
   font-weight: 700;
   white-space: nowrap;
 }
 
 /* Boundaries */
 
-.boundariesLead {
+.landing .boundariesLead {
   color: var(--ifm-color-emphasis-700);
   margin: -1rem 0 2rem;
   max-width: 40rem;
 }
 
-.boundaries {
+.landing .boundaries {
   display: grid;
   gap: 4rem;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.boundaries h3 {
+.landing .boundaries h3 {
   font-size: 1.15rem;
   margin-bottom: 1rem;
 }
 
-.boundaries ul {
+.landing .boundaries ul {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.boundaries li {
+.landing .boundaries li {
   display: grid;
   gap: 0.75rem;
   grid-template-columns: 1rem 1fr;
   line-height: 1.5;
 }
 
-.boundaries li + li {
+.landing .boundaries li + li {
   margin-top: 0.65rem;
 }
 
-.boundaries svg {
+.landing .boundaries svg {
   margin-top: 0.3rem;
 }
 
-.does svg {
+.landing .does svg {
   color: var(--landing-success);
 }
 
-.doesNot svg {
+.landing .doesNot svg {
   color: var(--landing-danger);
 }
 
 /* Responsive */
 
 @media (max-width: 996px) {
-  .hero,
-  .setup {
+  .landing .hero,
+  .landing .setup {
     gap: 2.5rem;
     grid-template-columns: 1fr;
   }
 
-  .lifecycle {
+  .landing .lifecycle {
     gap: 1.4rem;
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 760px) {
-  .container {
+  .landing .container {
     padding: 0 1rem;
   }
 
-  .main section {
+  .landing section {
     padding: 3rem 0;
   }
 
-  .boundaries {
+  .landing .boundaries {
     gap: 2.5rem;
     grid-template-columns: 1fr;
   }
 
-  .task {
+  .landing .task {
     gap: 0.35rem;
     grid-template-columns: 1fr;
   }

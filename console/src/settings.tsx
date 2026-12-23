@@ -19,6 +19,7 @@ import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
+import { List, ListItem } from "@astryxdesign/core/List";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,6 +33,7 @@ import { EmailDelivery } from "./email";
 import { ModelField, effortOptions, providerOptions } from "./modelField";
 import { Providers } from "./providers";
 import { Freshness, Prose, time } from "./ui";
+import { useTableLayout } from "./useTableLayout";
 
 type Settings = components["schemas"]["DeploymentSettings"];
 type Page = components["schemas"]["DeploymentSettingsPage"];
@@ -226,7 +228,7 @@ function SettingsGroup({
         <Heading level={3}>{title}</Heading>
         <Text type="supporting">{description}</Text>
       </VStack>
-      <fieldset aria-label={title} disabled={disabled}>
+      <fieldset className="console-shrink" aria-label={title} disabled={disabled}>
         <VStack gap={5}>{children}</VStack>
       </fieldset>
     </Grid>
@@ -235,6 +237,9 @@ function SettingsGroup({
 
 function SettingsEditor({ data }: { data: Page }) {
   const client = useQueryClient();
+  const { compact, ref } = useTableLayout(760);
+  const policyStatus = (revision: number | null) =>
+    (revision ?? 0) === data.revision ? "Current at startup" : "Older settings loaded";
   const [original, setOriginal] = useState(data);
   const [draft, setDraft] = useState<Settings>(data.settings);
   const [restoredRevision, setRestoredRevision] = useState<number | null>(null);
@@ -522,7 +527,7 @@ function SettingsEditor({ data }: { data: Page }) {
           </HStack>
         </VStack>
       </Form>
-      <VStack gap={4} as="section">
+      <VStack gap={4} as="section" ref={ref}>
         <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
           <Heading level={2}>Settings loaded by services</Heading>
         </HStack>
@@ -535,7 +540,31 @@ function SettingsEditor({ data }: { data: Page }) {
             </Text>
           </Prose>
           <DeploymentLink />
-          <VStack gap={0}>
+          {!data.startup_loads.length ? (
+            <Text as="p" color="secondary">
+              No startup observations yet.
+            </Text>
+          ) : compact ? (
+            <List aria-label="Service starts" hasDividers>
+              {data.startup_loads.map((row, index) => (
+                <ListItem
+                  key={index}
+                  label={row.service}
+                  description={
+                    <VStack gap={1}>
+                      <Text maxLines={6}>{row.hostname}</Text>
+                      <Text>
+                        {row.revision === null ? "Environment" : `Revision ${row.revision}`}
+                        {" · "}
+                        {policyStatus(row.revision)}
+                      </Text>
+                      <Text type="supporting">{time(row.loaded_at)}</Text>
+                    </VStack>
+                  }
+                />
+              ))}
+            </List>
+          ) : (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -554,21 +583,12 @@ function SettingsEditor({ data }: { data: Page }) {
                       <Code>{row.hostname}</Code>
                     </TableCell>
                     <TableCell>{row.revision ?? "Environment"}</TableCell>
-                    <TableCell>
-                      {(row.revision ?? 0) === data.revision
-                        ? "Current at startup"
-                        : "Older settings loaded"}
-                    </TableCell>
+                    <TableCell>{policyStatus(row.revision)}</TableCell>
                     <TableCell>{time(row.loaded_at)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
-          </VStack>
-          {!data.startup_loads.length && (
-            <Text as="p" color="secondary">
-              No startup observations yet.
-            </Text>
           )}
         </VStack>
       </VStack>

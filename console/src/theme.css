@@ -134,3 +134,9 @@ abbr[title]:has(> .astryx-code) {
 .console-shrink {
   min-width: 0;
 }
+
+/* AppShell only renders this header for the mobile drawer. Reserve its
+   height and a focus-ring gap when the browser scrolls the document. */
+:root:has(.astryx-app-shell-header) {
+  scroll-padding-block-start: calc(var(--spacing-12) + var(--spacing-2));
+}

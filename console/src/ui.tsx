@@ -392,6 +392,7 @@ export function Stat({
           size="2xl"
           weight="semibold"
           hasTabularNumbers
+          maxLines={typeof value === "number" ? 4 : undefined}
           color={missing ? "secondary" : "primary"}
         >
           {text}

@@ -108,7 +108,7 @@ export function UsagePage() {
 function UsageContent() {
   const scope = useScope();
   const { params, period, update } = useFilters();
-  const { ref, compact } = useTableLayout(840);
+  const { ref, compact, textScale } = useTableLayout(840);
   const dates = calendarFilter(period, update);
   const searchField = useRef<HTMLInputElement>(null);
   const purpose = selectedReviewPurpose(params.get("purpose"));
@@ -210,7 +210,12 @@ function UsageContent() {
           )}
         </HStack>
       </HStack>
-      <Grid columns={compact ? 2 : 4} maxWidth={840} gap={3} align="end">
+      <Grid
+        columns={{ minWidth: 136 * textScale, max: compact ? 2 : 4 }}
+        maxWidth={840 * textScale}
+        gap={3}
+        align="end"
+      >
         <Period
           period={period}
           showDates={!dates.value}
@@ -220,10 +225,10 @@ function UsageContent() {
           value={purpose}
           onChange={(value) => update({ purpose: value })}
         />
-        <GridSpan columns={2}>
+        <GridSpan columns={compact ? "full" : 2}>
           <DateRangeInput
             label="Custom dates (UTC)"
-            placeholder="Choose a start and end date"
+            placeholder="Start and end"
             width="100%"
             numberOfMonths={compact ? 1 : 2}
             maxRangeSpan={366}
@@ -276,7 +281,7 @@ function UsageContent() {
         <Grid
           gap={4}
           columns={{
-            minWidth: wideFigures ? 198 : 134,
+            minWidth: (wideFigures ? 198 : 134) * textScale,
             max: compact ? 2 : 4,
             repeat: "fit",
           }}
@@ -429,7 +434,7 @@ function UsageContent() {
               )}
               <Grid
                 gap={3}
-                columns={{ minWidth: 136, max: 3, repeat: "fit" }}
+                columns={{ minWidth: 136 * textScale, max: 3, repeat: "fit" }}
                 align="end"
               >
                 <TextInput
@@ -706,7 +711,7 @@ function UsageItem({
       description={
         <VStack gap={1}>
           <Text type="supporting">{groupDetails(row, dimension)}</Text>
-          <Text hasTabularNumbers>
+          <Text hasTabularNumbers maxLines={6}>
             {number.format(row.requests)}{" "}
             {row.requests === 1 ? "request" : "requests"} ({share}) ·{" "}
             {row.total_tokens === null

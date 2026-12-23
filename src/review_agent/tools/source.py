@@ -463,7 +463,7 @@ def pr_files(args: dict[str, Any], **context: Any) -> str:
         except (TypeError, ValueError) as exc:
             raise ToolInputError("limit must be an integer") from exc
         limit = max(1, min(requested_limit, capacity.CHANGED_FILE_PAGE_MAX_ITEMS))
-        cursor = str(args.get("cursor") or "").strip()
+        cursor = parse_path(args.get("cursor"), required=False)
         domain = str(args.get("domain") or "").strip()[:80]
         review_mode = str(args.get("review_mode") or "").strip()[:80]
         changed_only = parse_bool(

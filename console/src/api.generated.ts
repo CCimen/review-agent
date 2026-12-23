@@ -4529,6 +4529,8 @@ export interface components {
             reason: string;
             /** Expected Revision */
             expected_revision: number;
+            /** Expected Connection Revision */
+            expected_connection_revision?: number | null;
             /** Max Concurrency */
             max_concurrency?: number | null;
             /** Connection Id */

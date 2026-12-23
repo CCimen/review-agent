@@ -83,21 +83,45 @@ function changes(base: ModelPolicy, draft: Fields): Partial<Fields> {
   };
 }
 
+// A page change can hide a newer list result while detail is still loading.
+// Retain one revision per active selection, never an entire page of accounts.
+function useLatestConnection(
+  current: ModelConnection,
+  ...observations: (ModelConnection | undefined)[]
+) {
+  const [known, setKnown] = useState(current);
+  let latest = current;
+  for (const item of [known, ...observations]) {
+    if (item?.id === current.id && item.revision > latest.revision)
+      latest = item;
+  }
+  if (latest.id !== known.id || latest.revision > known.revision)
+    setKnown(latest);
+  return latest;
+}
+
+function connectionLabel(connection: ModelConnection) {
+  return `${connection.name} (#${connection.id}) · revision ${connection.revision}`;
+}
+
+function connectionStatus(connection: ModelConnection) {
+  const jobs = connection.max_concurrency;
+  return `${connection.state.replaceAll("_", " ")} · ${jobs} parallel job${jobs === 1 ? "" : "s"}`;
+}
+
 function Comparison({
   original,
   saved,
   draft,
+  latest,
 }: {
   original: Fields;
   saved: Fields;
   draft: Fields;
+  latest: ModelConnection;
 }) {
   const rows = [
-    [
-      "Connection",
-      (value: Fields) =>
-        `${value.connection.name} · revision ${value.connection.revision}`,
-    ],
+    ["Connection", (value: Fields) => connectionLabel(value.connection)],
     ["Model", (value: Fields) => modelLabel(value.model)],
     ["Reasoning", (value: Fields) => effortLabel(value.effort) || "Inherited"],
     [
@@ -115,6 +139,14 @@ function Comparison({
             {display(draft)}
           </MetadataListItem>
         ),
+      )}
+      {latest.revision !== draft.connection.revision && (
+        <MetadataListItem label="Selected connection update">
+          <VStack gap={1}>
+            <Text>When selected {connectionStatus(draft.connection)}</Text>
+            <Text>Now {connectionLabel(latest)} · {connectionStatus(latest)}</Text>
+          </VStack>
+        </MetadataListItem>
       )}
     </MetadataList>
   );
@@ -206,9 +238,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
   );
   const [after, setAfter] = useState(0);
   const actions = useRef<HTMLDivElement>(null);
-  const original = edit?.base ?? policy;
-  const draft = edit?.draft ?? fields(policy);
-  const selected = draft.connection;
+  const selectedId = edit?.draft.connection.id ?? policy.connection.id;
   const connections = useQuery({
     queryKey: [
       "model-connections",
@@ -226,36 +256,46 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
     enabled: admin,
   });
   const page = connections.data?.items ?? [];
-  const listed = page.find((c) => c.id === selected.id);
-  const offPage = admin && selected.id !== policy.connection.id && !listed;
+  const listed = page.find((c) => c.id === selectedId);
+  const offPage = admin && selectedId !== policy.connection.id && !listed;
   const selectedConnection = useQuery({
     queryKey: [
       "model-connections",
       "detail",
-      String(selected.id),
+      String(selectedId),
       "scoped",
       scope.key,
     ],
     queryFn: ({ signal }) =>
       read<ModelConnection>(
-        scope.path(`/api/model-connections/${selected.id}`),
+        scope.path(`/api/model-connections/${selectedId}`),
         signal,
       ),
     enabled: offPage && connections.isSuccess,
     retry: false,
   });
   const detail = selectedConnection.data;
-  const candidate =
-    detail && (!listed || detail.revision > listed.revision) ? detail : listed;
-  const latest =
-    selected.id === policy.connection.id
-      ? policy.connection
-      : candidate && candidate.revision > selected.revision
-        ? candidate
-        : selected;
+  const observed = useLatestConnection(
+    edit?.draft.connection ?? policy.connection,
+    listed,
+    detail,
+    policy.connection,
+    edit?.base.connection,
+  );
+  const assigned = useLatestConnection(
+    policy.connection,
+    page.find((c) => c.id === policy.connection.id),
+    observed,
+    edit?.base.connection,
+  );
+  const latest = observed.id === assigned.id ? assigned : observed;
+  const saved = { ...policy, connection: assigned };
+  const original = edit?.base ?? saved;
+  const draft = edit?.draft ?? fields(saved);
+  const selected = draft.connection;
   const conflict =
-    original.revision !== policy.revision ||
-    original.connection.revision !== policy.connection.revision ||
+    original.revision !== saved.revision ||
+    original.connection.revision !== assigned.revision ||
     latest.revision !== selected.revision;
   const choice = selected.allowed_routes.find(
     (route) => modelKey(route) === modelKey(draft.model),
@@ -281,6 +321,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
         reasoning_effort: choice ? draft.effort : null,
         max_concurrency: draft.limit,
         expected_revision: original.revision,
+        expected_connection_revision: selected.revision,
         reason: "Team model policy updated",
       } satisfies components["schemas"]["TeamModelUpdate"]),
     onSuccess: async (saved) => {
@@ -325,7 +366,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
   function reconcile(keep: boolean) {
     const edits = keep ? changes(original, draft) : {};
     if (edits.connection) edits.connection = latest;
-    change({ ...fields(policy), ...edits }, policy);
+    change({ ...fields(saved), ...edits }, saved);
     actions.current?.focus();
   }
   const canSave =
@@ -359,7 +400,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
             options={(listed ? page : [selected, ...page]).map((c) => ({
               value: String(c.id),
               label:
-                c.name +
+                `${c.name} (#${c.id})` +
                 (c.state === "enabled" ? "" : " (paused or unavailable)"),
             }))}
             value={String(selected.id)}
@@ -523,8 +564,9 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
           />
           <Comparison
             original={fields(original)}
-            saved={fields(policy)}
+            saved={fields(saved)}
             draft={draft}
+            latest={latest}
           />
         </>
       )}

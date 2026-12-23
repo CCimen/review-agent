@@ -28,7 +28,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { TeamPage } from "./api";
 import { read, write } from "./api";
@@ -75,6 +75,17 @@ function useConnectionRefresh() {
     );
 }
 
+export function nextModelProvider(
+  choices: readonly ModelChoice[],
+  accounts?: Connection["accounts"],
+) {
+  return (
+    choices.at(-1)?.provider ??
+    accounts?.find((account) => account.verified)?.provider ??
+    defaultProvider
+  );
+}
+
 function ConnectionEditor({
   connection,
   done,
@@ -95,6 +106,19 @@ function ConnectionEditor({
   const [choices, setChoices] = useState<ModelChoice[]>(
     connection?.allowed_routes ?? [],
   );
+  const choiceList = useRef<HTMLDivElement>(null);
+  const addChoice = useRef<HTMLButtonElement>(null);
+  const focusChoice = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const index = focusChoice.current;
+    if (index === null) return;
+    focusChoice.current = null;
+    // Follow the added choice or the nearest remaining one after removal.
+    const groups = choiceList.current?.querySelectorAll("fieldset");
+    const group = groups?.[Math.min(index, choices.length - 1)];
+    const provider = group?.querySelector<HTMLElement>('[role="combobox"]');
+    (provider ?? addChoice.current)?.focus();
+  }, [choices.length]);
   const listed = useQuery({
     queryKey: ["model-connections", connection?.id, "models", "scoped", scope.key],
     queryFn: ({ signal }) =>
@@ -277,11 +301,11 @@ function ConnectionEditor({
         Teams may inherit the deployment model or choose one of these models and
         reasoning levels.
       </Text>
-      <VStack gap={4}>
+      <VStack gap={4} ref={choiceList}>
         {choices.map((choice, index) => (
           <fieldset key={index}>
-            <VStack gap={4}>
-              <legend>Model {index + 1}</legend>
+            <legend>Model {index + 1}</legend>
+            <VStack gap={4} paddingBlockStart={4}>
               <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
                 <Selector
                   label={"Provider"}
@@ -333,34 +357,34 @@ function ConnectionEditor({
                 label={"Remove model"}
                 variant="secondary"
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  focusChoice.current = index;
                   setChoices((items) =>
                     items.filter((_item, at) => at !== index),
-                  )
-                }
+                  );
+                }}
               />
             </VStack>
           </fieldset>
         ))}
       </VStack>
       <Button
+        ref={addChoice}
         label={"Add a model choice"}
         variant="secondary"
         type="button"
         isDisabled={choices.length >= 50}
-        onClick={() =>
+        onClick={() => {
+          focusChoice.current = choices.length;
           setChoices((items) => [
             ...items,
             {
-              provider:
-                items.at(-1)?.provider ??
-                connection?.accounts[0]?.provider ??
-                defaultProvider,
+              provider: nextModelProvider(items, connection?.accounts),
               model: "",
               reasoning_efforts: ["high"],
             },
-          ])
-        }
+          ]);
+        }}
       />
 
       {save.isError ? (

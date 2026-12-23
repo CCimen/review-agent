@@ -16383,6 +16383,18 @@
             "minimum": 0.0,
             "title": "Expected Revision"
           },
+          "expected_connection_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Connection Revision"
+          },
           "max_concurrency": {
             "anyOf": [
               {

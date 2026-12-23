@@ -311,32 +311,34 @@ export function TeamsPage() {
       header: "Team",
       width: proportional(2, { minWidth: 220 }),
       renderCell: (team) => (
-        <VStack gap={1}>
-          <Link to={`/teams/${team.id}?team_id=${team.id}`}>
-            <Text wordBreak="break-word">{team.name}</Text>
-          </Link>
-          {compact && (
-            <>
-              <Text type="supporting">
-                {access(team)} · {team.repository_count}{" "}
-                {team.repository_count === 1 ? "repository" : "repositories"} ·{" "}
-                {team.member_count}{" "}
-                {team.member_count === 1 ? "member" : "members"}
+        <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
+          <VStack gap={1}>
+            <Link to={`/teams/${team.id}?team_id=${team.id}`}>
+              <Text wordBreak="break-word">{team.name}</Text>
+            </Link>
+            {compact && (
+              <>
+                <Text type="supporting">
+                  {access(team)} · {team.repository_count}{" "}
+                  {team.repository_count === 1 ? "repository" : "repositories"} ·{" "}
+                  {team.member_count}{" "}
+                  {team.member_count === 1 ? "member" : "members"}
+                </Text>
+                {team.pending_requests > 0 && (
+                  <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
+                    Pending requests ({team.pending_requests})
+                  </Link>
+                )}
+              </>
+            )}
+            {team.description ? (
+              <Text color="secondary" type="supporting">
+                {team.description}
               </Text>
-              {team.pending_requests > 0 && (
-                <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
-                  Pending requests ({team.pending_requests})
-                </Link>
-              )}
-              {assignment(team)}
-            </>
-          )}
-          {team.description ? (
-            <Text color="secondary" type="supporting">
-              {team.description}
-            </Text>
-          ) : null}
-        </VStack>
+            ) : null}
+          </VStack>
+          {assignment(team)}
+        </HStack>
       ),
     },
     {
@@ -371,16 +373,6 @@ export function TeamsPage() {
           "0"
         ),
     },
-    ...(assignRepository
-      ? [
-          {
-            key: "assign",
-            header: "Repository assignment",
-            width: pixel(210),
-            renderCell: assignment,
-          } satisfies TableColumn<TeamPage["items"][number]>,
-        ]
-      : []),
   ];
   const { draft, setDraft, flush } = useLiveSearch(search, (value) => {
     const next = new URLSearchParams(params);
@@ -629,35 +621,27 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       header: "Account",
       width: proportional(2, { minWidth: 240 }),
       renderCell: (member) => (
-        <VStack gap={1}>
-          <Text wordBreak="break-word">{member.email}</Text>
-          {member.user_id === scope.current.id && (
-            <Text color="secondary" type="supporting">
-              You
-            </Text>
-          )}
-          {compact && (
-            <HStack gap={2} wrap="wrap" align="center">
-              {memberRole(member)}
-              <Text type="supporting">{access(member)}</Text>
-              {removeMember(member)}
-            </HStack>
-          )}
-        </VStack>
+        <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
+          <VStack gap={1}>
+            <Text wordBreak="break-word">{member.email}</Text>
+            {member.user_id === scope.current.id && (
+              <Text color="secondary" type="supporting">
+                You
+              </Text>
+            )}
+            {compact && (
+              <HStack gap={2} wrap="wrap" align="center">
+                {memberRole(member)}
+                <Text type="supporting">{access(member)}</Text>
+              </HStack>
+            )}
+          </VStack>
+          {removeMember(member)}
+        </HStack>
       ),
     },
     { key: "role", header: "Role", width: pixel(150), renderCell: memberRole },
     { key: "active", header: "Access", width: pixel(150), renderCell: access },
-    ...(maintain
-      ? [
-          {
-            key: "actions",
-            header: "Action",
-            width: pixel(160),
-            renderCell: removeMember,
-          },
-        ]
-      : []),
   ];
   const save = useMutation({
     mutationFn: () =>

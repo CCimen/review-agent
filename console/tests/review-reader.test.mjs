@@ -1473,3 +1473,14 @@ test("documentation reader distinguishes incomplete assessment and links the rec
   assert.match(html, /12,345 total/);
   client.clear();
 });
+
+test("new model choices prefer the last choice, then a verified account, then the default", async () => {
+  const { nextModelProvider } = await server.ssrLoadModule("/src/modelConnections.tsx");
+  const anthropic = { provider: "anthropic", verified: false };
+  const codex = { provider: "openai-codex", verified: false };
+  const codexOnly = [anthropic, { ...codex, verified: true }];
+  assert.equal(nextModelProvider([], codexOnly), "openai-codex");
+  assert.equal(nextModelProvider([], [{ ...anthropic, verified: true }, codex]), "anthropic");
+  assert.equal(nextModelProvider([], [anthropic, codex]), "openai-codex");
+  assert.equal(nextModelProvider([{ provider: "anthropic" }], codexOnly), "anthropic");
+});

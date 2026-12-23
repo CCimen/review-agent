@@ -11,7 +11,7 @@ export function IntegerInput({
   ...props
 }: Pick<
   ComponentProps<typeof NumberInput>,
-  "label" | "description" | "size" | "isDisabled" | "onFocus" | "onBlur"
+  "label" | "description" | "size" | "isDisabled" | "isReadOnly" | "onFocus" | "onBlur"
 > & {
   min?: number;
   max?: number;

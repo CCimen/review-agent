@@ -377,7 +377,7 @@ async function verify(browser, width) {
   await limit.fill("9");
   await limit.press("Tab");
   await click(btn("Edit details"));
-  await page.getByRole("textbox", { name: /^Team name/ }).fill("Renamed");
+  const teamName = page.getByRole("textbox", { name: /^Team name/ });
   await description.fill("API v2");
   team.description = "Payments API";
   team.revision++;
@@ -388,6 +388,7 @@ async function verify(browser, width) {
   await description.press("Space");
   assert.equal(await description.inputValue(), "API ");
   assert(await description.evaluate(el => document.activeElement === el));
+  await teamName.fill("Renamed");
   assert(await btn("Save team").isDisabled());
   await click(btn("Sign out"));
   await btn("Keep editing").waitFor();
@@ -396,17 +397,43 @@ async function verify(browser, width) {
   await click(btn("Keep editing"));
   await click(btn("Keep my team edits"));
   assert.equal(writes.length, 0);
-  // The retry must update the visible detail even if both refreshes stall.
-  const selector = Promise.withResolvers();
-  const failedRead = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.status() === 503);
-  await page.route("**/api/teams/1", r =>
-    r.fulfill({ status: r.request().method() === "PATCH" ? 504 : 503 }), { times: 2 });
+  // Control only the next team write's deadline. Leave its HTTP request unanswered.
+  const deadline = await page.evaluateHandle(() => {
+    const timeout = AbortSignal.timeout, timer = new AbortController();
+    AbortSignal.timeout = ms => {
+      if (ms !== 30_000) return timeout(ms);
+      AbortSignal.timeout = timeout;
+      return timer.signal;
+    };
+    return timer;
+  });
+  const patch = r => r.url().endsWith("/api/teams/1") && r.method() === "PATCH";
+  const hold = route => {
+    if (!patch(route.request())) return route.fallback();
+    writes.push(route.request().postDataJSON());
+  };
+  await page.route("**/api/teams/1", hold);
+  const pending = page.waitForRequest(patch);
   await click(btn("Save team"));
+  await pending;
+  await click(btn("Members"));
+  await page.getByRole("dialog", { name: "Leave while saving?" }).waitFor();
+  await click(btn("Stay on page"));
+  await btn("Stay on page").waitFor({ state: "hidden" });
+  await page.unroute("**/api/teams/1", hold);
+  const failedRead = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.status() === 503);
+  await page.route("**/api/teams/1", r => r.fulfill({ status: 503 }), { times: 1 });
+  await deadline.evaluate(timer => timer.abort(new DOMException("Deadline", "TimeoutError")));
   await failedRead;
   await page.getByText("Could not confirm the team update").waitFor();
   assert.equal(await limit.inputValue(), "9");
   assert(await btn("Discard team edits").isEnabled());
+  assert(await teamName.isEditable() && await description.isEditable());
   assert.equal(await description.inputValue(), "Payments API");
+  const update = { name: "Renamed", description: "Payments API", expected_revision: 2, reason: "Team updated" };
+  assert.deepEqual(writes.splice(0), [update]);
+  // The retry must update the visible detail even if both refreshes stall.
+  const selector = Promise.withResolvers();
   await page.route("**/api/teams/1", r => r.request().method() === "GET"
     ? selector.promise.then(() => r.fallback()) : r.fallback());
   const refreshing = page.waitForRequest("**/api/teams?limit=100");
@@ -417,9 +444,33 @@ async function verify(browser, width) {
   await page.getByRole("heading", { name: "Renamed", exact: true }).waitFor();
   selector.resolve();
   if (!touch) assert(await btn("Edit details").evaluate(el => document.activeElement === el));
-  assert.deepEqual(writes, [{ name: "Renamed", description: "Payments API",
-    expected_revision: 2, reason: "Team updated" }]);
+  assert.deepEqual(writes, [update]);
   assert.equal(await limit.inputValue(), "9");
+
+  // A later poll must win over the delayed response to our next edit.
+  await click(btn("Edit details"));
+  await teamName.fill("Delayed");
+  const saved = { ...team, name: "Delayed", revision: team.revision + 1 };
+  const delayed = Promise.withResolvers();
+  await page.route("**/api/teams/1", r => patch(r.request())
+    ? delayed.promise.then(() => r.fulfill({ json: saved })) : r.fallback());
+  const saving = page.waitForRequest(patch);
+  await click(btn("Save team"));
+  await saving;
+  team.name = "Latest";
+  team.revision = saved.revision + 1;
+  await page.clock.fastForward(10_001);
+  const latest = page.getByRole("heading", { name: team.name, exact: true });
+  await latest.waitFor();
+  const refreshDetail = Promise.withResolvers();
+  await page.route("**/api/teams/1", r => refreshDetail.promise.then(() => r.fallback()));
+  delayed.resolve();
+  await btn("Edit details").waitFor();
+  assert(await latest.isVisible());
+  await click(btn("Edit details"));
+  assert.equal(await teamName.inputValue(), team.name);
+  await click(btn("Close details"));
+  refreshDetail.resolve();
   const dialog = page.getByRole("dialog", { name: "Discard model policy changes?" });
   await click(btn("Sign out"));
   await dialog.or(btn("Sign in")).first().waitFor();

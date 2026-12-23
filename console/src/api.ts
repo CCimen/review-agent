@@ -50,6 +50,15 @@ export class APIError extends Error {
   }
 }
 
+export function isTemporaryFailure(error: Error) {
+  return (
+    !(error instanceof APIError) ||
+    error.status === 408 ||
+    error.status === 429 ||
+    error.status >= 500
+  );
+}
+
 export async function write<T = void>(
   path: string,
   method: "POST" | "PATCH" | "PUT",

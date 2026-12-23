@@ -525,6 +525,21 @@ drained, unassigned connection. Admins assign a connection and set team capacity
 in the team's **Models** tab; maintainers pick the team's model and reasoning
 from the connection's allowed choices or inherit the deployment default.
 
+### Pause a connection
+
+Choose **Pause connection** to see up to ten teams currently assigned to it,
+including teams that inherit the default connection. **Refresh list** checks
+again. Assignments may change before you confirm. Select **All teams** to
+check across the platform. A team filter limits the preview, but the pause
+and workload figures apply to the entire connection. Repositories without
+a team use the default connection.
+
+Running reviews can finish. Queued reviews wait on their original connection
+even if their team switches. If the preview is temporarily unavailable, retry
+or pause without it. After an access denial or revision conflict, verify the
+current connection again before pausing. If confirmation fails without a
+response, check the connection's status before trying again.
+
 ### Quota and concurrent reviews
 
 Each Codex connection shows the account's plan, actual window durations,
@@ -704,6 +719,7 @@ ones.
 | `GET /api/model-connections`, `GET /api/model-connections/{id}` | Scoped member, owner or admin | Shared or team connections, recorded accounts and permitted controls. |
 | `POST /api/model-connections`, `GET /api/model-connections/runtimes` | Owner | Register a runtime from the catalog. |
 | `GET /api/model-connections/{id}/models` | Scoped member, owner or admin | Models Hermes lists for the connection's accounts. |
+| `GET /api/model-connections/{id}/pause-impact` | Connection manager | Current connection revision, up to ten assigned team names in scope and whether more match. |
 | `PATCH /api/model-connections/{id}`, `POST /api/model-connections/{id}/retire` | Owner; admin for a team connection | Edit allowed models and concurrency, or retire a connection. |
 | `POST /api/model-connections/{id}/enabled`, `POST /api/model-connections/{id}/reconcile` | Owner; admin or owning maintainer for a team connection | Pause or enable dispatch, or record an account change. Recovery after an interrupted operation needs an owner and a runtime restart. |
 | `GET /api/model-connections/{id}/runtime` | Connection manager | Redacted account observation from the Hermes process. |

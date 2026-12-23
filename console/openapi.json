@@ -3719,6 +3719,74 @@
         }
       }
     },
+    "/api/model-connections/{connection_id}/pause-impact": {
+      "get": {
+        "tags": [
+          "model connections"
+        ],
+        "summary": "Pause Impact",
+        "description": "Preview current team assignments in scope before pausing dispatch.",
+        "operationId": "pause_impact_api_model_connections__connection_id__pause_impact_get",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Connection Id"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9223372036854775807,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionPauseImpact"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/model-connections/{connection_id}/reconcile": {
       "post": {
         "tags": [
@@ -9653,6 +9721,32 @@
           "next_after_id"
         ],
         "title": "ConnectionPage"
+      },
+      "ConnectionPauseImpact": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "team_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Team Names"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "team_names",
+          "has_more"
+        ],
+        "title": "ConnectionPauseImpact"
       },
       "ConnectionReconcile": {
         "properties": {

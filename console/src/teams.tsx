@@ -31,7 +31,7 @@ import type {
   TeamPage,
   TeamRepositoryPage,
 } from "./api";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { AuditLog } from "./audit";
 import { ApprovalDocumentationSummary, OwnershipDocumentationAction, TeamDocumentationSection } from "./documentation";
@@ -79,6 +79,9 @@ export function ConfirmAction({
   size,
   children,
   reasonLabel,
+  onOpenChange,
+  canConfirm = true,
+  onError,
 }: {
   label: string;
   path: string;
@@ -93,16 +96,26 @@ export function ConfirmAction({
   /** Quiet in a table row, where a filled button per row is louder than the
    *  rows it acts on; the confirmation step keeps its own weight. */
   variant?: "secondary" | "ghost";
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
   children?: ReactNode;
   /** Ask for a written explanation and record it as the reason, for a
    *  decision someone else reads, instead of the button label. */
   reasonLabel?: string;
+  onOpenChange?: (open: boolean) => void;
+  canConfirm?: boolean;
+  onError?: (error: Error) => void;
 }) {
   const refresh = useTeamRefresh();
-  const [open, setOpen] = useState(false);
+  const [open, setVisible] = useState(false);
+  function setOpen(value: boolean) {
+    setVisible(value);
+    onOpenChange?.(value);
+  }
   const [reason, setReason] = useState("");
   const action = useMutation({
+    // Never replay a confirmation when a connection or session returns.
+    networkMode: "always",
+    onError,
     mutationFn: () =>
       write(path, method, {
         ...body,
@@ -114,6 +127,17 @@ export function ConfirmAction({
       done?.();
     },
   });
+  const denied =
+    action.error instanceof APIError &&
+    [401, 403, 404].includes(action.error.status);
+  const uncertain = action.isError && isTemporaryFailure(action.error);
+  const disabled =
+    action.isPending ||
+    !canConfirm ||
+    denied ||
+    uncertain ||
+    (!!reasonLabel && !reason.trim());
+  const actionSize = size === "lg" ? "lg" : "md";
   return (
     <VStack gap={3}>
       {/* Without a width the stack would stretch the trigger to the whole
@@ -126,6 +150,7 @@ export function ConfirmAction({
           type="button"
           width={width}
           aria-expanded={open}
+          isDisabled={action.isPending}
           onClick={() => {
             setOpen(!open);
             action.reset();
@@ -136,11 +161,11 @@ export function ConfirmAction({
         <Form
           onSubmit={(event) => {
             event.preventDefault();
-            action.mutate();
+            if (!disabled) action.mutate();
           }}
         >
           <Text as="p">{description}</Text>
-          {children}
+          {!denied && children}
           {reasonLabel ? (
             <TextArea
               label={reasonLabel}
@@ -154,17 +179,22 @@ export function ConfirmAction({
 
           {action.isError ? (
             <Text as="p" role="alert">
-              {action.error.message}
+              {action.error instanceof APIError
+                ? action.error.message
+                : "Could not confirm the action."}
+              {uncertain && " Check the current state. Cancel and reopen to try again."}
             </Text>
           ) : null}
           <HStack gap={3} wrap="wrap" vAlign="center">
             <Button
+              size={actionSize}
               label={action.isPending ? "Saving…" : label}
               variant={danger ? "destructive" : "primary"}
               type="submit"
-              isDisabled={action.isPending || (!!reasonLabel && !reason.trim())}
+              isDisabled={disabled}
             />
             <Button
+              size={actionSize}
               label={"Cancel"}
               variant="secondary"
               type="button"

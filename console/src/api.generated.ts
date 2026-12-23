@@ -859,6 +859,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model-connections/{connection_id}/pause-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pause Impact
+         * @description Preview current team assignments in scope before pausing dispatch.
+         */
+        get: operations["pause_impact_api_model_connections__connection_id__pause_impact_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/model-connections/{connection_id}/reconcile": {
         parameters: {
             query?: never;
@@ -2112,6 +2132,15 @@ export interface components {
             items: components["schemas"]["ModelConnection"][];
             /** Next After Id */
             next_after_id: number | null;
+        };
+        /** ConnectionPauseImpact */
+        ConnectionPauseImpact: {
+            /** Revision */
+            revision: number;
+            /** Team Names */
+            team_names: string[];
+            /** Has More */
+            has_more: boolean;
         };
         /** ConnectionReconcile */
         ConnectionReconcile: {
@@ -6680,6 +6709,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelConnection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_impact_api_model_connections__connection_id__pause_impact_get: {
+        parameters: {
+            query?: {
+                team_id?: number | null;
+            };
+            header?: never;
+            path: {
+                connection_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionPauseImpact"];
                 };
             };
             /** @description Validation Error */

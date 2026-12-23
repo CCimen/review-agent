@@ -31,7 +31,7 @@ async function verify(browser, width) {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
     revision: 1, startup_loads: [], history: [],
   };
-  const connection = { ...shared, accounts: [], can_configure: true,
+  const connection = { ...shared, accounts: [], can_configure: true, can_manage: true,
     allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
   const models = [
     { provider: "openai-codex", model: "original" },
@@ -75,10 +75,15 @@ async function verify(browser, width) {
       Object.assign(connection, { name, allowed_routes, max_concurrency });
       connection.revision++;
     }
+    if (api === "/api/model-connections/1/enabled" && req.method() === "POST") {
+      writes.push(req.postDataJSON());
+      return route.fulfill({ status: 409, json: { detail: "Reload the connection." } });
+    }
     const data = {
       "/api/settings": settingsPage,
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
+      "/api/model-connections/1/pause-impact": { revision: 2, team_names: ["Payments"], has_more: false },
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
@@ -101,6 +106,35 @@ async function verify(browser, width) {
     }
     await option.waitFor({ state: "hidden" });
   }
+
+  // A conflict invalidates the open preview even before a newer detail arrives.
+  await page.goto("/model-connections/1");
+  const pause = btn("Pause connection");
+  await click(pause);
+  const payment = page.getByText("Payments", { exact: true });
+  await payment.waitFor();
+  await click(pause.nth(1));
+  await page.getByText("Reload the connection.", { exact: true }).waitFor();
+  assert(await pause.nth(1).isDisabled());
+  assert.equal(await payment.count(), 0);
+  assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
+  await click(btn("Cancel"));
+  await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });
+  await click(pause.first());
+  await btn("Retry").waitFor();
+  assert(await pause.nth(1).isDisabled());
+  await click(btn("Retry"));
+  await payment.waitFor();
+
+  // Offline confirmations must fail immediately and never run on reconnect.
+  await page.route("**/enabled", r => r.abort("internetdisconnected"), { times: 1 });
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await click(pause.nth(1));
+  await page.getByText(/Could not confirm the action/).waitFor();
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  assert.equal(writes.length, 0);
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [

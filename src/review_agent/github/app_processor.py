@@ -454,13 +454,12 @@ class WebhookDeliveryProcessor:
                     else f"github:{authorized.trigger}:{delivery.delivery_guid}")
                 recorded = review_runs.find_request_config(connection, request_key)
                 if recorded is not None:
-                    # Redelivery keeps the admitted route. The admission owner
-                    # still checks the exact repository, PR, commits and subject.
+                    # The assigned runtime can have its own managed config.
+                    # Rebuilding from the packaged defaults changes the subject.
                     frozen = review_contract.queued_contract(recorded)
-                    contract = review_contract.with_model_route(
-                        contract, provider=frozen.model_provider,
-                        model=frozen.model, effort=frozen.reasoning_effort,
-                    )
+                    if not frozen.matches_reviewer(contract):
+                        raise _Reject("review_request_conflict")
+                    contract = frozen
                     route = (
                         review_contract.queued_model_route(recorded)
                         if "model_route" in recorded else None
@@ -506,6 +505,7 @@ class WebhookDeliveryProcessor:
                     active_job_limit=self._config.active_job_limit,
                     reuse_completed_documentation=authorized.trigger == "automatic",
                 )
+                trigger_id = admitted.run.run.trigger_comment_id
                 if authorized.purpose is ReviewPurpose.DOCUMENTATION:
                     assert documentation_authority is not None
                     operating_policy = documentation_operating_policy.resolve(connection, repository_id=int(documentation_authority.repository_id))
@@ -513,6 +513,10 @@ class WebhookDeliveryProcessor:
                         delivery=delivery, trigger=authorized.trigger, base_ref=authorized.base_ref,
                         explicit_priority=self._config.job_priority, policy=operating_policy.resolved,
                         policy_revision=operating_policy.revision, admitted_team_id=operating_policy.team_id)
+                    if trigger_id is None and authorized.comment_id is not None:
+                        trigger_id = documentation_admissions.promoted_comment(
+                            connection, admitted.run.run.id
+                        )
                 finished = webhook_deliveries.finish_delivery(
                     connection,
                     delivery_id=delivery.id,
@@ -523,6 +527,8 @@ class WebhookDeliveryProcessor:
                 )
         except github_app.GitHubAppRepositoryUnauthorized as exc:
             raise _Reject(exc.reason) from exc
+        except review_runs.DuplicateReviewRequest as exc:
+            raise _Reject("review_request_conflict") from exc
         except jobs.ReviewQueueFull as exc:
             raise _WaitingForCapacity from exc
         except model_connections.ModelPolicyUnavailable as exc:
@@ -531,7 +537,8 @@ class WebhookDeliveryProcessor:
             raise _Retry("review_admission_busy") from exc
 
         try:
-            if authorized.comment_id is not None:
+            # The gateway reacts to the stored trigger, even when other comments share the run.
+            if authorized.comment_id is not None and authorized.comment_id == trigger_id:
                 self._gateway.acknowledge_review(
                     run_id=int(admitted.run.run.id),
                 )

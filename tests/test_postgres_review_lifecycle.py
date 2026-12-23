@@ -320,6 +320,51 @@ class PostgreSQLReviewStartTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(rolled_back, (0,))
 
+    def insert_legacy_trigger(self, request: review_runs.RunRequest) -> None:
+        with self.runtime.transaction() as connection:
+            pull, subject = review_runs.ensure_review_scope(connection, request)
+            connection.execute(
+                """INSERT INTO review_agent.review_runs (
+                    pull_request_id, review_subject_id, request_key, trigger_comment_id, status, phase,
+                    started_at, last_heartbeat_at
+                ) VALUES (%s, %s, %s, %s, 'running', 'accepted', now(), now())""",
+                (pull, subject, request.request_key, request.trigger_comment_id),
+            )
+
+    def test_direct_trigger_written_by_an_older_image_stays_bound(self) -> None:
+        original = self.request()
+        self.insert_legacy_trigger(original)
+        newer = replace(
+            self.request(head_sha="c" * 40, request_key="github:issue-comment:1002"),
+            trigger_comment_id=1002,
+            resolved_config={"profile": "next-profile"},
+        )
+        support.start_review(self.runtime, newer)
+        replay = replace(original, head_sha=newer.head_sha, resolved_config=newer.resolved_config)
+        with self.assertRaises(postgres_review_runs.DuplicateReviewRequest):
+            support.start_review(self.runtime, replay)
+        with self.runtime.transaction() as connection:
+            self.assertEqual(
+                postgres_review_runs.find_request_config(connection, original.request_key),
+                original.resolved_config,
+            )
+
+    def test_legacy_trigger_cannot_take_over_a_shared_command(self) -> None:
+        first = support.start_review(self.runtime, self.request())
+        shared = replace(self.request(request_key="github:issue-comment:1002"), trigger_comment_id=1002)
+        support.start_review(self.runtime, shared)
+        with self.runtime.transaction() as connection:
+            postgres_review_runs.mark_superseded(connection, first.run.id)
+        newer = replace(shared, head_sha="c" * 40, resolved_config={"profile": "next-profile"})
+        self.insert_legacy_trigger(newer)
+        with self.assertRaises(postgres_review_runs.DuplicateReviewRequest):
+            support.start_review(self.runtime, newer)
+        with self.runtime.transaction() as connection:
+            self.assertEqual(
+                postgres_review_runs.find_request_config(connection, shared.request_key),
+                shared.resolved_config,
+            )
+
     def test_run_transitions_are_explicit_and_monotonic(self) -> None:
         started = support.start_review(
             self.runtime, self.request()
@@ -625,16 +670,17 @@ class PostgreSQLReviewStartTests(unittest.TestCase):
 
     def test_four_concurrent_starts_create_one_active_run(self) -> None:
         ready = Barrier(4, timeout=10)
+        requests = [
+            replace(self.request(request_key=f"github:issue-comment:{key}"), trigger_comment_id=key)
+            for key in range(1100, 1104)
+        ]
 
-        def start(index: int) -> postgres_review_runs.RunStart:
+        def start(request: review_runs.RunRequest) -> postgres_review_runs.RunStart:
             ready.wait()
-            return support.start_review(
-                self.runtime,
-                self.request(request_key=f"github:issue-comment:{1100 + index}"),
-            )
+            return support.start_review(self.runtime, request)
 
         with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(start, range(4)))
+            results = list(executor.map(start, requests))
 
         self.assertEqual(
             sum(isinstance(result, postgres_review_runs.StartedRun) for result in results),
@@ -648,12 +694,30 @@ class PostgreSQLReviewStartTests(unittest.TestCase):
             ),
             3,
         )
+        for request in requests:
+            with self.assertRaises(postgres_review_runs.DuplicateReviewRequest):
+                support.start_review(self.runtime, replace(request, head_sha="c" * 40))
         with self.runtime.transaction() as connection:
             counts = connection.execute(
                 "SELECT count(*), count(*) FILTER (WHERE status = 'running') "
                 "FROM review_agent.review_runs"
             ).fetchone()
         self.assertEqual(counts, (1, 1))
+
+    def test_one_concurrent_comment_cannot_start_two_different_heads(self) -> None:
+        ready = Barrier(2, timeout=10)
+
+        def start(head: str) -> str:
+            ready.wait()
+            try:
+                support.start_review(self.runtime, self.request(head_sha=head))
+            except postgres_review_runs.DuplicateReviewRequest:
+                return "conflict"
+            return "started"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(start, ("a" * 40, "c" * 40)))
+        self.assertCountEqual(outcomes, ["started", "conflict"])
 
 
 if __name__ == "__main__":

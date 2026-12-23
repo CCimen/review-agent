@@ -784,10 +784,38 @@ test("review progress distinguishes delayed delivery, expired leases and actual 
     });
     const html = await renderReader(client);
     assert.match(html, expected);
-    assert.doesNotMatch(html, /role="progressbar"/);
+    assert.doesNotMatch(html, /role="progressbar"|Some changes may not have been reviewed/);
     if (item.state === "stalled") assert.doesNotMatch(html, /Review in progress/);
     client.clear();
   }
+});
+
+test("superseded requests distinguish a later request of the same purpose from a changed PR alone", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  const item = {
+    ...request, state: "superseded", posted_at: null,
+    failure_code: "snapshot_superseded", is_latest: false,
+  };
+  const docs = { ...request, purpose: "documentation", id: 27 };
+  const latest = { ...request, id: 26 };
+  const render = async (selected, requests) => {
+    client.setQueryData(scopedKey(["review", "24", null]), {
+      ...review, item: selected, requests, markdown: null,
+    });
+    const html = await renderReader(client);
+    return elements(html, "section").find((s) => s.includes('aria-label="Review request 24"'));
+  };
+  const replaced = await render(item, [docs, latest, item]);
+  assert.match(replaced, /href="\/history\/26\?days=7&amp;status=published&amp;before_id=99"/);
+  assert.doesNotMatch(replaced, /history\/27|Some changes may not have been reviewed|pull request changed/);
+  const filtered = await render(item, [docs]);
+  assert.match(filtered, /href="\/history\/24\?[^"]*purpose=code"/);
+  const stopped = await render({ ...item, is_latest: true }, [docs]);
+  assert.match(textContent(stopped), /No later code review request/);
+  assert.doesNotMatch(stopped, /Select a later request|history\/27/);
+  client.clear();
 });
 
 test("review destination leads with publication and coverage, preserves filters and exposes diagnostics separately", async () => {
@@ -802,14 +830,16 @@ test("review destination leads with publication and coverage, preserves filters 
   );
   assert.match(html, /#issuecomment-123/);
   assert.match(html, /Incomplete/);
+  assert.match(html, /Some changes may not have been reviewed/);
   assert.match(html, /46 min 24 s/);
   assert.match(html, /Recorded tokens/);
   assert.match(html, /12,345 total/);
   assert.match(textContent(html), /8,000 prompt · 4,345 completion/);
   assert.match(
     textContent(html),
-    /Partial · 1 of 2 attempts reported · Reported retries included/,
+    /Partial · 1 of 2 attempts reported across all jobs/,
   );
+  assert.match(html, /Attempts for one job/);
   assert.match(html, /aria-current="page"/);
   assert.match(button(html, "Execution details"), /aria-expanded="false"/);
   assert.ok(
@@ -851,6 +881,10 @@ test("queued reviews expose contextual admin actions without premature coverage 
     phase: "accepted",
     posted_at: null,
     completed_at: null,
+    usage: {
+      started_attempts: 0, reported_attempts: 0,
+      prompt_tokens: null, completion_tokens: null, total_tokens: null,
+    },
     coverage: {
       ...request.coverage,
       registration_complete: true,
@@ -892,6 +926,7 @@ test("queued reviews expose contextual admin actions without premature coverage 
   });
   const html = await renderReader(client, "admin");
   assert.match(html, /Waiting for a worker/);
+  assert.doesNotMatch(html, /0 of 0 attempts/);
   assert.doesNotMatch(
     html,
     /Complete diffs were available|may leave changes unreviewed|Review not published yet/,
@@ -1082,7 +1117,7 @@ test("activity keeps request metadata and does not report unpublished findings",
     "Progress",
     "Commit",
     "Findings",
-    "Attempts used",
+    "Job attempts",
     "Recorded tokens",
     "Last activity",
   ])
@@ -1403,7 +1438,7 @@ test("request usage distinguishes missing, partial and reported zero totals", as
       completion_tokens: null,
       total_tokens: null,
     }),
-    /Not reportedPartial · 0 of 1 attempts reported/,
+    /Not reported0 of 1 attempts reported/,
   );
   assert.match(
     renderedUsage({

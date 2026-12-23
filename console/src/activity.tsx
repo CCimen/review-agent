@@ -291,7 +291,7 @@ export function ActivityPage() {
     {
       key: "head_sha",
       header: "Commit",
-      width: pixel(96),
+      width: pixel(108),
       renderCell: (item) => (
         <abbr title={item.head_sha}>
           <Code>{item.head_sha.slice(0, 8)}</Code>
@@ -308,9 +308,9 @@ export function ActivityPage() {
     },
     {
       key: "attempt_count",
-      header: "Attempts used",
+      header: "Job attempts",
       align: "end",
-      width: pixel(124),
+      width: pixel(112),
       renderCell: (item) =>
         item.max_attempts === null
           ? "—"

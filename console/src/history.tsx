@@ -153,15 +153,55 @@ function pullRequestColumns(
   return compact ? columns.slice(0, 1) : columns;
 }
 
+function SupersededRequest({ detail }: { detail: ReviewDetail }) {
+  const { item, requests } = detail;
+  const [params] = useSearchParams();
+  if (item.is_latest) {
+    return (
+      <Text as="p">
+        No later {item.purpose} review request is recorded. To request another
+        review, comment{" "}
+        <Code>
+          {item.purpose === "documentation" ? "/review docs" : "/review"}
+        </Code>{" "}
+        on the pull request.
+      </Text>
+    );
+  }
+
+  // The reader can be on an older page or filtered to the other purpose.
+  const latest = requests.find(
+    (request) =>
+      request.purpose === item.purpose &&
+      request.id > item.id &&
+      request.is_latest,
+  );
+  const next = new URLSearchParams(params);
+  next.delete("requests_before");
+  if (!latest) next.set("purpose", item.purpose);
+  return (
+    <HStack gap={2} wrap="wrap" vAlign="center">
+      <Link to={`/history/${latest?.id ?? item.id}?${next}`}>
+        <HStack as="span" minHeight={44} vAlign="center">
+          {latest
+            ? `Open latest ${item.purpose} review request #${latest.id}`
+            : `Show newest ${item.purpose} review requests`}
+        </HStack>
+      </Link>
+      {latest && (
+        <Text type="supporting">
+          <Code>{latest.head_sha.slice(0, 10)}</Code> ·{" "}
+          {reviewStateLabel(latest)}
+        </Text>
+      )}
+    </HStack>
+  );
+}
+
 function ReviewOutcome({ item }: { item: HistoryItem }) {
   const superseded = item.publication_superseded || item.state === "superseded";
   return (
     <>
-      {/* A superseded request did not fail in any way an operator can act on:
-          a newer request already replaced it. Reporting it as a failure, and
-          then giving the recovery steps for one, sends the reader looking for
-          a cause that is not there. The status beside this already names the
-          state, and the reader below says which request to open instead. */}
       {item.failure_code && !superseded && (
         <Banner
           status={item.recovered ? "info" : "error"}
@@ -217,8 +257,7 @@ function ReviewOutcome({ item }: { item: HistoryItem }) {
       )}
       {item.purpose !== "documentation" &&
         item.coverage.state !== "complete" &&
-        (item.posted_at !== null ||
-          (item.state !== "queued" && item.coverage.registration_complete)) && (
+        item.posted_at !== null && (
           <Banner
             status="warning"
             title="Some changes may not have been reviewed"
@@ -322,10 +361,6 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
               <VisuallyHidden> on GitHub (opens in a new tab)</VisuallyHidden>
             </AstryxLink>
           </HStack>
-          {/* The published review is what the reader came for, so it takes
-              the first two of three columns; the request history is the
-              rail beside it and drops below on a narrow screen. Reading and
-              focus order match: review first, then its history. */}
           {/* Three fifths to the review, two to its history: the review leads,
               and the rail is wide enough for the retained requests table so it
               is read rather than scrolled. */}
@@ -362,14 +397,18 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                               ? "Unknown"
                               : number.format(item.findings_count)
                           } finding${item.findings_count === 1 ? "" : "s"}`
-                        : item.recovered
-                          ? "A later review published"
-                          : item.failure_code
-                            ? failureSentence(item.failure_code)
-                            : null}
+                        : item.state === "superseded"
+                          ? "Stopped before publication"
+                          : item.recovered
+                            ? "A later review published"
+                            : item.failure_code
+                              ? failureSentence(item.failure_code)
+                              : null}
                     </Text>
                   </HStack>
-                  {item.posted_at === null && !item.failure_code ? (
+                  {item.state === "superseded" || item.publication_superseded ? (
+                    <SupersededRequest detail={data} />
+                  ) : item.posted_at === null && !item.failure_code ? (
                     <ReviewProgress item={item} />
                   ) : null}
                   {/* Multi-column pairs hold a minimum width each, which on a
@@ -381,8 +420,10 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                     columns={isNarrow ? "single" : "multi"}
                     label={{ position: isNarrow ? "start" : "top" }}
                   >
-                    <MetadataListItem label="Reviewed commit">
-                      <Copy value={item.head_sha} label="reviewed head SHA">
+                    <MetadataListItem
+                      label={item.posted_at ? "Reviewed commit" : "Requested commit"}
+                    >
+                      <Copy value={item.head_sha} label="head SHA">
                         <Code>{item.head_sha.slice(0, 12)}</Code>
                       </Copy>
                     </MetadataListItem>
@@ -470,36 +511,20 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                       />
                     </Suspense>
                   </>
-                ) : !item.posted_at &&
-                  (item.state === "queued" ||
-                    item.state === "running" ||
-                    item.state === "publishing" ||
-                    item.state === "stalled") ? (
+                ) : item.state === "superseded" ? null : item.state === "failed" ? (
+                  <Empty title="No published review">
+                    This request failed before a complete review was published.
+                    The failure information above explains the recorded cause.
+                  </Empty>
+                ) : item.posted_at ? (
+                  <Empty title="Review content unavailable">
+                    The retained record does not contain a published review body.
+                    Check the pull request on GitHub.
+                  </Empty>
+                ) : (
                   <Text as="p">
                     This page updates automatically as the review progresses.
                   </Text>
-                ) : (
-                  <Empty
-                    title={
-                      item.state === "failed"
-                        ? "No published review"
-                        : item.state === "superseded"
-                          ? "Request superseded"
-                          : item.posted_at
-                            ? "Review content unavailable"
-                            : "Review not published yet"
-                    }
-                  >
-                    {item.state === "failed"
-                      ? "This request failed before a complete review was published. The failure information above explains the recorded cause."
-                      : item.state === "superseded"
-                        ? "This request was replaced before publication. Select a later request from the history."
-                        : item.posted_at
-                          ? "The retained record does not contain a published review body. Check the pull request on GitHub."
-                          : item.state === "publishing"
-                            ? "The result is being delivered to GitHub. The reader will update when publication completes."
-                            : "The request is queued or still being reviewed. This page updates while you wait."}
-                  </Empty>
                 )}
                 <Collapsible
                   defaultIsOpen={false}
@@ -603,15 +628,17 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                                 request.id === item.id ? "page" : undefined
                               }
                             >
-                              {reviewPurposeLabel(request.purpose)} · Request #
-                              {request.id}
+                              <Text textWrap="wrap" wordBreak="break-word">
+                                {reviewPurposeLabel(request.purpose)} · Request #
+                                {request.id}
+                              </Text>
                             </Link>
-                            <Text color="secondary" type="supporting">
+                            <Text color="secondary" type="supporting" textWrap="wrap">
                               <time dateTime={request.started_at}>
                                 {time(request.started_at)}
                               </time>
                             </Text>
-                            <Text color="secondary" type="supporting">
+                            <Text color="secondary" type="supporting" textWrap="wrap">
                               <Code>{request.head_sha.slice(0, 10)}</Code>
                               {request.previous_head_sha === null
                                 ? " · First request"
@@ -710,7 +737,7 @@ function RunDetails({ item }: { item: HistoryItem }) {
             ? " · under a second"
             : ` · ${duration(elapsed)}`}
       </MetadataListItem>
-      <MetadataListItem label="Worker attempts">
+      <MetadataListItem label="Attempts for one job">
         {item.max_attempts === null
           ? "No durable job recorded"
           : `${item.attempt_count} of ${item.max_attempts}`}

@@ -82,6 +82,7 @@ export function ConfirmAction({
   onOpenChange,
   canConfirm = true,
   onError,
+  recovery = "Check the current status before trying again.",
 }: {
   label: string;
   path: string;
@@ -104,6 +105,7 @@ export function ConfirmAction({
   onOpenChange?: (open: boolean) => void;
   canConfirm?: boolean;
   onError?: (error: Error) => void;
+  recovery?: string;
 }) {
   const refresh = useTeamRefresh();
   const [open, setVisible] = useState(false);
@@ -115,12 +117,15 @@ export function ConfirmAction({
   const action = useMutation({
     // Never replay a confirmation when a connection or session returns.
     networkMode: "always",
+    retry: false,
     onError,
     mutationFn: () =>
-      write(path, method, {
-        ...body,
-        reason: reasonLabel ? reason.trim() : label,
-      }),
+      write(
+        path,
+        method,
+        { ...body, reason: reasonLabel ? reason.trim() : label },
+        AbortSignal.timeout(30_000),
+      ),
     onSuccess: async () => {
       setOpen(false);
       await refresh();
@@ -177,12 +182,15 @@ export function ConfirmAction({
             />
           ) : null}
 
-          {action.isError ? (
+          {uncertain ? (
+            <Banner
+              status="warning"
+              title="Could not confirm the action."
+              description={`It may still complete. ${recovery}`}
+            />
+          ) : action.isError ? (
             <Text as="p" role="alert">
-              {action.error instanceof APIError
-                ? action.error.message
-                : "Could not confirm the action."}
-              {uncertain && " Check the current state. Cancel and reopen to try again."}
+              {action.error.message}
             </Text>
           ) : null}
           <HStack gap={3} wrap="wrap" vAlign="center">
@@ -195,7 +203,7 @@ export function ConfirmAction({
             />
             <Button
               size={actionSize}
-              label={"Cancel"}
+              label={uncertain ? "Close" : "Cancel"}
               variant="secondary"
               type="button"
               isDisabled={action.isPending}

@@ -38,6 +38,9 @@ async function verify(browser, width) {
     { provider: "anthropic", model: "replacement" },
   ];
   const writes = [];
+  const repository = {
+    repository_id: 7, repository: "demo/payments", enabled: true, access: "available",
+  };
   await page.route("**/*", route => {
     const req = route.request();
     const url = new URL(req.url());
@@ -79,7 +82,16 @@ async function verify(browser, width) {
       writes.push(req.postDataJSON());
       return route.fulfill({ status: 409, json: { detail: "Reload the connection." } });
     }
+    if (api === "/api/access/repositories/7/disable" && req.method() === "POST") {
+      writes.push(req.postDataJSON());
+      repository.enabled = false;
+      return route.fulfill({ status: 504 });
+    }
     const data = {
+      "/api/access/repositories": {
+        capability: { configured: true, default_profile: "standard" }, items: [repository], next_after_id: null,
+      },
+      "/api/access/installations": { items: [], next_after_id: null },
       "/api/settings": settingsPage,
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
@@ -132,9 +144,27 @@ async function verify(browser, width) {
   await page.waitForFunction(() => !navigator.onLine);
   await click(pause.nth(1));
   await page.getByText(/Could not confirm the action/).waitFor();
+  assert(await btn("Close").isEnabled());
   await page.context().setOffline(false);
   await page.waitForFunction(() => navigator.onLine);
   assert.equal(writes.length, 0);
+
+  // The server applied this change even though the gateway timed out.
+  await page.goto("/access");
+  const disable = btn("Disable reviews");
+  await click(disable);
+  await click(disable.nth(1));
+  await btn("Enable reviews").waitFor();
+  assert(await btn("Refresh repositories").isEnabled());
+  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews" }]);
+  repository.profile = "latest-profile";
+  await click(btn("Refresh repositories"));
+  await page.getByText(/latest-profile/).waitFor();
+  await click(btn("Enable reviews"));
+  repository.profile = "concurrent-change";
+  await click(btn("Refresh repositories"));
+  await page.getByText(/concurrent-change/).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: /Profile/ }).inputValue(), "latest-profile");
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   for (const [url, label, endpoint] of [

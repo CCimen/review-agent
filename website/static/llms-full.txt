@@ -2518,6 +2518,12 @@ stored state. GitHub's removal API does not accept installation tokens, so the
 console links to GitHub instead
 ([modifying installed Apps](https://docs.github.com/en/apps/using-github-apps/reviewing-and-modifying-installed-github-apps)).
 
+When you confirm **Enable reviews** or **Disable reviews**, the console waits
+up to 30 seconds for a response. The change can still complete on the server
+after a timeout. The console checks the repository list again without
+resending the change. Choose **Refresh repositories** to check for a later
+update before trying again.
+
 ### Repository requests and ownership
 
 Each repository has at most one owning team. Unassigned repositories are visible

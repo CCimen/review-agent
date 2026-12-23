@@ -104,9 +104,12 @@ function connectionLabel(connection: ModelConnection) {
   return `${connection.name} (#${connection.id}) · revision ${connection.revision}`;
 }
 
+function parallelJobs(count: number) {
+  return `${count} parallel job${count === 1 ? "" : "s"}`;
+}
+
 function connectionStatus(connection: ModelConnection) {
-  const jobs = connection.max_concurrency;
-  return `${connection.state.replaceAll("_", " ")} · ${jobs} parallel job${jobs === 1 ? "" : "s"}`;
+  return `${connection.state.replaceAll("_", " ")} · ${parallelJobs(connection.max_concurrency)}`;
 }
 
 function Comparison({
@@ -377,7 +380,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
     !invalidModel &&
     !invalidEffort &&
     !invalidConnection;
-  return (
+  const form = (
     <Form
       onSubmit={(event) => {
         event.preventDefault();
@@ -617,6 +620,23 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
       </HStack>
     </Form>
   );
+  return (
+    <>
+      <PolicySummary policy={saved} />
+      <Collapsible
+        defaultIsOpen={false}
+        trigger={
+          <HStack minHeight={44} vAlign="center">
+            Change the team's model policy
+          </HStack>
+        }
+      >
+        <VStack gap={4} maxWidth={700} paddingBlock={3}>
+          {form}
+        </VStack>
+      </Collapsible>
+    </>
+  );
 }
 
 export function TeamModels({
@@ -665,65 +685,59 @@ export function TeamModels({
         />
       )}
       <Freshness query={query} />
-      {policy ? (
-        <>
-          <MetadataList
-            orientation="horizontal"
-            columns="multi"
-            label={{ position: "top" }}
-          >
-            <MetadataListItem label="Connection">
-              <Link
-                to={`/model-connections/${policy.connection.id}?team_id=${team.id}`}
-              >
-                {policy.connection.name}
-              </Link>{" "}
-              · {policy.connection.team_id ? "Dedicated" : "Shared"}
-            </MetadataListItem>
-            <MetadataListItem label="Model">
-              {modelLabel({
-                provider: policy.effective_provider,
-                model: policy.effective_model,
-              })}
-            </MetadataListItem>
-            <MetadataListItem label="Reasoning">
-              {effortLabel(policy.effective_reasoning_effort)}
-            </MetadataListItem>
-            <MetadataListItem label="Team capacity">
-              {policy.max_concurrency} parallel jobs across connections
-            </MetadataListItem>
-            <MetadataListItem label="Connection capacity">
-              {policy.connection.max_concurrency} parallel jobs shared by its
-              teams
-            </MetadataListItem>
-            <MetadataListItem label="Source">
-              {policy.provider === null
-                ? "Inherited from the deployment model"
-                : "Team model policy"}
-            </MetadataListItem>
-          </MetadataList>
-          {policy.connection.state !== "enabled" ? (
-            <Text as="p">
-              This connection is paused or needs attention. Open the connection
-              to check its status.
-            </Text>
-          ) : null}
-          {maintain ? (
-            <Collapsible
-              defaultIsOpen={false}
-              trigger={
-                <HStack minHeight={44} vAlign="center">
-                  Change the team's model policy
-                </HStack>
-              }
-            >
-              <VStack gap={4} maxWidth={700} paddingBlock={3}>
-                <TeamModelEditor policy={policy} />
-              </VStack>
-            </Collapsible>
-          ) : null}
-        </>
-      ) : null}
+      {policy &&
+        (maintain ? (
+          <TeamModelEditor policy={policy} />
+        ) : (
+          <PolicySummary policy={policy} />
+        ))}
     </VStack>
+  );
+}
+
+function PolicySummary({ policy }: { policy: ModelPolicy }) {
+  return (
+    <>
+      <MetadataList
+        orientation="horizontal"
+        columns="multi"
+        label={{ position: "top" }}
+      >
+        <MetadataListItem label="Connection">
+          <Link
+            to={`/model-connections/${policy.connection.id}?team_id=${policy.team_id}`}
+          >
+            {policy.connection.name}
+          </Link>{" "}
+          · {policy.connection.team_id ? "Dedicated" : "Shared"}
+        </MetadataListItem>
+        <MetadataListItem label="Model">
+          {modelLabel({
+            provider: policy.effective_provider,
+            model: policy.effective_model,
+          })}
+        </MetadataListItem>
+        <MetadataListItem label="Reasoning">
+          {effortLabel(policy.effective_reasoning_effort)}
+        </MetadataListItem>
+        <MetadataListItem label="Team capacity">
+          {parallelJobs(policy.max_concurrency)} across connections
+        </MetadataListItem>
+        <MetadataListItem label="Connection capacity">
+          {parallelJobs(policy.connection.max_concurrency)} shared by its teams
+        </MetadataListItem>
+        <MetadataListItem label="Source">
+          {policy.provider === null
+            ? "Inherited from the deployment model"
+            : "Team model policy"}
+        </MetadataListItem>
+      </MetadataList>
+      {policy.connection.state !== "enabled" ? (
+        <Text as="p">
+          This connection is paused or needs attention. Open the connection
+          to check its status.
+        </Text>
+      ) : null}
+    </>
   );
 }

@@ -1484,3 +1484,18 @@ test("new model choices prefer the last choice, then a verified account, then th
   assert.equal(nextModelProvider([], [anthropic, codex]), "openai-codex");
   assert.equal(nextModelProvider([{ provider: "anthropic" }], codexOnly), "anthropic");
 });
+
+test("team capacity uses the newest revision of the assigned connection", async () => {
+  const { TeamModels } = await server.ssrLoadModule("/src/teamModels.tsx");
+  const older = { id: 1, name: "Shared", state: "enabled", allowed_routes: [], revision: 3, max_concurrency: 4 };
+  const newer = { ...older, revision: 4, max_concurrency: 1 };
+  const other = { ...older, id: 2, name: "Dedicated", revision: 5, max_concurrency: 8 };
+  for (const [connection, listed] of [[older, newer], [newer, older]]) {
+    const policy = { team_id: 1, connection, max_concurrency: 2, effective_provider: "openai-codex", effective_model: "test" };
+    const html = renderConsolePage(createElement(TeamModels, { team: { id: 1 }, maintain: true }), [
+      [scopedKey(["team-model-policy", 1], "owner"), policy],
+      [scopedKey(["model-connections", "team-options", 1, 0], "owner"), { items: [other, listed] }],
+    ]);
+    assert.match(textContent(html), /1 parallel job shared by its teams/);
+  }
+});

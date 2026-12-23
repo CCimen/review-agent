@@ -25,7 +25,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.base import RequestResponseEndpoint
+from starlette.datastructures import MutableHeaders
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -165,26 +165,37 @@ def create_app(
     )
     router = APIRouter(dependencies=[Depends(auth.current_user)])
 
-    async def response_headers(
-        request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        if (
-            request.method not in ("GET", "HEAD", "OPTIONS")
-            and request.headers.get("origin") != auth.origin
-            and not request.url.path.startswith("/scim/v2/")
-        ):
-            response = JSONResponse(
-                status_code=403, content={"detail": "Request origin is not allowed"}
-            )
-        else:
-            response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
-        return response
+    def response_headers(app: ASGIApp) -> ASGIApp:
+        async def middleware(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] != "http":
+                await app(scope, receive, send)
+                return
+
+            async def send_with_headers(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    headers = MutableHeaders(scope=message)
+                    headers["Cache-Control"] = "no-store"
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["Content-Security-Policy"] = (
+                        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+                    )
+                await send(message)
+
+            request = Request(scope)
+            if (
+                request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.headers.get("origin") != auth.origin
+                and not request.url.path.startswith("/scim/v2/")
+            ):
+                response = JSONResponse(
+                    status_code=403, content={"detail": "Request origin is not allowed"}
+                )
+                await response(scope, receive, send_with_headers)
+                return
+            await app(scope, receive, send_with_headers)
+
+        return middleware
 
     def database_unavailable(_request: Request, _error: Exception) -> JSONResponse:
         if _request.url.path.startswith("/scim/v2/"):
@@ -407,7 +418,7 @@ def create_app(
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=[auth.hostname, "127.0.0.1", "localhost"]
     )
-    app.middleware("http")(response_headers)
+    app.add_middleware(response_headers)
     app.add_exception_handler(PostgreSQLRuntimeError, database_unavailable)
     app.add_exception_handler(SQLAlchemyError, database_unavailable)
     app.add_exception_handler(RequestValidationError, invalid_request)

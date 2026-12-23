@@ -521,8 +521,10 @@ class RegistrationAPITests(unittest.TestCase):
                     now() - interval '2 minutes', now() + interval '28 minutes'
                 FROM generate_series(1, 1000) AS value
             """)
-        response = self.client.post(
-            "/api/auth/register", json={"email": "new@example.org"}
-        )
+        with self.assertLogs("review_agent.console.registration", level="WARNING") as logs:
+            response = self.client.post(
+                "/api/auth/register", json={"email": "new@example.org"}
+            )
+        self.assertNotIn("new@example.org", " ".join(logs.output))
         self.assertEqual(response.status_code, 202, response.text)
         self.smtp.assert_not_called()

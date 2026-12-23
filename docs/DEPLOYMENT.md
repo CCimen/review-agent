@@ -407,6 +407,13 @@ overlay, hostname, and post-upgrade version check. The Compose and Dokploy
 procedures below cover every installed service, including `review-admin` and
 the other overlay services; the Helm chart deploys the main runtime only.
 
+If you use [Dokploy container state](ADMIN_PANEL.md#dokploy-container-state),
+check `REVIEW_AGENT_DOKPLOY_URL` before upgrading `review-admin`. A remote HTTP
+origin now prevents the service from starting. Use an HTTPS origin unless the
+host is `localhost`, `127.0.0.1` or `[::1]`. To disable this optional integration,
+clear `REVIEW_AGENT_DOKPLOY_URL`, `REVIEW_AGENT_DOKPLOY_API_KEY` and
+`REVIEW_AGENT_DOKPLOY_COMPOSE_ID` before the upgrade.
+
 The review worker requires the private GitHub gateway at startup, even when
 documentation review is disabled. In Compose, its `REVIEW_AGENT_GITHUB_GATEWAY_URL`
 is `http://review-github-gateway:8646` and it is attached to

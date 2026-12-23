@@ -43,8 +43,8 @@ spec:
           initialDelaySeconds: 5
           periodSeconds: 10
         livenessProbe:
-          httpGet:
-            path: /health
+          # At capacity even /health returns 503. Leave traffic checks to /ready.
+          tcpSocket:
             port: http
           initialDelaySeconds: 10
           periodSeconds: 30

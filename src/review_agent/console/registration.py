@@ -135,6 +135,7 @@ async def _reserve_registration(session: AsyncSession, email: str) -> str | None
     if (recent or 0) >= REGISTRATION_REQUESTS_PER_MINUTE or (
         pending is None and (total or 0) >= REGISTRATION_MAX_PENDING
     ):
+        logging.getLogger(__name__).warning("Registration email suppressed by the global request limit")
         return None
     token = secrets.token_urlsafe(32)
     if pending is None:

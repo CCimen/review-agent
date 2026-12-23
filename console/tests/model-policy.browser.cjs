@@ -276,7 +276,11 @@ async function verify(browser, width) {
   }, { times: 1 });
   await click(disable.nth(1));
   await stalled;
-  if (touch) await page.evaluate(() => window.expire[30_000]());
+  if (touch) {
+    await btn("Saving…").waitFor();
+    assert(await disable.isDisabled());
+    await page.evaluate(() => window.expire[30_000]());
+  }
   await page.getByText(/It may still complete/).waitFor();
   await page.getByText("Could not confirm the action.").waitFor();
   await click(btn("Close"));

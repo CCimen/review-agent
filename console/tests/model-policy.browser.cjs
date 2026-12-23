@@ -150,33 +150,41 @@ async function verify(browser, width) {
   assert.equal(writes.length, 0);
 
   const approval = btn("Approve repository");
-  const detail = touch ? "GitHub App credentials are not configured for approval" : "Upstream timed out";
   await page.route("**/api/repository-requests?*", r => r.fulfill({ json: {
     pending: 1, items: [{ id: 8, team_id: 1, team_name: team.name, status: "pending",
       repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" }],
   } }));
-  let attempts = 0;
-  await page.route("**/8/approve", r => {
-    attempts++;
-    const headers = touch ? { "Review-Agent-Write-Status": "not-started" } : {};
-    return r.fulfill({ status: touch ? 503 : 504, headers, json: { detail } });
-  });
   await page.goto("/repository-requests");
-  await click(approval);
-  await click(approval.nth(1));
-  await page.getByText(detail).waitFor();
-  await page.getByText(touch ? /The action did not start/ : /It may still complete/).waitFor();
-  if (touch) assert.equal(await page.getByText(/It may still complete/).count(), 0);
-  assert(await approval.nth(1).isDisabled());
-  assert.equal(attempts, 1);
+  for (const [status, detail, refused] of [
+    [503, "GitHub App credentials are not configured for approval", true],
+    [502, "GitHub could not verify this repository. Check its current name and App grant", true],
+    [504, "Upstream timed out", false],
+  ]) {
+    const headers = refused ? { "Review-Agent-Write-Status": "not-started" } : {};
+    let attempts = 0;
+    await page.route("**/8/approve", r => {
+      attempts++;
+      return r.fulfill({ status, headers, json: { detail } });
+    });
+    await click(approval);
+    await click(approval.nth(1));
+    await page.getByText(detail).waitFor();
+    await page.getByText(refused ? /The action did not start/ : /It may still complete/).waitFor();
+    if (refused) assert.equal(await page.getByText(/It may still complete/).count(), 0);
+    assert(await approval.nth(1).isDisabled());
+    await click(btn("Close"));
+    await page.unroute("**/8/approve");
+    assert.equal(attempts, 1);
+  }
 
-  // Hold a real fetch open until the confirmation deadline fires.
+  // Hold real fetches open until their confirmation and read deadlines fire.
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
+    window.expire = {};
     AbortSignal.timeout = ms => {
-      if (ms !== 30_000) return timeout(ms);
+      if (ms !== 30_000 && ms !== 15_000) return timeout(ms);
       const timer = new AbortController();
-      window.expireWrite = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
+      window.expire[ms] = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
       return timer.signal;
     };
   });
@@ -187,7 +195,7 @@ async function verify(browser, width) {
   await click(disable);
   await click(disable.nth(1));
   await stalled;
-  if (touch) await page.evaluate(() => window.expireWrite());
+  if (touch) await page.evaluate(() => window.expire[30_000]());
   await page.getByText(/It may still complete/).waitFor();
   await page.getByText("Could not confirm the action.").waitFor();
   await click(btn("Close"));
@@ -206,22 +214,23 @@ async function verify(browser, width) {
   const profile = page.getByRole("textbox", { name: /Profile/ });
   const enable = btn("Enable reviews").nth(1);
   await profile.fill("edited");
+  const compact = page.getByText(/^GitHub access available/);
+  const wide = page.getByText("Provider access", { exact: true });
   await page.setViewportSize({ width: touch ? 1440 : 390, height: 850 });
+  await (touch ? wide : compact).waitFor();
   assert.equal(await profile.inputValue(), "edited");
   await page.setViewportSize({ width, height: 850 });
+  await (touch ? compact : wide).waitFor();
+  assert.equal(await profile.inputValue(), "edited");
   const list = "**/api/access/repositories?*";
   const refresh = page.waitForRequest(list);
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  await page.route(list, async route => {
-    await held;
-    await route.fulfill({ status: 503 });
-  }, { times: 2 });
+  let reads = 0;
+  await page.route(list, route => ++reads === 1 ? undefined : route.fulfill({ status: 503 }), { times: 2 });
   await click(btn("Refresh repositories"));
   await refresh;
   await btn("Refresh repositories").and(page.locator(":disabled")).waitFor();
   assert(await enable.isDisabled());
-  release();
+  await page.evaluate(() => window.expire[15_000]());
   await btn("Retry").waitFor();
   assert(await enable.isDisabled());
   await click(btn("Retry"));

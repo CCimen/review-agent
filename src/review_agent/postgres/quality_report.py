@@ -253,15 +253,6 @@ def build_report(
     actionable_rows = tuple(
         item for item in triage_rows if str(item[0]) == "actionable"
     )
-    finding_state = base_reporting.finding_stats(
-        connection,
-        scope=scope,
-        repository=repository,
-        expiring_at=window_ended_at,
-        expiring_within_days=0,
-        purpose=purpose,
-        now=window_ended_at,
-    )
     finding_totals = connection.execute(
         sql.SQL("""
         WITH scoped_identities AS (
@@ -273,26 +264,27 @@ def build_report(
               AND (%s::text IS NULL OR lower(repository.full_name) = lower(%s::text))
         ), latest_occurrence AS (
             SELECT DISTINCT ON (occurrence.finding_id)
-                   occurrence.finding_id, occurrence.context_hash
+                   occurrence.finding_id, occurrence.review_run_id, occurrence.context_hash
             FROM review_agent.finding_occurrences AS occurrence
             JOIN scoped_identities AS identity
               ON identity.id = occurrence.finding_id
+            WHERE occurrence.observed_at < %s
             ORDER BY occurrence.finding_id, occurrence.observed_at DESC,
                      occurrence.id DESC
         ), latest_decision AS (
             SELECT DISTINCT ON (decision.finding_id)
-                   decision.finding_id, decision.decision,
+                   decision.id, decision.finding_id, decision.decision,
                    decision.context_hash, decision.expires_at
             FROM review_agent.finding_decisions AS decision
             JOIN scoped_identities AS identity
               ON identity.id = decision.finding_id
+            WHERE decision.created_at < %s
             ORDER BY decision.finding_id, decision.id DESC
         )
         SELECT
+            count(*) FILTER (WHERE {matches_occurrence})::integer,
             count(*) FILTER (
-                WHERE decision.decision = ANY(%s::text[])
-                  AND decision.expires_at > %s
-                  AND decision.context_hash <> occurrence.context_hash
+                WHERE decision.context_hash <> occurrence.context_hash
             )::integer,
             (
                 SELECT count(*)::integer
@@ -310,17 +302,25 @@ def build_report(
                   )
             )
         FROM latest_occurrence AS occurrence
-        LEFT JOIN latest_decision AS decision
+        JOIN latest_decision AS decision
           ON decision.finding_id = occurrence.finding_id
-        """).format(repositories=repository_source(scope), purpose=sql.Literal(purpose.value)),
+        WHERE decision.decision = ANY(%s::text[])
+          AND decision.expires_at > %s
+        """).format(
+            repositories=repository_source(scope),
+            purpose=sql.Literal(purpose.value),
+            matches_occurrence=sql.SQL(base_reporting.SUPPRESSION_MATCHES_OCCURRENCE_SQL),
+        ),
         (
             repository,
             repository,
-            list(_SUPPRESSIVE_DECISIONS),
+            window_ended_at,
             window_ended_at,
             window_started_at,
             window_ended_at,
             list(_SUPPRESSIVE_DECISIONS),
+            list(_SUPPRESSIVE_DECISIONS),
+            window_ended_at,
         ),
     ).fetchone()
     if finding_totals is None:
@@ -474,9 +474,9 @@ def build_report(
             RankedCount(value=str(item[1]), count=int(item[2]))
             for item in actionable_rows
         ),
-        active_suppressions=finding_state.active_suppressions,
-        suppressions_invalidated_by_context=int(finding_totals[0]),
-        repeat_findings_after_suppressive_decision=int(finding_totals[1]),
+        active_suppressions=int(finding_totals[0]),
+        suppressions_invalidated_by_context=int(finding_totals[1]),
+        repeat_findings_after_suppressive_decision=int(finding_totals[2]),
         noisy_rule_ids=tuple(
             RankedCount(value=str(item[0]), count=int(item[1])) for item in noisy_rows
         ),

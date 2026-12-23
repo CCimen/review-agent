@@ -899,7 +899,9 @@ class ToolContractTests(unittest.TestCase):
             ) as load_page,
         ):
             result = json.loads(
-                source_tools.pr_files.__wrapped__({"run_id": 41})
+                source_tools.pr_files.__wrapped__(
+                    {"run_id": 41, "changed_only": False, "cursor": "a.py "}
+                )
             )
             rejected = json.loads(
                 source_tools.pr_files.__wrapped__(
@@ -911,6 +913,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["path"], "src/app.py")
         self.assertIn("diff_state must be", rejected["error"])
         self.assertEqual(load_page.call_count, 1)
+        self.assertEqual(load_page.call_args.kwargs["cursor"], "a.py ")
 
     def test_pr_diff_falls_back_when_the_whole_diff_is_unavailable(self) -> None:
         pull = {

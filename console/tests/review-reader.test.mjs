@@ -155,6 +155,7 @@ test("custom usage dates replace a rolling period and include the last UTC day",
     [scopedKey(["usage", query], "owner"), report],
   ], `/usage?${range}`);
   assert.match(html, /example\/api/);
+  assert.match(html, /2 requests have no recorded user/);
 });
 
 test("admin usage keeps totals across pages, unknown tokens and repository drilldown", () => {
@@ -163,13 +164,15 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
     const url = anchor.match(/href="([^"]+)"/)[1].replaceAll("&amp;", "&");
     return new URL(url, "https://console.invalid");
   };
-  const params = "days=7&dimension=repository&sort=requests&search=&offset=25&limit=25";
+  const params = "days=7&dimension=repository&sort=total_tokens&search=&offset=25&limit=25&requester=alice";
+  const known = { requester_count: 1, unknown_requester_requests: 0 };
+  const row = { ...usage.items[0], ...known };
+  const ranked = { ...usage, sort: "total_tokens", totals: { ...usage.totals, ...known }, items: [row] };
   for (const role of ["owner", "admin"]) {
     const html = renderConsolePage(createElement(UsagePage), [
-      [scopedKey(["usage", params], role), usage],
-    ], "/usage?days=7&offset=25", role);
+      [scopedKey(["usage", params], role), ranked],
+    ], "/usage?days=7&offset=25&requester=alice&sort=total_tokens", role);
     assert.match(html, /Tokens reported for 100 of 150 started attempts/);
-    assert.match(html, /2 requests have no recorded user/);
     assert.match(html, /Not recorded/);
     assert.match(html, /0 of 1 attempts/);
     assert.match(html, /26–26 of 26 repositories/);
@@ -180,12 +183,17 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
     assert.equal(link.pathname, "/usage");
     assert.deepEqual(Object.fromEntries(link.searchParams), {
       dimension: "requester", repository: "example/api", days: "7",
+      requester: "alice", sort: "total_tokens",
     });
-    const query = "days=7&dimension=requester&sort=requests&search=&offset=0&limit=25&repository=example%2Fapi";
+    const query = "days=7&dimension=requester&sort=total_tokens&search=&offset=0&limit=25&repository=example%2Fapi&requester=alice";
     const report = renderConsolePage(createElement(UsagePage), [
-      [scopedKey(["usage", query], role), { ...usage, dimension: "requester" }],
+      [scopedKey(["usage", query], role), {
+        ...ranked, dimension: "requester", totals: { ...row, groups: 1 },
+        items: [{ ...row, key: "user:alice", label: "alice", repository: null, requester: "alice" }],
+      }],
     ], link.pathname + link.search, role);
-    const history = href(elements(report, "a").find((a) => a.includes('href="/history?')));
+    const history = href(elements(report, "a").find((a) => textContent(a).includes("all requesters")));
+    assert.equal(history.pathname, "/history");
     assert.deepEqual(Object.fromEntries(history.searchParams), {
       repository: "example/api", start: usage.window_start, end: usage.window_end,
     });

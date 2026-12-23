@@ -4,7 +4,9 @@ This screen preserves the accepted Astryx Neutral design in light and dark
 modes. It uses illustrative pull requests and has no API connection.
 Search, team and status filtering, theme switching, and navigation collapse are
 interactive. Activity is the only preview destination.
-Clearing filters keeps the selected team workspace.
+Search accepts a PR number with or without `#`. Clearing filters keeps the
+selected team workspace and returns focus to search. On narrow screens the
+request list keeps the status, model connection and update time visible.
 
 From the repository root:
 
@@ -24,12 +26,11 @@ surfaces, a compact sidebar, visible team context, and a table that keeps review
 requests easy to scan. Astryx owns controls, spacing, typography, focus behavior,
 and the responsive navigation drawer. Figtree fonts are served locally.
 
-The content stays aligned to the rail and stops growing at 1440 CSS pixels so
-statuses remain near their pull requests on large displays. The columns require
-960 CSS pixels together; the table scrolls horizontally by keyboard or touch
-when its available space is narrower. Empty results
-use Astryx's announced empty state outside that region so the recovery action
-does not inherit the table's minimum width.
+The content stays aligned with the rail and stops growing at 1440 CSS pixels.
+With less than 960 CSS pixels available in the results panel, an Astryx list
+shows each request's title, repository, PR number, status, model and update time.
+The table returns as the panel widens. Empty results use Astryx's announced
+empty state with a clear action that remains within the viewport.
 
 Both entry points import `@astryxdesign/theme-neutral/built` and its
 shared `src/theme.css` import entry (reset, Core, then Neutral). The pinned upstream package owns all theme tokens, component

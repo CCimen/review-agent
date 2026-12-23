@@ -6,8 +6,9 @@ import { VStack } from "@astryxdesign/core/Layout";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useContext, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { useBeforeUnload, useBlocker } from "react-router-dom";
+import { useBeforeUnload, useBlocker, useParams } from "react-router-dom";
 import { SignOutGuard } from "./console";
+import { teamIdFromPath, teamTab } from "./scope";
 
 export function UnsavedChanges({
   title,
@@ -26,11 +27,18 @@ export function UnsavedChanges({
       signOutGuard.current = null;
     };
   }, [signOutGuard]);
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      currentLocation.pathname !== nextLocation.pathname ||
-      currentLocation.search !== nextLocation.search,
-  );
+  const { teamId } = useParams();
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (currentLocation.pathname !== nextLocation.pathname) return true;
+    const current = new URLSearchParams(currentLocation.search);
+    const next = new URLSearchParams(nextLocation.search);
+    // The router also renders team tabs on /teams/1/, where scope uses team_id.
+    if (teamId && teamTab(current) !== teamTab(next)) return true;
+    return (
+      !teamIdFromPath(currentLocation.pathname) &&
+      current.get("team_id") !== next.get("team_id")
+    );
+  });
   useBeforeUnload((event) => {
     event.preventDefault();
     event.returnValue = true;

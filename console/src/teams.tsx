@@ -39,6 +39,7 @@ import {
   isAdmin,
   ScopedLink as Link,
   ScopedAnchor,
+  teamTab,
   useScope,
 } from "./scope";
 import { TeamModels } from "./teamModels";
@@ -1335,7 +1336,7 @@ export function RepositoryRequests({
 export function TeamDetail() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") ?? "repositories";
+  const tab = teamTab(params);
   const [editing, setEditing] = useState(false);
   const query = scope.teamQuery;
   useEffect(() => {

@@ -27,6 +27,7 @@ async function verify(browser, width) {
     effective_model: "example", effective_reasoning_effort: "high" };
   const puts = [];
   let logouts = 0;
+  const refreshSettings = Promise.withResolvers();
   const settingsPage = {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
     revision: 1, startup_loads: [], history: [],
@@ -58,12 +59,17 @@ async function verify(browser, width) {
         provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
     }
     if (api === "/api/settings" && req.method() === "PUT") {
-      const saved = req.postDataJSON().settings;
-      writes.push([saved.model_provider, saved.model, saved.repository_concurrency]);
+      const { settings: saved, expected_revision } = req.postDataJSON();
+      writes.push([saved.model_provider, saved.model, saved.repository_concurrency,
+        saved.active_job_limit, expected_revision]);
+      if (expected_revision !== settingsPage.revision)
+        return route.fulfill({ status: 409, json: { detail: "Settings changed" } });
       settingsPage.settings = saved;
       settingsPage.revision++;
       return route.fulfill({ json: { id: settingsPage.revision, settings: saved } });
     }
+    if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision === 2)
+      return refreshSettings.promise.then(() => route.fulfill({ json: settingsPage }));
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
       const { name, allowed_routes, expected_revision, max_concurrency } = req.postDataJSON();
       writes.push({ name, allowed_routes, expected_revision, max_concurrency });
@@ -103,11 +109,12 @@ async function verify(browser, width) {
   }
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
+  const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
   for (const [url, label, endpoint] of [
     ["/settings", "Save settings", "/api/settings"],
     ["/model-connections/1", "Save connection", "/api/model-connections/1"],
   ]) {
-    await page.goto(url);
+    await page.goto(url === "/settings" ? "/settings?days=30&team_id=1" : url);
     const editor = page.getByRole("button", { name: /Edit name, capacity/ });
     if (url !== "/settings") await click(editor);
     const provider = page.getByRole("combobox", { name: "Provider", exact: true });
@@ -117,7 +124,6 @@ async function verify(browser, width) {
     if (url === "/settings") {
       const one = page.getByRole("radio", { name: "One at a time (default)", exact: true });
       assert(await one.isChecked());
-      const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
       await jobs.fill("");
       await click(btn("Sign out"));
       const stay = btn("Keep editing");
@@ -160,9 +166,47 @@ async function verify(browser, width) {
     await click(submit);
     await result;
     if (url === "/settings") {
-      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2]]);
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 1]]);
       await page.getByText("Review settings saved.").waitFor();
       assert(await twoPerRepository.isChecked());
+
+      // Another owner saved while we were typing 1000 through the current value, 100.
+      await jobs.fill("");
+      await jobs.pressSequentially("100");
+      settingsPage.settings.active_job_limit = 200;
+      settingsPage.revision++;
+      settingsPage.history = [{ id: 3, reason: "Changed by another owner", created_at: new Date().toISOString() }];
+      refreshSettings.resolve();
+      await page.getByText("Changed by another owner").waitFor();
+      assert.equal(await jobs.inputValue(), "100");
+      assert(await page.getByText("Revision 2", { exact: true }).isVisible());
+      await jobs.press("0");
+      await click(submit);
+      await btn("Discard and reload").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 1000, 2]]);
+
+      // Console search normalizes parameter order but keeps the same editor.
+      await click(btn("Search"));
+      await click(page.getByRole("dialog").getByRole("button", { name: "Settings", exact: true }));
+      await page.waitForURL("/settings?team_id=1&days=30");
+      assert.equal(await jobs.inputValue(), "1000");
+      const users = page.getByRole("link", { name: "Users & roles" });
+      await click(users);
+      await click(btn("Keep editing"));
+      await guard.waitFor({ state: "hidden" });
+      if (!touch) await users.and(page.locator(":focus")).waitFor();
+      assert.equal(new URL(page.url()).pathname, "/settings");
+      const prompt = page.waitForEvent("dialog");
+      const reload = page.evaluate(() => location.reload());
+      const dialog = await prompt;
+      await dialog.dismiss();
+      await reload;
+      assert.equal(dialog.type(), "beforeunload");
+      assert.equal(await jobs.inputValue(), "1000");
+      await click(users);
+      await click(btn("Discard and leave"));
+      await page.waitForURL(/\/users/);
+      assert.equal(writes.length, 0);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");
@@ -324,7 +368,7 @@ async function verify(browser, width) {
   assert.equal(logouts, 1);
   assert.equal(puts.length, 2);
   assert.deepEqual(errors, []);
-  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, guarded logout");
+  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
   await page.close();
 }
 

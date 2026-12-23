@@ -982,12 +982,30 @@ test("navigation keeps team and reporting period while leaving page filters loca
   );
 });
 
-test("daily statistics label the UTC date of the published reviews", async () => {
-  const { day } = await server.ssrLoadModule("/src/ui.tsx");
-  const date = new Date("2026-09-03T00:00:00Z");
-  assert.equal(day("2026-09-03"), date.toLocaleDateString(undefined, {
-    month: "short", day: "numeric", timeZone: "UTC",
-  }));
+test("daily statistics label UTC publication days and exclude the ending midnight", async () => {
+  const { OverviewPage } = await server.ssrLoadModule("/src/overview.tsx");
+  const counts = {
+    requests: 1, published_reviews: 1, reviewed_prs: 1, failed_requests: 0,
+    median_publication_seconds: 1, p95_publication_seconds: 1, total_tokens: null,
+  };
+  for (const [start, end, expected] of [
+    ["2026-09-03T00:00:00Z", "2026-09-04T00:00:00Z", "1 of 1 days"],
+    ["2026-09-04T00:00:00Z", "2026-09-05T12:00:00Z", "1 of 2 days"],
+  ]) {
+    const params = new URLSearchParams({ start, end }).toString();
+    const html = renderConsolePage(createElement(OverviewPage), [
+      [scopedKey(["overview", params], "owner"), {
+        window_start: start, window_end: end, retained_since: "2026-09-01T00:00:00Z",
+        window: counts, lifetime: counts, recent_failure_reasons: [],
+        daily_publications: [{ date: start.slice(0, 10), published_reviews: 1 }],
+      }],
+    ], `/overview?${params}`);
+    const label = new Date(start).toLocaleDateString(undefined, {
+      month: "short", day: "numeric", timeZone: "UTC",
+    });
+    assert.equal(textContent(html).match(/\d+ of \d+ days/)?.[0], expected);
+    assert.ok(elements(html, "li").some((item) => textContent(item).includes(label)), label);
+  }
 });
 
 test("a membership revision cannot reuse the previous scope's cached review", async () => {

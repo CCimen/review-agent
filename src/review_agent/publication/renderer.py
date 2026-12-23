@@ -242,15 +242,21 @@ def inline_code(value: Any, *, maximum: int = 800) -> str:
     return f"`{safe_text(value, maximum=maximum)}`"
 
 
+def _display_path(path: str) -> str:
+    """Keep Markdown and the copied location reversible, including literal percent signs."""
+    if not path.isprintable() or path != " ".join(path.split()):
+        return urllib.parse.quote(path, safe="/")
+    return re.sub(r"[%&<>`\[\]]", lambda match: urllib.parse.quote(match[0]), path)
+
+
 def source_link(
     repository: str, head_sha: str, path: str, line: int | None = None
 ) -> str:
     repository_part = urllib.parse.quote(repository, safe="/")
     path_part = urllib.parse.quote(path, safe="/")
-    display_path = path_part if path != path.strip() else path
-    label = safe_source_label(
-        f"{display_path}:{line}" if line is not None else display_path, maximum=520
-    )
+    label = _display_path(path)
+    if line is not None:
+        label = f"{label}:{line}"
     anchor = f"#L{line}" if line is not None else ""
     return f"[`{label}`](https://github.com/{repository_part}/blob/{head_sha}/{path_part}{anchor})"
 
@@ -837,6 +843,8 @@ def render_fix_brief(
         "",
     ]
     for item in findings:
+        path = _display_path(item["path"])
+        location = "Location (percent-encoded path)" if path != item["path"] else "Location"
         fix_path = (
             "Candidate for an optional atomic GitHub suggestion; otherwise use "
             "this brief."
@@ -850,7 +858,7 @@ def render_fix_brief(
                     f"{severity_label(item['severity'])} - "
                     f"{safe_fenced_text(item['category'], maximum=80)}"
                 ),
-                f"Location: {safe_fenced_text(item['path'], maximum=500)}:{item['line']}",
+                f"{location}: {path}:{item['line']}",
                 f"Fix path: {fix_path}",
                 (
                     "Problem: "

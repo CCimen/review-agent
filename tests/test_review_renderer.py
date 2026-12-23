@@ -857,10 +857,25 @@ class ReviewRendererTests(unittest.TestCase):
         self.assertIn("`docs/a%5Db (draft).md:7`", link)
         self.assertIn("docs/a%5Db%20%28draft%29.md#L7", link)
 
-    def test_source_link_shows_a_trailing_space_in_the_label_and_url(self) -> None:
-        link = publication_renderer.source_link("org/repo", "a" * 40, "a.py ", 7)
-        self.assertIn("`a.py%20:7`", link)
-        self.assertIn("/a.py%20#L7", link)
+    def test_source_link_and_fix_brief_distinguish_sibling_paths(self) -> None:
+        paths = {
+            "a.py": "a.py",
+            "a.py ": "a.py%20",
+            "a.py%20": "a.py%2520",
+            "a\u200b.py": "a%E2%80%8B.py",
+            "a  b.py": "a%20%20b.py",
+        }
+        for path, label in paths.items():
+            with self.subTest(path=path):
+                rendered = publication_renderer.render_review(
+                    repository="org/repo", pr_number=1, head_sha="a" * 40,
+                    findings=[self.finding(path=path, line=7)], closed=[], still_present=[],
+                    partially_resolved=[], new_refs=[], not_checked_refs=[], coverage=self.coverage(),
+                ).markdown
+                self.assertIn(f"`{label}:7`", rendered)
+                self.assertIn(f"/{label}#L7", rendered)
+                prefix = "Location" if label == path else "Location (percent-encoded path)"
+                self.assertIn(f"{prefix}: {label}:7\n", rendered)
 
     def test_bidi_padding_cannot_hide_the_visible_path_suffix(self) -> None:
         label = publication_renderer.safe_source_label(

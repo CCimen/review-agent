@@ -29,6 +29,7 @@ from ..review import (
     runs as review_runs,
 )
 from ..domain.review import JsonObject, ReviewPurpose
+from ..domain.review_validation import ReviewValidationError
 from ..hermes.chat import HermesChatClient, HermesChatSettings
 from ..github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
 from ..github.gateway_client import ReviewGitHubGatewayClient
@@ -387,7 +388,12 @@ class ReviewWorker:
                 f"Review source unavailable: {exc.reason}",
                 retryable=True, code="source_unavailable", detail=exc.reason,
             )
-        except (GitHubGatewayRejected, ToolInputError, review_runs.ReviewRunError) as exc:
+        except (
+            GitHubGatewayRejected,
+            ToolInputError,
+            ReviewValidationError,
+            review_runs.ReviewRunError,
+        ) as exc:
             failure = ReviewTurnError(
                 f"Review preflight rejected: {exc}",
                 retryable=False, code="preflight_rejected",

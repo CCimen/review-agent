@@ -62,7 +62,7 @@ service = CodeGraphService(
 stage = service.work / "index"
 stage.mkdir()
 result = service._execute(
-    GraphIdentity(1, 2, 3),
+    GraphIdentity(1, 2, 3, proof="a" * 64),
     GraphSubject(1, "example/repository", "a" * 40, True, "none"),
     {"operation": "build", "changed_files": None, "database": str(stage / "graph.db")},
     timeout=120,

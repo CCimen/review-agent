@@ -132,6 +132,21 @@ class ModelConnectionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
+    def test_failed_connection_status_prevents_enable_and_reconcile(self) -> None:
+        managed = self.create_connection()
+        path = f"/api/model-connections/{managed['id']}"
+        self.control.managed_status.side_effect = HermesControlError("private response")
+        for action, extra in (("enabled", {"enabled": True}), ("reconcile", {})):
+            with self.subTest(action=action):
+                result = self.client.post(
+                    f"{path}/{action}",
+                    json={"expected_revision": managed["revision"], "reason": "Resume", **extra},
+                )
+                self.assertEqual(result.status_code, 502, result.text)
+                self.assertNotIn("private response", result.text)
+                self.assertEqual(result.headers.get("Review-Agent-Write-Status"), "not-started")
+                self.assertEqual(self.client.get(path).json()["revision"], managed["revision"])
+
     def test_connection_lists_hermes_models_without_restricting_choices(self) -> None:
         managed = self.create_connection()
         path = f"/api/model-connections/{managed['id']}"
@@ -524,6 +539,7 @@ class ModelConnectionTests(unittest.TestCase):
         )
         self.assertEqual(uncertain.status_code, 502, uncertain.text)
         self.assertNotIn("secret upstream", uncertain.text)
+        self.assertNotIn("Review-Agent-Write-Status", uncertain.headers)
         current = self.client.get(prefix).json()
         self.assertEqual(current["state"], "needs_attention")
         rejected = self.client.post(

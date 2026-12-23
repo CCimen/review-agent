@@ -132,22 +132,47 @@ async function verify(browser, width) {
   await click(btn("Cancel"));
   assert.equal(writes.length, 0);
 
+  // Hold real fetches open until their confirmation and read deadlines fire.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    window.expire = {};
+    AbortSignal.timeout = ms => {
+      if (![10_000, 15_000, 30_000].includes(ms)) return timeout(ms);
+      const timer = new AbortController();
+      window.expire[ms] = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
+      return timer.signal;
+    };
+  });
+
   // Only an outage before any conflict permits pausing without a preview.
   await page.goto("/model-connections/1");
-  const outage = Promise.withResolvers();
-  await page.route("**/pause-impact", async route => {
-    await outage.promise;
-    await route.fulfill({ status: 503 });
-  }, { times: 1 });
+  const outage = page.waitForRequest("**/pause-impact");
+  await page.route("**/pause-impact", () => {}, { times: 1 });
   await click(pause);
+  await outage;
   await page.getByText("Checking team assignments…").waitFor();
   assert(await pause.nth(1).isDisabled());
-  outage.resolve();
+  await page.evaluate(() => window.expire[10_000]());
   await page.getByText(/pause without a preview/).waitFor();
   assert(await pause.nth(1).isEnabled());
   await click(pause.nth(1));
   await page.getByText("Reload the connection.", { exact: true }).waitFor();
   assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
+
+  // A newer preview cannot authorize a pause against the older detail.
+  await page.goto("/model-connections/1");
+  await pause.waitFor();
+  const detail = page.waitForRequest("**/api/model-connections/1");
+  await page.route("**/api/model-connections/1", () => {}, { times: 1 });
+  await page.route("**/pause-impact", r => r.fulfill({
+    json: { revision: 3, team_names: ["New owner"], has_more: false },
+  }), { times: 1 });
+  await click(pause);
+  await detail;
+  await page.getByText("This connection changed. Reload it before pausing.").waitFor();
+  assert.equal(await page.getByText("New owner").count(), 0);
+  assert(await pause.nth(1).isDisabled());
+  assert.equal(writes.length, 0);
 
   // A failed preview must stay blocked while access is being rechecked.
   await page.goto("/model-connections/1");
@@ -237,17 +262,6 @@ async function verify(browser, width) {
     assert.equal(attempts, 1);
   }
 
-  // Hold real fetches open until their confirmation and read deadlines fire.
-  await page.addInitScript(() => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    window.expire = {};
-    AbortSignal.timeout = ms => {
-      if (ms !== 30_000 && ms !== 15_000) return timeout(ms);
-      const timer = new AbortController();
-      window.expire[ms] = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
-      return timer.signal;
-    };
-  });
   await page.goto("/access");
   const disable = btn("Disable reviews");
   const stalled = page.waitForRequest("**/7/disable");

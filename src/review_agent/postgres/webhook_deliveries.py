@@ -553,21 +553,72 @@ def claim_next_delivery(
     lease_owner: str,
     lease_duration: timedelta,
 ) -> WebhookDelivery | None:
-    """Claim one ready delivery with a single fenced ``SKIP LOCKED`` update."""
+    """Claim one delivery without overlapping live admissions for a review target."""
     _require_transaction(connection)
     owner = _actor(lease_owner, field="lease_owner")
     if lease_duration <= timedelta(0):
         raise WebhookDeliveryError("lease_duration must be positive")
+    # SKIP LOCKED alone lets another worker pass the first row before its
+    # processing lease is visible. Serialize only this short claim transaction.
+    # A separate READ COMMITTED statement sees the preceding claim's commit.
+    claim = connection.execute(
+        """
+        SELECT pg_advisory_xact_lock(hashtextextended('review-agent:webhook:claim', 0)),
+               EXISTS (
+                   SELECT 1 FROM review_agent.github_webhook_deliveries
+                   WHERE status = 'processing' AND lease_expires_at <= statement_timestamp()
+               )
+        """
+    ).fetchone()
+    # Fence expired workers before admitting the next request. A heartbeat
+    # may still be committing, so a timestamp alone cannot clear the barrier.
+    # SKIP LOCKED leaves those rows busy until a later claim or sweep.
+    if claim is not None and claim[1]:
+        recover_expired_deliveries(connection, limit=8, actor=owner, return_deliveries=False)
     with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
         row = cursor.execute(
             f"""
-            WITH candidate AS MATERIALIZED (
-                SELECT id
+            -- Compute one barrier per target group once, not one prefix scan
+            -- per candidate when the queue contains many requests for one PR.
+            WITH unresolved AS MATERIALIZED (
+                SELECT DISTINCT ON (provider_repository_id, review_purpose)
+                       provider_repository_id, review_purpose, available_at, id
                 FROM review_agent.github_webhook_deliveries
-                WHERE status = 'received'
+                WHERE status = 'received' AND command_category = 'review'
+                  AND pr_number IS NULL AND attempt_count < max_attempts
                   AND available_at <= statement_timestamp()
-                  AND attempt_count < max_attempts
-                ORDER BY available_at, id
+                ORDER BY provider_repository_id, review_purpose, available_at, id
+            ), candidate AS MATERIALIZED (
+                SELECT ready.id
+                FROM review_agent.github_webhook_deliveries AS ready
+                WHERE ready.status = 'received'
+                  AND ready.available_at <= statement_timestamp()
+                  AND ready.attempt_count < ready.max_attempts
+                  AND NOT EXISTS (
+                      SELECT 1 FROM review_agent.github_webhook_deliveries AS busy
+                      WHERE ready.command_category = 'review'
+                        AND busy.status = 'processing'
+                        AND busy.command_category = 'review'
+                        -- Superseded updates cannot admit or cancel work.
+                        -- A close must not wait for their leases to expire.
+                        AND busy.coalesced_by_delivery_id IS NULL
+                        AND busy.provider_repository_id = ready.provider_repository_id
+                        AND busy.review_purpose = ready.review_purpose
+                        -- Check reruns resolve the PR only at authorization.
+                        AND (busy.pr_number = ready.pr_number
+                             OR busy.pr_number IS NULL OR ready.pr_number IS NULL)
+                  )
+                  -- Let older unresolved reruns drain even under a steady
+                  -- stream of new requests for different PRs in this repo.
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unresolved AS earlier
+                      WHERE ready.command_category = 'review'
+                        AND ready.pr_number IS NOT NULL
+                        AND earlier.provider_repository_id = ready.provider_repository_id
+                        AND earlier.review_purpose = ready.review_purpose
+                        AND (earlier.available_at, earlier.id) < (ready.available_at, ready.id)
+                  )
+                ORDER BY ready.available_at, ready.id
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
             )
@@ -808,13 +859,15 @@ def recover_expired_deliveries(
     *,
     limit: int,
     actor: str,
+    return_deliveries: bool = True,
 ) -> tuple[WebhookDelivery, ...]:
     """Recover a bounded batch of expired leases without blocking live work."""
     _require_transaction(connection)
     row_limit = _integer(limit, field="limit", minimum=1)
     recovery_actor = _actor(actor, field="actor")
+    returning = f"RETURNING {_QUALIFIED_DELIVERY_COLUMNS}" if return_deliveries else ""
     with connection.cursor(row_factory=class_row(_DeliveryRow)) as cursor:
-        rows = cursor.execute(
+        cursor.execute(
             f"""
             WITH candidate AS MATERIALIZED (
                 SELECT id
@@ -861,10 +914,11 @@ def recover_expired_deliveries(
             WHERE delivery.id = candidate.id
               AND delivery.status = 'processing'
               AND delivery.lease_expires_at <= statement_timestamp()
-            RETURNING {_QUALIFIED_DELIVERY_COLUMNS}
+            {returning}
             """,
             (row_limit, recovery_actor, recovery_actor),
-        ).fetchall()
+        )
+        rows = cursor.fetchall() if return_deliveries else []
     return tuple(sorted((_delivery(row) for row in rows), key=lambda item: item.id))
 
 

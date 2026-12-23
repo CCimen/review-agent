@@ -184,13 +184,19 @@ On an open pull request, including a draft, an authorized user comments:
 /review
 ```
 
-Each `/review` after the previous run reaches a terminal state starts a new
-round (`Review 2`, ...), including a rerun of the same base and head. A second
-`/review` on the same pull request while a run is active is a duplicate.
-Pull requests in different repositories run concurrently; one repository runs
-one review at a time. Applying a native suggestion does not
-mark its finding resolved; run CI and post a new `/review`. Review mechanics are
-in [How reviews work](./HOW_REVIEWS_WORK.md).
+A new `/review` comment after the previous run finishes starts another round,
+even on the same base and head. While a run is active, new commands for the
+same pull request, purpose, revision and review configuration share that run.
+A request for changed inputs supersedes the older run for that purpose.
+Documentation reviews use `/review docs` and have a separate lifecycle.
+
+Each recorded comment remains bound to its original request. If redelivery
+would change the review subject, the worker reports `review_request_conflict`.
+Post a new comment to request a review of the current revision.
+
+Different repositories can run concurrently. Applying a native suggestion
+leaves its finding open. Run CI and post a new `/review`. See
+[How reviews work](./HOW_REVIEWS_WORK.md).
 
 ## Developer feedback
 

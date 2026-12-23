@@ -523,6 +523,69 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.github_webhook_deliveries WHERE status = 'received'").fetchone()[0], 1)
 
+    def test_close_cancels_documentation_while_superseded_update_is_still_reading(self) -> None:
+        self.enable_documentation()
+
+        def close_during_update() -> None:
+            closed = self.register("pull_request", self.documentation_event("closed"))
+            github = _GitHub()
+            github.state = "closed"
+            result = self.processor(github).process_next(lease_owner="close")
+            assert result is not None
+            self.assertEqual(result.delivery_id, closed)
+            self.assertEqual(result.reason, "documentation_pull_ineligible")
+
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            self.settle_documentation(self.register("pull_request", self.documentation_event()))
+            active = self.processor().process_next(lease_owner="original")
+            assert active is not None and active.run_id is not None and active.job_id is not None
+            self.settle_documentation(self.register("pull_request", self.documentation_event()))
+            github = _GitHub(before_pull=close_during_update)
+            github.head_sha = "c" * 40
+            late = self.processor(github).process_next(lease_owner="update")
+        self.assertEqual(late.reason if late else None, "documentation_coalesced")
+        with self.runtime.transaction() as connection:
+            run = postgres_review_runs.get_run(connection, active.run_id)
+            self.assertEqual(run.failure_code, "documentation_ineligible")
+            self.assertEqual(jobs.get_job(connection, active.job_id).status, jobs.ReviewJobStatus.FAILED)
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 1
+            )
+
+    def test_stale_close_cannot_cancel_active_documentation(self) -> None:
+        self.enable_documentation()
+        self.settle_documentation(self.register("pull_request", self.documentation_event()))
+        with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
+            active = self.processor().process_next(lease_owner="original")
+        assert active is not None and active.run_id is not None
+        github = _GitHub()
+        github.state = "closed"
+        authorize = ReviewGitHubGateway.authorize_review_delivery
+
+        def delayed_close(gateway: ReviewGitHubGateway, **lease: Any) -> object:
+            snapshot = authorize(gateway, **lease)
+            if reason == "documentation_coalesced":
+                self.register("pull_request", self.documentation_event("reopened"))
+            else:
+                with self.runtime.transaction() as connection:
+                    connection.execute(
+                        "UPDATE review_agent.github_webhook_deliveries "
+                        "SET lease_expires_at = last_heartbeat_at WHERE id = %s",
+                        (lease["delivery_id"],),
+                    )
+            return snapshot
+
+        for reason in ("documentation_coalesced", "delivery_lease_lost"):
+            self.register("pull_request", self.documentation_event("closed"))
+            with self.subTest(reason=reason), patch.object(
+                ReviewGitHubGateway, "authorize_review_delivery", delayed_close
+            ):
+                result = self.processor(github).process_next(lease_owner="late-close")
+                self.assertEqual(result.reason if result else None, reason)
+                with self.runtime.transaction() as connection:
+                    run = postgres_review_runs.get_run(connection, active.run_id)
+                self.assertEqual(run.status, "running")
+
     def publish_documentation(self) -> tuple[int, int]:
         from review_agent.domain.documentation_review import DocumentationOutcome
         from review_agent.postgres import documentation_reviews
@@ -1161,6 +1224,53 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 self.assertEqual(postgres_review_runs.find_request_config(connection, "github:issue-comment:6001"), frozen)
                 selected = postgres_review_runs.find_request_config(connection, "github:issue-comment:6002")
             self.assertEqual(review_contract.queued_contract(selected).model, "next-model")
+
+    def test_expired_review_yields_before_the_sweep_but_not_during_renewal(self) -> None:
+        self.enable_repository()
+        first = self.register("issue_comment", self.review_payload())
+        payload = self.review_payload()
+        payload["comment"] = {"id": 6002, "body": "/review", "author_association": "MEMBER"}
+        second = self.register("issue_comment", payload)
+        authorize = ReviewGitHubGateway.authorize_review_delivery
+
+        def delayed_review(gateway: ReviewGitHubGateway, **lease: Any) -> object:
+            snapshot = authorize(gateway, **lease)
+            if lease["delivery_id"] != first:
+                return snapshot
+            github = _GitHub()
+            github.head_sha = "c" * 40
+            other = self.processor(github)
+            self.assertIsNone(other.process_next(lease_owner="other"))
+            with self.runtime.transaction() as connection:
+                connection.execute(
+                    "UPDATE review_agent.github_webhook_deliveries "
+                    "SET lease_expires_at = last_heartbeat_at WHERE id = %s", (first,)
+                )
+            # Model the two versions visible during an uncommitted heartbeat.
+            # Only the writer sees the extended lease. It then rolls back.
+            with psycopg.connect(DSN) as writer, writer.transaction(force_rollback=True):
+                writer.execute(
+                    "UPDATE review_agent.github_webhook_deliveries "
+                    "SET lease_expires_at = statement_timestamp() + interval '5 minutes' "
+                    "WHERE id = %s", (first,)
+                )
+                self.assertIsNone(other.process_next(lease_owner="other"))
+            admitted = other.process_next(lease_owner="other")
+            assert admitted is not None
+            self.assertEqual((admitted.delivery_id, admitted.status), (second, "accepted"))
+            return snapshot
+
+        with (
+            patch.object(ReviewGitHubGateway, "authorize_review_delivery", delayed_review),
+            patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract),
+        ):
+            late = self.processor().process_next(lease_owner="slow")
+        self.assertEqual(late.reason if late else None, "delivery_lease_lost")
+        with self.runtime.transaction() as connection:
+            rows = connection.execute(
+                "SELECT trigger_comment_id, status FROM review_agent.review_runs"
+            ).fetchall()
+        self.assertEqual(rows, [(6002, "running")])
 
     def test_review_admission_expires_after_its_deadline(self) -> None:
         self.enable_repository()

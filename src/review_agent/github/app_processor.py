@@ -198,7 +198,6 @@ class WebhookDeliveryProcessor:
 
     def process_next(self, *, lease_owner: str) -> ProcessingResult | None:
         """Claim and resolve one ready delivery."""
-        actor = lease_owner
         with self._postgres.transaction() as connection:
             delivery = webhook_deliveries.claim_next_delivery(
                 connection,
@@ -208,6 +207,15 @@ class WebhookDeliveryProcessor:
         if delivery is None:
             return None
 
+        try:
+            return self._process_claimed(delivery, lease_owner)
+        except webhook_deliveries.DeliveryLeaseLost as exc:
+            return ProcessingResult(delivery.id, exc.current_delivery.status, "delivery_lease_lost")
+
+    def _process_claimed(
+        self, delivery: webhook_deliveries.WebhookDelivery, lease_owner: str
+    ) -> ProcessingResult:
+        actor = lease_owner
         try:
             if delivery.command_category is webhook_deliveries.CommandCategory.REVIEW:
                 return self._process_review(delivery, lease_owner, actor)
@@ -434,10 +442,27 @@ class WebhookDeliveryProcessor:
             authorized.state != "open" or authorized.draft is not False or not authorized.base_ref
         ):
             with self._postgres.transaction() as connection:
-                documentation_admissions.cancel_for_pull(connection,
-                    provider_repository_id=authorized.provider_repository_id, pr_number=authorized.pr_number,
-                    automatic_only=authorized.state == "open")
-            return self._finish(delivery, lease_owner, actor, webhook_deliveries.TerminalStatus.IGNORED, "documentation_pull_ineligible")
+                # Intake may have replaced this event during the provider read.
+                # Commit cancellation only if we still own this exact lease.
+                reason = "documentation_coalesced"
+                if webhook_deliveries.documentation_delivery_is_latest(connection, delivery):
+                    reason = "documentation_pull_ineligible"
+                    documentation_admissions.cancel_for_pull(
+                        connection,
+                        provider_repository_id=authorized.provider_repository_id,
+                        pr_number=authorized.pr_number,
+                        automatic_only=authorized.state == "open",
+                    )
+                finished = webhook_deliveries.finish_delivery(
+                    connection,
+                    delivery_id=delivery.id,
+                    lease_owner=lease_owner,
+                    lease_generation=delivery.lease_generation,
+                    status=webhook_deliveries.TerminalStatus.IGNORED,
+                    actor=actor,
+                    failure_code=reason,
+                )
+            return ProcessingResult(finished.id, finished.status, reason)
         try:
             contract = review_contract.load_packaged_contract(
                 self._config.profile,

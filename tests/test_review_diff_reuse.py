@@ -152,14 +152,34 @@ class ReviewDiffReuseTests(unittest.TestCase):
             run_id=91, job_id=7, lease_generation=3, path=paths[-1], blob_sha=f"{5:040x}"
         )
 
-    def test_a_page_over_the_session_result_budget_records_no_exposure(self) -> None:
+    def test_escaped_name_and_text_continue_below_the_minimum_request_size(self) -> None:
+        path = "\x01" * 200 + ".txt"
+        patch_text = "@@ -0,0 +1 @@\n+" + "\x01" * 2200
+        self.use_files({path: patch_text})
+        expected = f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n{patch_text}\n"
+        with tools.capacity.execution(tools.capacity.CapacityLimits(7000, 1000, 7000)):
+            self.assertIn("alone with path", self.read_batch([path])["error"])
+            self.record.assert_not_called()
+            text = ""
+            while len(text) < len(expected):
+                page = self.read(path, len(text))
+                self.assertTrue(page.get("diff"), page.get("error"))
+                evidence = self.record.call_args.args[2].page
+                self.assertEqual(evidence.start_char, len(text))
+                text += str(page["diff"])
+                self.assertEqual(evidence.end_char, len(text))
+                self.assertEqual(page["next_start_char"], len(text) if len(text) < len(expected) else None)
+        self.assertEqual(text, expected)
+        self.client.get_changed_files_page.assert_called_once()
+
+    def test_an_overview_over_the_session_result_budget_records_no_exposure(self) -> None:
         # The 1,000-character page fits the text page but not this session's
         # result budget once serialized with its metadata.
         limits = tools.capacity.CapacityLimits(
             result_max_chars=1_200, text_page_max_chars=1_000, response_max_chars=1_200
         )
         with tools.capacity.execution(limits):
-            page = self.read("a.py")
+            page = self.read("")
         self.assertIn("request a smaller page", str(page["error"]))
         self.record.assert_not_called()
 

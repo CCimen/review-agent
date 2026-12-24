@@ -247,7 +247,7 @@ class GraphCacheTests(unittest.TestCase):
 request = json.load(sys.stdin)
 database = pathlib.Path(request["database"])
 ended = pathlib.Path(__file__).with_name("review-ended")
-if request["operation"] == "build":
+if request["operation"] == "build" and not database.exists():
     database.write_text(json.dumps({"batches": []}))
 values = json.loads(database.read_text())
 if request["operation"] == "query":
@@ -255,6 +255,8 @@ if request["operation"] == "query":
 else:
     state = "disabled"
     if request["embeddings"] == "openai":
+        if (pathlib.Path(request["source"]) / "example.py").exists():
+            values["batches"].append("source still present")
         if not ended.exists():
             values["batches"].append("first")
             ended.touch()
@@ -280,6 +282,10 @@ else:
             service = CodeGraphService(root=root / "cache", gateway_url="http://gateway:8646",
                                        python=Path(sys.executable), runner=runner)
             service.client = client
+            # A previous build left an incomplete index in the disposable workspace.
+            stale = root / "cache" / "work" / "index" / "graph.db"
+            stale.parent.mkdir()
+            stale.write_text(json.dumps({"batches": ["stale"]}))
             request = {"identity": GraphIdentity(1, 2, 3).to_mapping(), "operation": "prepare", "pattern": "", "target": ""}
             query = {**request, "identity": GraphIdentity(2, 3, 1).to_mapping(),
                      "operation": "query", "pattern": "symbol", "target": "example"}

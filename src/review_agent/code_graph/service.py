@@ -71,10 +71,17 @@ class CodeGraphService:
         self._stopping = False
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.cache.mkdir(exist_ok=True)
-        # This directory contains only interrupted disposable work, never saved snapshots.
-        if self.work.exists():
-            shutil.rmtree(self.work)
-        (self.source / ".code-review-graph").mkdir(parents=True)
+        self._reset_work()
+
+    def _reset_work(self) -> None:
+        # Keep the source path for CRG queries, never the extracted checkout.
+        try:
+            if self.work.exists():
+                shutil.rmtree(self.work)
+        finally:
+            # Partial cleanup must still block embedding, but keep the query root.
+            if not self.work.is_symlink() and not self.source.is_symlink():
+                (self.source / ".code-review-graph").mkdir(parents=True, exist_ok=True)
 
     def _key(self, subject: GraphSubject) -> str:
         # CRG's node IDs include absolute source paths and vector identity includes
@@ -215,22 +222,24 @@ class CodeGraphService:
         if shutil.disk_usage(self.root).free < 2 * GRAPH_MAX_BYTES + SNAPSHOT_MAX_BYTES:
             raise GraphError("graph workspace has insufficient free space")
 
-    def _build(self, identity: GraphIdentity, subject: GraphSubject) -> None:
-        started = time.monotonic()
+    def _prepare_index(
+        self, identity: GraphIdentity, subject: GraphSubject, directory: Path, started: float,
+    ) -> dict[str, object] | None:
+        """Return a fresh index or one that still needs embeddings."""
         try:
-            if self.client.get_code_graph_subject(identity) != subject:
-                raise GraphError("graph authority changed")
-            directory = self.cache / self._key(subject)
+            # Only a saved, compatible graph may seed a later build.
+            if self.work.exists():
+                shutil.rmtree(self.work)
             self._evict(directory)
             manifest = self._manifest(subject)
             if manifest is not None and (
                 subject.embeddings == "none" or manifest.get("embedding_state") == "ready"
                 or manifest.get("embedding_attempt_run_id") == identity.run_id
             ):
-                return
+                return None
             if manifest is None:
                 stage = self.work / "index"
-                stage.mkdir(exist_ok=True)
+                stage.mkdir(parents=True)
                 previous = sorted(directory.parent.glob("*/manifest.json"), key=lambda path: path.parent.stat().st_mtime, reverse=True)
                 old_files: dict[str, str] | None = None
                 if previous:
@@ -247,8 +256,6 @@ class CodeGraphService:
                                 closing(sqlite3.connect(stage / "graph.db")) as staged,
                             ):
                                 saved.backup(staged)
-                if self.source.exists():
-                    shutil.rmtree(self.source)
                 self.source.mkdir()
                 snapshot = extract_snapshot(self.client.get_code_graph_archive(identity), self.source)
                 changed = None if old_files is None else sorted(
@@ -269,6 +276,20 @@ class CodeGraphService:
                 directory.mkdir(parents=True, exist_ok=True)
                 os.replace(stage / "graph.db", directory / "graph.db")
                 self._save_manifest(directory, manifest)
+            return manifest
+        finally:
+            # Embeddings read the saved graph, including on a later retry.
+            self._reset_work()
+
+    def _build(self, identity: GraphIdentity, subject: GraphSubject) -> None:
+        started = time.monotonic()
+        try:
+            if self.client.get_code_graph_subject(identity) != subject:
+                raise GraphError("graph authority changed")
+            directory = self.cache / self._key(subject)
+            manifest = self._prepare_index(identity, subject, directory, started)
+            if manifest is None:
+                return
             if subject.embeddings == "openai":
                 # Keep the authorized snapshot and committed vector batches even
                 # if the review ends. Every external request and later query is
@@ -291,16 +312,11 @@ class CodeGraphService:
             with self._state_lock:
                 self._failed.append((identity.run_id, self._key(subject)))
         finally:
-            # The source root remains for CRG's path validation; queries read saved graph rows.
-            try:
-                shutil.rmtree(self.work, ignore_errors=True)
-                (self.source / ".code-review-graph").mkdir(parents=True, exist_ok=True)
-            finally:
-                with self._state_lock:
-                    self._active = None
-                    self._active_identity = None
-                    self._slot.release()
-                    self._start_next()
+            with self._state_lock:
+                self._active = None
+                self._active_identity = None
+                self._slot.release()
+                self._start_next()
 
     @staticmethod
     def _save_manifest(directory: Path, manifest: Mapping[str, object]) -> None:

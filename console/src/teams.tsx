@@ -687,7 +687,7 @@ export function TeamsPage() {
               label="Assign repositories"
               variant="secondary"
               size="sm"
-              href="/repositories"
+              href="/repositories?team_id="
               as={ScopedAnchor}
             />
           </HStack>
@@ -1290,7 +1290,7 @@ function TeamRepositories({
               <Button
                 label="Assign a repository"
                 variant="secondary"
-                href="/repositories"
+                href="/repositories?team_id="
                 as={ScopedAnchor}
               />
             ) : null}

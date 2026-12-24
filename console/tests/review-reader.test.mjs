@@ -1158,6 +1158,7 @@ test("navigation keeps team and reporting period while leaving page filters loca
     ["/history?start=a&end=b", "?days=90", { start: "a", end: "b" }],
     ["/history?purpose=", "?purpose=documentation&team_id=12&days=7", { team_id: "12", days: "7" }],
     ["/history", "?purpose=documentation", { purpose: "documentation" }],
+    ["/repositories?team_id=", "?team_id=12&days=7&purpose=code", { days: "7", purpose: "code" }],
   ]) {
     const { search } = contextualTo(target, current);
     assert.deepEqual(Object.fromEntries(new URLSearchParams(search)), expected);

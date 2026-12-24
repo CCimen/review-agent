@@ -72,7 +72,8 @@ export function contextualTo(to: To, search: string): To {
     const value = current.get(name);
     if (value && !params.has(name)) params.set(name, value);
   }
-  // An explicitly empty purpose means all reviews, even from a filtered view.
+  // An explicitly empty filter selects all teams or all review purposes.
+  if (params.get("team_id") === "") params.delete("team_id");
   if (params.get("purpose") === "") params.delete("purpose");
   return { ...target, search: params.size ? `?${params}` : "" };
 }

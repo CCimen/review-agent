@@ -15,6 +15,7 @@ from typing import Literal, Protocol, cast
 
 from ..domain.publication import CHECK_OUTPUT_MAX_BYTES, CheckConclusion, CheckRunDelivery
 from ..https import SameOriginHttpsRedirectHandler
+from ..settings import MAX_PUBLISH_MAX_BYTES
 from .client import is_github_rate_limit_error, github_retry_at
 
 _API_ROOT = "https://api.github.com"
@@ -337,7 +338,11 @@ def _review_comment_from_json(value: object) -> PullRequestReviewComment:
 class CommentPageSizing:
     """Optional scheduling hint between scans of one publication."""
 
-    quartered_tail: int | None = None
+    tail_split: tuple[int, int] | None = None  # Page and rows per request.
+
+
+def _short_tail_width(prefix: int) -> int:
+    return next(width for width in (20, 10, 5) if width <= prefix)
 
 
 class GitHubIssueCommentGateway:
@@ -571,14 +576,14 @@ class GitHubIssueCommentGateway:
         # Read all actual comments from complete responses.
         split_hints: dict[int, int] = {}
         used_hint = False
-        measured_page = None
+        measured_split = None
 
         def exhausted() -> GitHubPublicationError:
             # Only retry a budget miss if the next scan can use a different
             # schedule. Discard a stale prediction or learn from a cold probe.
-            retry = used_hint or measured_page is not None
+            retry = used_hint or measured_split is not None
             if sizing is not None and retry:
-                sizing.quartered_tail = None if used_hint else measured_page
+                sizing.tail_split = None if used_hint else measured_split
             return GitHubPublicationError(
                 "github_comment_scan_budget_too_small", operation="list_issue_comments",
                 retryable=retry,
@@ -653,7 +658,7 @@ class GitHubIssueCommentGateway:
             # A capped first quarter can take a probe plus five reads.
             # If that cannot fit, pick a divisor of 100 covered by the prefix.
             if number == last and hint is not None and 5 <= hint < 25 and available <= 5:
-                small = next(width for width in (20, 10, 5) if width <= hint)
+                small = _short_tail_width(hint)
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
@@ -719,7 +724,7 @@ class GitHubIssueCommentGateway:
 
         comments: list[IssueComment] = []
         split_tail = False
-        quartered_tail = None
+        next_split = None
         for page in pages:
             # Recheck the first boundary after reading the tail. A deletion
             # can otherwise hide the comment that moved from page two to one.
@@ -731,18 +736,21 @@ class GitHubIssueCommentGateway:
             # Reserve one read per intervening page and a first-page recheck.
             available = remaining - (page - 2)
             quarter_budget = min(chunks_per_page, available - first_minimum)
-            can_quarter = (
+            can_plan = (
                 newest_first and page > 1 and page >= last_page - 1
                 # Finer splits of page one cannot fit even after skipping a probe.
                 and split_hints.get(1, quarter_size) >= quarter_size
                 and quarter_budget >= (2 if tail else chunks_per_page)
                 and available - quarter_budget <= first_page_reads
             )
-            use_quarters = can_quarter and sizing is not None and sizing.quartered_tail == page
-            if use_quarters:
+            halves = tail and remaining - page in (first_minimum, first_page_reads)
+            plan = sizing.tail_split if can_plan and sizing is not None else None
+            width = plan[1] if plan is not None and plan[0] == page else None
+            if width is not None and (halves or width == quarter_size):
                 used_hint = True
+                split_hints[page] = width
                 items, last = None, last_page
-            elif tail and remaining - page in (first_minimum, first_page_reads):
+            elif halves:
                 # Skip a full probe if two halves and the recheck fit exactly.
                 split_hints[page] = 50
                 items, last = None, last_page
@@ -761,18 +769,18 @@ class GitHubIssueCommentGateway:
                 # A second oversized data page consumes the savings from
                 # skipping a probe. The discovery page is already budgeted.
                 if page > 1:
-                    measured_page = None
+                    measured_split = None
                 split_tail = True
                 reserved = page - lowest if newest_first else 0
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
-                if use_quarters:
+                if width == quarter_size:
                     reserved = remaining - quarter_budget
                 before_split = remaining
                 items = split(page, page_size, last, reserved)
                 # Only predict a new quarter after seeing a real split.
                 # Two reads can also mean two successful halves, so require
-                # a capped first half in that case. Narrower splits cannot fit.
+                # a capped first half in that case.
                 reads = before_split - remaining
                 hint = split_hints.get(page)
                 quarters = (
@@ -783,9 +791,19 @@ class GitHubIssueCommentGateway:
                 )
                 if quarters:
                     if tail and quarter_budget >= 3:
-                        quartered_tail = page
-                    if can_quarter and sizing is not None and reads >= chunks_per_page:
-                        measured_page = page
+                        next_split = page, quarter_size
+                    if can_plan and sizing is not None and reads >= chunks_per_page:
+                        measured_split = page, quarter_size
+                elif halves and can_plan and sizing is not None:
+                    # Keep normal short tails on halves. A new review part can
+                    # overflow a nearly full response even before row 25.
+                    if reads == 2 and 5 <= len(items) < quarter_size:
+                        length = sum(len(item.body.encode(errors="replace")) for item in items)
+                        if 0 <= PROVIDER_RESPONSE_MAX_BYTES - length < MAX_PUBLISH_MAX_BYTES:
+                            next_split = page, _short_tail_width(len(items))
+                    elif reads == 4 and hint is not None and 5 <= hint < quarter_size:
+                        # Two failed half probes followed by two complete chunks.
+                        measured_split = page, _short_tail_width(hint)
                 if tail and not items:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             comments.extend(reversed(items) if newest_first else items)
@@ -798,8 +816,8 @@ class GitHubIssueCommentGateway:
             for a, b in pairwise(comments)
         ):
             raise GitHubPublicationError("github_comments_changed", retryable=True)
-        if sizing is not None and newest_first and quartered_tail is not None:
-            sizing.quartered_tail = quartered_tail
+        if sizing is not None and newest_first and next_split is not None:
+            sizing.tail_split = next_split
         return comments
 
     def issue_comment_on_pull(self, repository: str, pr_number: int, comment_id: int) -> IssueComment:

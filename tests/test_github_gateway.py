@@ -432,7 +432,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([medium] * 100, 200, [medium] * 79), ([medium] * 100, 400, [medium] * 79),
             ([medium] * 200, 0, [medium] * 79), ([large] * 100, 300, [medium] * 79),
             ([""] * 50 + [large] * 50, 300, [medium] * 79),
-            ([], 200, ["界" * 27_500] * 24),
+            ([], 200, ["界" * 27_500] * 24), ([], 700, ["界" * 27_500] * 24),
             ([medium] * 100, 0, ["界" * 27_500] * 24),
             ([medium] * 100, 0, ["界" * 27_500] * 24 + ["x" * 40_000] + [""] * 34),
             ([medium] * 100, 0, ["界" * 43_700] * 15),
@@ -465,9 +465,11 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     self.assertEqual([item.comment_id for item in comments], list(range(len(items), 0, -1)))
                     self.assertLessEqual(opener.open.call_count, 10)
 
-    def test_cold_scan_can_retry_a_tail_with_only_two_or_three_quarters_left(self) -> None:
-        for middle, tail in ((700, ["界" * 26_333] * 25), (600, ["x" * 61_500] * 50)):
-            with self.subTest(middle=middle):
+    def test_cold_scan_can_retry_a_tail_with_only_two_or_three_reads_left(self) -> None:
+        for middle, tail in (
+            (700, ["界" * 27_500] * 24), (700, ["界" * 26_333] * 25), (600, ["x" * 61_500] * 50),
+        ):
+            with self.subTest(middle=middle, count=len(tail)):
                 bodies = [""] * middle + tail + ["s" * 40_000]
                 items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
                 opener = Mock(spec=urllib.request.OpenerDirector)

@@ -139,6 +139,10 @@ def _check_counts(original: JsonObject, current: JsonObject) -> None:
         raise RetryableSourceError(retry_at=None)
 
 
+class GitInventoryMismatch(ToolInputError):
+    """The registered paths cannot be restored for this exact review."""
+
+
 def registered_git_changes(
     source: GatewaySourceSession,
     runtime: PostgreSQLRuntime,
@@ -164,7 +168,7 @@ def registered_git_changes(
     _check_counts(pull, recheck())
     if (files is None or len(files) != reported or len(files) != len(inventory)
             or any(inventory.get(f["path"]) != (f["status"], f["previous_path"]) for f in files)):
-        raise ToolInputError("could not restore the registered Git comparison")
+        raise GitInventoryMismatch("could not restore the registered Git comparison")
     return files
 
 

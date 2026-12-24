@@ -76,7 +76,7 @@ _MAX_FILE_PATCH_RESPONSE_BYTES = ADDED_FILE_PATCH_MAX_CHARS * 12 + 65_536
 _MAX_PUBLICATION_RESPONSE_BYTES = (
     PUBLICATION_REQUEST_MAX_PAGES * PROVIDER_RESPONSE_MAX_BYTES + 65_536
 )
-_REQUEST_TIMEOUT_SECONDS = 90.0
+REQUEST_TIMEOUT_SECONDS = 90.0
 _FAILURE_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _PROVIDER_STATUS_RE = re.compile(r"^github_(?:http_)?(?P<status>[1-5][0-9]{2})(?:_|$)")
 
@@ -528,7 +528,7 @@ class ReviewGitHubGatewayClient:
         )
         try:
             with self._opener.open(
-                request, timeout=_REQUEST_TIMEOUT_SECONDS
+                request, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
                 try:
                     raw = response.read(max_response_bytes + 1)

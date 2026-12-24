@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
+from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 import logging
 import sys
 from threading import Lock
+import time
 from typing import Literal
 
 from ..github.changed_files import IndexState
@@ -45,6 +48,22 @@ class DiffSnapshot:
     added_blobs: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
+@dataclass(frozen=True, slots=True)
+class GitReadFailure:
+    """A shared source condition, never a caller's exception or traceback."""
+    message: str
+    retry_at: datetime | None = None
+
+
+_GitResult = DiffSnapshot | GitReadFailure | None
+
+
+@dataclass(frozen=True, slots=True)
+class _GitFill:
+    future: Future[_GitResult]
+    expires: float
+
+
 class ReviewDiffCache:
     """An LRU with limits on retained Python storage and snapshot count."""
 
@@ -59,6 +78,7 @@ class ReviewDiffCache:
         # A returning run signals contention. One-off sequential reviews
         # can evict each other without spending CPU on compression.
         self._evicted: deque[int] = deque(maxlen=max_entries)
+        self._pending: dict[DiffSnapshotKey, _GitFill] = {}
         self._bytes = 0
         self._lock = Lock()
 
@@ -75,6 +95,10 @@ class ReviewDiffCache:
         # can take longer than scanning the bounded list of keys.
         released: list[DiffSnapshot] = []
         with self._lock:
+            # A late fill must not repopulate the LRU after publication.
+            for key in list(self._pending):
+                if matches(key):
+                    del self._pending[key]
             for entry in list(self._entries):
                 if matches(entry[0]):
                     snapshot, charge = self._entries.pop(entry)
@@ -83,18 +107,83 @@ class ReviewDiffCache:
 
     def get(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"]) -> DiffSnapshot | None:
         with self._lock:
-            cache_key = (key, kind)
-            entry = self._entries.get(cache_key)
-            logger.debug(
-                "Diff snapshot lookup run=%s lease=%s kind=%s hit=%s",
-                key.run_id, key.lease_generation, kind, entry is not None,
-            )
-            if entry is None:
-                return None
-            self._entries.move_to_end(cache_key)
-            return entry[0]
+            return self._lookup(key, kind)
 
-    def put(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"], value: DiffSnapshot) -> None:
+    def _lookup(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"]) -> DiffSnapshot | None:
+        cache_key = (key, kind)
+        entry = self._entries.get(cache_key)
+        logger.debug(
+            "Diff snapshot lookup run=%s lease=%s kind=%s hit=%s",
+            key.run_id, key.lease_generation, kind, entry is not None,
+        )
+        if entry is None:
+            return None
+        self._entries.move_to_end(cache_key)
+        return entry[0]
+
+    def shared_patches(
+        self, key: DiffSnapshotKey, load: Callable[[], _GitResult],
+        recheck: Callable[[], object], *, timeout: float,
+    ) -> _GitResult:
+        """Share a verified Git fill, including snapshots too large for the LRU.
+
+        The loader validates its own lease. Readers that wait must independently
+        revalidate before using the result. None leaves REST to each caller.
+        """
+        deadline = time.monotonic() + timeout
+        waited = False
+        while True:
+            with self._lock:
+                cached = self._lookup(key, "patches")
+                pending = self._pending.get(key)
+                # Replace a stalled fill only when another caller needs it.
+                # A waiter's own deadline can predate a healthy replacement.
+                now = time.monotonic()
+                if cached is None and (pending is None or now >= pending.expires):
+                    pending = self._pending[key] = _GitFill(Future(), now + timeout)
+                    break
+            if cached is not None:
+                if waited:
+                    recheck()
+                return cached
+            assert pending is not None
+            try:
+                result = pending.future.result(timeout=max(0.0, deadline - time.monotonic()))
+            except CancelledError:
+                # The loader stopped. One live peer can take over, without
+                # resetting the wait budget or inheriting a lost lease.
+                if time.monotonic() >= deadline:
+                    recheck()
+                    raise TimeoutError from None
+                waited = True
+                continue
+            except TimeoutError:
+                recheck()
+                raise
+            # A provider cooldown carries no data. Do not query GitHub again.
+            if not (isinstance(result, GitReadFailure) and result.retry_at is not None):
+                recheck()
+            return result
+        try:
+            if waited:
+                recheck()
+            result = load()
+            if isinstance(result, DiffSnapshot):
+                self.put(key, "patches", result, pending=pending)
+            pending.future.set_result(result)
+            return result
+        finally:
+            # Wake waiters even on cancellation. Never pass one lease's error
+            # to another, or remove a newer fill started after a release.
+            with self._lock:
+                if self._pending.get(key) is pending:
+                    del self._pending[key]
+            pending.future.cancel()
+
+    def put(
+        self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"], value: DiffSnapshot,
+        *, pending: _GitFill | None = None,
+    ) -> None:
         # Include key strings, records, and an allowance for the LRU node/tuple.
         overhead = (
             1024 + sys.getsizeof(key) + sys.getsizeof(value)
@@ -127,6 +216,8 @@ class ReviewDiffCache:
             logger.debug("Diff snapshot exceeds cache budget kind=%s bytes=%s", kind, charge)
             return
         with self._lock:
+            if pending is not None and self._pending.get(key) is not pending:
+                return
             previous = self._entries.pop(cache_key, None)
             if previous is not None:
                 self._bytes -= previous[1]

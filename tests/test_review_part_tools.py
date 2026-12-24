@@ -89,7 +89,7 @@ def runtime() -> Mock:
 
 def unregistered_snapshot(pull: dict[str, Any]) -> review_runs.SnapshotResult[dict[str, Any]]:
     return review_runs.SnapshotResult(
-        pull=pull, run=review_runs.ValidatedRun("a" * 40, HEAD, None),
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, HEAD),
     )
 
 
@@ -381,6 +381,9 @@ class ReviewPartToolTests(unittest.TestCase):
         failed.assert_not_called()
 
     def test_planning_resume_retries_missing_totals_and_stops_on_a_push(self) -> None:
+        from tests.test_review_diff_reuse import mode_change_diff
+        from review_agent.github.source import read_review_pull
+
         state = unregistered_state()
         index = replace(state.file_index, changed_files_reported=3001,
                         changed_files_registered=3001, registration_complete=True)
@@ -398,14 +401,12 @@ class ReviewPartToolTests(unittest.TestCase):
         ]
         client.get_large_review_diff.side_effect = GitHubGatewayRejected("large_diff_unavailable")
 
-        def validate(_runtime, subject, *, phase, pull_loader, expected_head_sha=None):
-            self.assertEqual(phase, "fetching_pr")
-            current = pull_loader()
-            if current.head_sha != HEAD:
-                raise review_runs.ReviewRunTerminal(subject.run_id, newly_terminalized=True)
-            return review_runs.SnapshotResult(
-                pull=current.payload, run=review_runs.ValidatedRun("a" * 40, HEAD, 3001),
+        def validate(_connection, *, head_sha, **_kwargs):
+            scope = SimpleNamespace(
+                base_sha="a" * 40, head_sha=HEAD, registered_file_count=3001,
+                run=SimpleNamespace(failure_code=None),
             )
+            return scope, head_sha == HEAD, False
 
         with (
             patch.object(source_tools, "gateway_source_session", return_value=source),
@@ -413,7 +414,8 @@ class ReviewPartToolTests(unittest.TestCase):
             patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
             patch.object(review_runs, "load_live_run_state",
                          return_value=replace(state, phase="fetching_pr", file_index=index)),
-            patch.object(review_runs, "load_live_snapshot", side_effect=validate),
+            patch.object(review_runs, "_require_live_scope"),
+            patch.object(review_runs.postgres_review_runs, "validate_snapshot", side_effect=validate),
             patch.object(review_source_initialization.coverage, "registered_inventory",
                          return_value={f"{i}.py": ("modified", None) for i in range(3001)}),
             patch.object(source_tools, "mark_run_failed") as failed,
@@ -427,8 +429,26 @@ class ReviewPartToolTests(unittest.TestCase):
             client.get_large_review_diff.assert_not_called()
             self.assertTrue(begin().get("retryable"))
             self.assertEqual(begin().get("status"), "superseded")
+
+            # Repeatedly incomplete provider statistics are not zero, even
+            # when the actual comparison only changes file modes.
+            client.get_review_pull.side_effect = None
+            client.get_large_review_diff.side_effect = None
+            client.get_large_review_diff.return_value = mode_change_diff([f"{i}.py" for i in range(3001)])
+            github = Mock()
+            scope = SimpleNamespace(provider_repository_id=1, repository=REPOSITORY, pr_number=1)
+            totals = dict(pull, additions=0, user={"login": "author"})
+            for field in ("additions", "deletions"):
+                github.request_json.return_value = {k: v for k, v in totals.items() if k != field}
+                client.get_review_pull.return_value = read_review_pull(github, scope)
+                self.assertTrue(begin().get("retryable"), field)
+            split.assert_not_called()
+            github.request_json.return_value = totals
+            client.get_review_pull.return_value = read_review_pull(github, scope)
+            split.return_value = 2
+            self.assertEqual(begin().get("run_state"), "split_into_parts")
         failed.assert_not_called()
-        split.assert_not_called()
+        split.assert_called_once()
         client.get_changed_files_page.assert_not_called()
 
     def test_resuming_collection_retries_short_inventories_but_not_the_api_limit(self) -> None:

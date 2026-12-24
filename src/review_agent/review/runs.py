@@ -659,6 +659,10 @@ def load_live_snapshot(
                 expected_head_sha=expected_head_sha,
                 phase=resolve_review_phase(phase),
             )
+            if current:
+                # Roll back the phase change on inconsistent inventory. A retry
+                # must still get the chance to recover unread paths.
+                pull.validate_registered_count(scope.registered_file_count)
             if newly_terminalized:
                 postgres_jobs.reconcile_run_jobs(
                     connection,
@@ -675,10 +679,7 @@ def load_live_snapshot(
         )
     return SnapshotResult(
         pull=pull.payload,
-        run=ValidatedRun(
-            base_sha=scope.base_sha, head_sha=scope.head_sha,
-            registered_file_count=scope.registered_file_count,
-        ),
+        run=ValidatedRun(base_sha=scope.base_sha, head_sha=scope.head_sha),
     )
 
 
@@ -933,13 +934,13 @@ class RunPullSnapshot(Generic[PullPayload]):
     base_sha: str
     head_sha: str
     open: bool
+    validate_registered_count: Callable[[int | None], None]
 
 
 @dataclass(frozen=True, slots=True)
 class ValidatedRun:
     base_sha: str
     head_sha: str
-    registered_file_count: int | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -92,6 +92,10 @@ def _large_changes(
 ) -> list[ChangedFile] | None:
     if not changed_files.GITHUB_PR_FILES_LIMIT < pull["changed_files"] <= git_snapshot.MAX_FILES:
         return None
+    for field in ("additions", "deletions"):
+        count = pull.get(field)
+        if type(count) is not int or count < 0:
+            raise RetryableSourceError(retry_at=None)
     try:
         packed = source.client.get_large_review_diff(
             run_id=source.run_id, job_id=source.lease.job_id,

@@ -375,10 +375,6 @@ def _positive(value: object, message: str) -> int:
     return value
 
 
-def _nonnegative(value: object) -> int:
-    return value if type(value) is int and value >= 0 else 0
-
-
 def _text(value: object, maximum: int) -> str:
     return str(value or "").strip()[:maximum]
 
@@ -437,13 +433,13 @@ def read_review_pull(
                 "full_name": _text(head_repository.get("full_name"), 260),
             },
         },
-        "additions": _nonnegative(pull.get("additions")),
-        "deletions": _nonnegative(pull.get("deletions")),
     }
-    # Only an explicit zero can describe an empty PR.
-    count = pull.get("changed_files")
-    if type(count) is int and count >= 0:
-        payload["changed_files"] = count
+    # Missing statistics cannot validate a Git comparison, even when the
+    # actual change touches no lines.
+    for field in ("changed_files", "additions", "deletions"):
+        count = pull.get(field)
+        if type(count) is int and count >= 0:
+            payload[field] = count
     return ReviewPullSource(
         repository=scope.repository,
         pr_number=scope.pr_number,

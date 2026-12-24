@@ -371,7 +371,6 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         from tests.test_review_part_tools import finding
 
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
-        pull["changed_files"] = 0  # The gateway normalizes a missing count to zero.
         with (
             patch.object(source_tools, "gateway_source_session", return_value=source),
             patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
@@ -379,11 +378,17 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             patch.object(finding_tools, "postgres_runtime", return_value=self.runtime),
             patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
         ):
-            diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
             payload = {"run_id": run_id, "findings": [finding(path="src/3000.py")]}
-            record = finding_tools.record_review_findings.__wrapped__(payload)
-            for result in (diff, record):
-                self.assertTrue(json.loads(result).get("retryable"), result)
+            for count in (None, 0):
+                with self.subTest(changed_files=count):
+                    if count is None:
+                        del pull["changed_files"]
+                    else:
+                        pull["changed_files"] = count
+                    diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
+                    record = finding_tools.record_review_findings.__wrapped__(payload)
+                    for result in (diff, record):
+                        self.assertTrue(json.loads(result).get("retryable"), result)
 
             # A matching count lets the same finding use the Git blob beyond the REST ceiling.
             pull.update(changed_files=3001, additions=0, deletions=0)
@@ -460,8 +465,8 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
-    def test_delivery_retry_after_database_timeout_still_requests_unseen_diffs(self) -> None:
-        run_id, _, source = self.run_reaching(ReviewPhase.REVIEWING)
+    def test_delivery_retries_after_database_timeout_and_missing_count_still_request_unseen_diffs(self) -> None:
+        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=source),
             patch.object(deliver_tool, "postgres_runtime", return_value=self.runtime),
@@ -470,13 +475,20 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         ):
             with patch.object(review_runs, "summarize_coverage", side_effect=psycopg.errors.QueryCanceled()):
                 busy = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            del pull["changed_files"]
+            missing = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            self.assertTrue(missing["retryable"])
+            with self.runtime.transaction() as connection:
+                self.assertEqual(postgres_review_runs.get_run(connection, run_id).phase, ReviewPhase.REVIEWING)
+            pull["changed_files"] = 3001
             retried = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
         self.assertTrue(busy["retryable"])
         prepare.assert_not_called()
-        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 1))
+        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 3001))
 
     def test_delivery_after_a_push_supersedes_instead_of_failing_the_run(self) -> None:
-        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING)
+        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
+        del pull["changed_files"]
         pull["head"] = {"sha": "c" * 40}
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=source),

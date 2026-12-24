@@ -871,7 +871,13 @@ class ReviewGitHubGateway:
         cached = self._comparisons.get(key)
         if cached is not None:
             return cached
-        pull = read_review_pull(github, scope)
+        try:
+            pull = read_review_pull(github, scope)
+        except (GitHubReadError, OSError, IncompleteRead) as exc:
+            # Only the initial listing may fall back to REST on its final attempt.
+            if scope.registered_file_count is None and _comparison_interrupted(exc):
+                raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+            raise
         if not self._current_pull(scope, pull):
             raise GitHubGatewayRejected("large_diff_unavailable")
         count = pull.payload.get("changed_files", 0)
@@ -905,16 +911,14 @@ class ReviewGitHubGateway:
                 if time.monotonic() + git_snapshot.DOWNLOAD_SECONDS > deadline:
                     raise GitHubGatewayRetryable("large_diff_busy")
                 data = github.request_large_diff(scope.repository, comparison.comparison_sha, scope.head_sha)
-            except GitHubReadError as exc:
-                if exc.retry_at is None and exc.retryable and exc.kind in {
-                    "invalid_json", "timeout", "unreachable", "http_error",
-                }:
+            except (GitHubReadError, OSError, IncompleteRead) as exc:
+                if _comparison_interrupted(exc):
                     raise GitHubGatewayRetryable("large_diff_interrupted") from exc
-                if exc.kind not in {"response_too_large", "diff_unavailable"} and exc.status != 422:
-                    raise
-                raise GitHubGatewayRejected("large_diff_unavailable") from exc
-            except (OSError, IncompleteRead) as exc:
-                raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+                if isinstance(exc, GitHubReadError) and (
+                    exc.kind in {"response_too_large", "diff_unavailable"} or exc.status == 422
+                ):
+                    raise GitHubGatewayRejected("large_diff_unavailable") from exc
+                raise
             except (git_snapshot.SnapshotUnavailable, GitHubComparisonUnavailable) as exc:
                 raise GitHubGatewayRejected("large_diff_unavailable") from exc
             self._comparisons.put(key, data)
@@ -1667,6 +1671,13 @@ class ReviewGitHubGateway:
             or snapshot.head_repository.casefold() != snapshot.repository.casefold()
         ):
             raise GitHubGatewayRejected("fork_source_not_supported")
+
+
+def _comparison_interrupted(exc: GitHubReadError | OSError | IncompleteRead) -> bool:
+    return not isinstance(exc, GitHubReadError) or (
+        exc.retryable and exc.retry_at is None
+        and exc.kind in {"invalid_json", "timeout", "unreachable", "http_error"}
+    )
 
 
 def _github_read_failure(exc: GitHubReadError) -> GitHubGatewayError:

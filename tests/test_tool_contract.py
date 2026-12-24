@@ -80,7 +80,7 @@ TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
 
 def _snapshot(pull: dict[str, object]) -> review_runs.SnapshotResult[dict[str, object]]:
     return review_runs.SnapshotResult(
-        pull=pull, run=review_runs.ValidatedRun("a" * 40, "b" * 40, None),
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, "b" * 40),
     )
 
 

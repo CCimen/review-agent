@@ -350,13 +350,26 @@ class ReviewPartToolTests(unittest.TestCase):
             del pull["additions"]
             with self.assertRaises(review_tool_runtime.RetryableSourceError):
                 initialize(1)
+            # A newly supplied total cannot override a different, known count.
+            snapshot.side_effect = [
+                unregistered_snapshot(pull), unregistered_snapshot(dict(pull, additions=0, deletions=1)),
+            ]
+            with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                initialize(3)
             self.assertEqual(register.call_count, 2)
             self.assertEqual(client.get_changed_files_page.call_count, 2)
-            initialize(3)
-            self.assertEqual(client.get_large_review_diff.call_count, 4)
-            self.assertEqual(register.call_args.kwargs["changed_files_reported"], 3001)
-            self.assertEqual([f.path for f in register.call_args.kwargs["files"]], ["a.py"])
-            self.assertFalse(register.call_args.kwargs["registration_complete"])
+            # A missing total can stay absent or arrive just before listing.
+            for current in (pull, dict(pull, additions=0)):
+                snapshot.side_effect = [
+                    unregistered_snapshot(pull), unregistered_snapshot(current),
+                    unregistered_snapshot(current),
+                ]
+                initialize(3)
+                self.assertEqual(client.get_large_review_diff.call_count, 4)
+                self.assertEqual(register.call_args.kwargs["changed_files_reported"], 3001)
+                self.assertEqual([f.path for f in register.call_args.kwargs["files"]], ["a.py"])
+                self.assertFalse(register.call_args.kwargs["registration_complete"])
+            self.assertEqual(register.call_count, 4)
             # A change during REST fallback must prevent registration.
             pull["additions"] = 1
             snapshot.side_effect = [
@@ -366,8 +379,8 @@ class ReviewPartToolTests(unittest.TestCase):
             with self.assertRaises(review_tool_runtime.RetryableSourceError):
                 initialize(3)
             self.assertEqual(client.get_large_review_diff.call_count, 5)
-            self.assertEqual(client.get_changed_files_page.call_count, 4)
-            self.assertEqual(register.call_count, 3)
+            self.assertEqual(client.get_changed_files_page.call_count, 5)
+            self.assertEqual(register.call_count, 4)
 
     def test_first_git_fallback_rechecks_before_reading_the_replacement_pr(self) -> None:
         client = Mock()

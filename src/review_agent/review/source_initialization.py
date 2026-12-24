@@ -138,9 +138,14 @@ def _large_changes(
         return None
 
 
-def require_matching_pull_counts(original: JsonObject, current: JsonObject) -> None:
-    if any(current.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
-        raise RetryableSourceError(retry_at=None)
+def require_matching_pull_counts(
+    original: JsonObject, current: JsonObject, *, allow_new_line_totals: bool = False,
+) -> None:
+    for field in ("changed_files", "additions", "deletions"):
+        if allow_new_line_totals and field != "changed_files" and field not in original:
+            continue
+        if current.get(field) != original.get(field):
+            raise RetryableSourceError(retry_at=None)
 
 
 class GitInventoryMismatch(ToolInputError):
@@ -379,8 +384,11 @@ def initialize_review(
             and changed_files.GITHUB_PR_FILES_LIMIT < pull.get("changed_files", 0) <= git_snapshot.MAX_FILES
         ):
             git_files = _large_changes(source, pull, initial_registration=runtime)
-            # If Git declined a replacement head, do not list that head via REST.
-            pull = recheck_counts(pull, phase)
+            # Before the first REST page, GitHub may supply a missing line
+            # total. Once we have read any files, all counts must stay fixed.
+            current = snapshot(phase)
+            require_matching_pull_counts(pull, current, allow_new_line_totals=git_files is None)
+            pull = current
         files, pull = inventory(pull, phase, git_files)
         del git_files
         changed_files_reported = int(pull["changed_files"])

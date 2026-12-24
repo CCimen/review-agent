@@ -423,13 +423,15 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertEqual([item.comment_id for item in comments], list(range(135, 1, -1)))
 
     def test_summary_can_overflow_the_last_comment_page_before_continuation(self) -> None:
-        # Short replies, then a tail that crosses the byte cap on posting.
-        for short, count, size in ((500, 79, 25_000), (600, 79, 25_000), (600, 32, 61_500), (700, 79, 25_000)):
-            with self.subTest(short=short, count=count):
-                items = [
-                    {"id": i, "body": "x" * size if i > short else "", "user": {}}
-                    for i in range(1, short + count + 1)
-                ]
+        # The discovery page can itself need multiple reads on the rescan.
+        for first, middle, count, size in (
+            (0, 500, 79, 25_000), (0, 600, 79, 25_000),
+            (0, 600, 32, 61_500), (0, 700, 79, 25_000),
+            (100, 200, 79, 25_000), (100, 400, 79, 25_000),
+        ):
+            with self.subTest(first=first, middle=middle, count=count):
+                bodies = ["x" * size] * first + [""] * middle + ["x" * size] * count
+                items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
                 opener = Mock(spec=urllib.request.OpenerDirector)
                 opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
                 gateway = GitHubIssueCommentGateway("token", opener=opener)

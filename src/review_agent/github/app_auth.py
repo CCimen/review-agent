@@ -31,7 +31,7 @@ from .client import is_github_rate_limit_error, github_retry_at
 _TOKEN_REFRESH_MARGIN: Final = timedelta(minutes=5)
 _JWT_LIFETIME: Final = timedelta(minutes=9)
 _JWT_CLOCK_SKEW: Final = timedelta(seconds=60)
-_REQUEST_TIMEOUT_SECONDS: Final = 15
+APP_REQUEST_TIMEOUT_SECONDS: Final = 15
 _MAX_INSTALLATION_TOKEN_RESPONSE_BYTES: Final = 65_536
 _DEFAULT_GITHUB_API_RESPONSE_BYTES: Final = 4 * 1024 * 1024
 _MAX_PRIVATE_KEY_BYTES: Final = 64 * 1024
@@ -395,7 +395,7 @@ class GitHubAppAuthenticator:
         byte_limit = response_byte_limit or self._response_byte_limit
         try:
             with self._opener.open(
-                request, timeout=_REQUEST_TIMEOUT_SECONDS
+                request, timeout=APP_REQUEST_TIMEOUT_SECONDS
             ) as response:
                 raw_result = response.read(byte_limit + 1)
                 if len(raw_result) > byte_limit:

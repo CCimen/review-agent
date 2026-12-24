@@ -184,7 +184,8 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.thread.join(timeout=2)
 
     def test_fixed_http_operation_round_trips_only_delivery_lease_identity(self) -> None:
-        client = ReviewGitHubGatewayClient(self.base_url)
+        opener = Mock(wraps=urllib.request.build_opener())
+        client = ReviewGitHubGatewayClient(self.base_url, opener=opener)
 
         result = client.authorize_review_delivery(
             delivery_id=31,
@@ -192,6 +193,7 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
             lease_generation=4,
         )
 
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], 90)
         self.assertEqual(result.provider_repository_id, 9001)
         self.assertEqual(
             self.gateway.calls,
@@ -448,7 +450,8 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
                 gateway.list_issue_comments("CCimen/review-agent", 42)
 
     def test_publication_operations_round_trip_through_http_codec(self) -> None:
-        client = ReviewGitHubGatewayClient(self.base_url)
+        opener = Mock(wraps=urllib.request.build_opener())
+        client = ReviewGitHubGatewayClient(self.base_url, opener=opener)
         gateway = client.for_publication(
             publication_id=71,
             lease_owner="publisher-1",
@@ -531,6 +534,8 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
                 self.publication_gateway.execute.return_value = provider_result
                 result = call()
                 self.assertEqual(result, provider_result)
+                # Full scan, pull and write plus app auth, once more after a 401.
+                self.assertGreater(opener.open.call_args.kwargs["timeout"], 2 * (12 * 10 + 2 * 15))
 
     def test_publication_route_rejects_caller_selected_repository(self) -> None:
         request = urllib.request.Request(

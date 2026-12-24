@@ -25,6 +25,7 @@ from ..publication.publish import (
 )
 from ..postgres.runtime import PostgreSQLRuntime
 from .app_auth import (
+    APP_REQUEST_TIMEOUT_SECONDS,
     GitHubAppTokenPermanent,
     GitHubAppTokenRetryable,
     GitHubAppTokenService,
@@ -51,6 +52,14 @@ from .publication import (
 
 
 EXECUTE_REVIEW_PUBLICATION_PATH = "/v1/review-publications/execute"
+_PROVIDER_TIMEOUT_SECONDS = 10.0
+# A 401 can replay the entire scan, pull check and write, including token
+# exchange and app identity. Allow 30s for local work. This bounds socket
+# inactivity, not elapsed time if a provider trickles its response.
+PUBLICATION_RESPONSE_TIMEOUT_SECONDS = 2 * (
+    (PUBLICATION_REQUEST_MAX_PAGES + 2) * _PROVIDER_TIMEOUT_SECONDS
+    + 2 * APP_REQUEST_TIMEOUT_SECONDS
+) + 30
 PublicationScopeKind = Literal[
     "publication", "posted_publication", "failure_status"
 ]
@@ -113,10 +122,10 @@ _OPERATION_FIELDS: dict[PublicationOperation, set[str]] = {
 
 
 def _bounded_publication_gateway(token: str) -> GitHubIssueCommentGateway:
-    """Keep one provider operation inside the internal client's deadline."""
+    """Do not retry individual requests inside the publication operation."""
     return GitHubIssueCommentGateway(
         token,
-        request_timeout_seconds=10.0,
+        request_timeout_seconds=_PROVIDER_TIMEOUT_SECONDS,
         max_attempts=1,
     )
 

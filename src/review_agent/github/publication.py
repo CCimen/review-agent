@@ -693,13 +693,13 @@ class GitHubIssueCommentGateway:
             # can otherwise hide the comment that moved from page two to one.
             # A split scan must fit the recheck in the original request budget.
             recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
-            # Reserve one read for every older page, including the recheck.
-            # With only two reads left for the tail, skip the full-size probe.
-            # With three, an overflow spanning >50 comments needs both halves;
-            # a shorter one needs quarters because its first half is too big.
-            tail = newest_first and page == last_page and page > 1 and first_page is not None
-            available = remaining - (page - 1)
-            if tail and available == 2:
+            # Reserve one read per interior page. An oversized first page
+            # needs at least two halves, preferably all four quarters.
+            tail = newest_first and page == last_page and page > 1
+            boundary_reads = remaining - (page - 2)
+            max_tail = boundary_reads - (2 if first_page is None else 1)
+            safe_tail = boundary_reads - first_page_reads
+            if tail and max_tail == 2:
                 halve_tail = True
                 items, last = None, last_page
             elif page == 1 and (first_page is None or not recheck):
@@ -712,7 +712,7 @@ class GitHubIssueCommentGateway:
                 # recheck page one after splitting the interior windows.
                 items, last = None, last_page
             else:
-                items, last = fetch(page, page_size, probe_half=tail and available == 3)
+                items, last = fetch(page, page_size, probe_half=tail and safe_tail <= 3 <= max_tail)
                 if newest_first and (last < page or last > last_page or items == []):
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             if items is None:

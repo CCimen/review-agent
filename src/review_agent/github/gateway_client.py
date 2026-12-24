@@ -62,7 +62,10 @@ from .publication import (
     PUBLICATION_DEFAULT_MAX_PAGES,
     PUBLICATION_REQUEST_MAX_PAGES,
 )
-from .publication_gateway import EXECUTE_REVIEW_PUBLICATION_PATH
+from .publication_gateway import (
+    EXECUTE_REVIEW_PUBLICATION_PATH,
+    PUBLICATION_RESPONSE_TIMEOUT_SECONDS,
+)
 
 
 _MAX_RESPONSE_BYTES = 65_536
@@ -527,10 +530,13 @@ class ReviewGitHubGatewayClient:
             method=method,
             headers=headers,
         )
+        timeout = (
+            PUBLICATION_RESPONSE_TIMEOUT_SECONDS
+            if path == EXECUTE_REVIEW_PUBLICATION_PATH
+            else _REQUEST_TIMEOUT_SECONDS
+        )
         try:
-            with self._opener.open(
-                request, timeout=_REQUEST_TIMEOUT_SECONDS
-            ) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 raw = response.read(max_response_bytes + 1)
         except urllib.error.HTTPError as exc:
             raw = exc.read(_MAX_RESPONSE_BYTES + 1)

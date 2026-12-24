@@ -193,7 +193,7 @@ class PreparedDiff:
             )
 
         parts: list[str] = []
-        exposed: list[str] = []
+        exposed: dict[str, None] = {}
         truncated: list[str] = []
         used = 0
         more = False
@@ -213,12 +213,11 @@ class PreparedDiff:
                 more = True
                 break
             parts.append(chunk.text)
-            if chunk.path not in exposed:
-                exposed.append(chunk.path)
+            exposed[chunk.path] = None
             used += len(chunk.text)
         return AssembledDiff(
             "".join(parts),
-            exposed,
+            list(exposed),
             truncated,
             list(self._unavailable),
             more,
@@ -464,7 +463,8 @@ def _chunk_destination_path(chunk: str) -> str | None:
     old_marker: str | None = None
     new_marker: str | None = None
     # With core.quotePath=false, Unicode line separators can occur in paths.
-    lines = iter(chunk.split("\n"))
+    # Stop at the first hunk without allocating one string per source line.
+    lines = (match[0] for match in re.finditer(r"^[^\n]*", chunk, re.MULTILINE))
     header = next(lines).removesuffix("\r")
     for line in lines:
         if line.startswith("@@"):

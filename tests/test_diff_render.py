@@ -265,6 +265,15 @@ class AssembleRenderedDiffTests(unittest.TestCase):
         self.assertNotIn("src/app.py.extra", result.text)
         self.assertIn("+exact", result.text)
 
+    def test_overview_keeps_repeated_blocks_but_exposes_each_path_once_in_order(self):
+        first = self._block("z.py", "@@ -1 +1 @@\n-removed\n+++ b/other.py\n")
+        text = first + self._block("a.py") + self._block("z.py")
+        result = domain_diff.prepare_rendered_diff(text).assemble(
+            only_path=None, max_chars=len(text)
+        )
+        self.assertEqual(result.text, text)
+        self.assertEqual(result.exposed_paths, ["z.py", "a.py"])
+
     def test_unquoted_path_keeps_the_space_before_the_marker_tab(self):
         diff = domain_diff.prepare_rendered_diff(
             "diff --git a/a.py  b/a.py \n--- a/a.py \t\n+++ b/a.py \t\n@@ -1 +1 @@\n-old\n+new\n"

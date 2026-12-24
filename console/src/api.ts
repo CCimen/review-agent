@@ -38,6 +38,7 @@ export class APIError extends Error {
   constructor(
     public status: number,
     message?: string,
+    readonly writeFailure?: { detail: string | undefined; notStarted: boolean },
   ) {
     super(
       message ??
@@ -50,27 +51,41 @@ export class APIError extends Error {
   }
 }
 
+export function isTemporaryFailure(error: Error) {
+  return (
+    !(error instanceof APIError) ||
+    error.status === 408 ||
+    error.status === 429 ||
+    error.status >= 500
+  );
+}
+
 export async function write<T = void>(
   path: string,
   method: "POST" | "PATCH" | "PUT",
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(path, {
     method,
+    signal,
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => null);
-    const message =
+    const detail =
       error &&
       typeof error === "object" &&
       "detail" in error &&
       typeof error.detail === "string"
-        ? error.detail
-        : "Check the submitted fields and try again.";
-    throw new APIError(response.status, message);
+        ? error.detail.trim() || undefined
+        : undefined;
+    throw new APIError(response.status, detail ?? "Check the submitted fields and try again.", {
+      detail,
+      notStarted: response.headers.get("Review-Agent-Write-Status") === "not-started",
+    });
   }
   return response.status === 204
     ? (undefined as T)

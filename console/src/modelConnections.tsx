@@ -32,10 +32,10 @@ import type { InputHTMLAttributes } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { TeamPage } from "./api";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
+import { IntegerInput, maxJobs } from "./integerInput";
 import {
-  JobLimitInput,
   ModelField,
   defaultProvider,
   effortOptions,
@@ -43,9 +43,10 @@ import {
   providerNames,
 } from "./modelField";
 import { ConnectionQuota } from "./modelQuota";
-import { ScopedLink as Link, useScope } from "./scope";
+import { routeIdKey, ScopedLink as Link, useScope } from "./scope";
 import { ConfirmAction } from "./teams";
 import { Copy, Empty, Form, Freshness, time } from "./ui";
+import { UnsavedChanges } from "./unsavedChanges";
 
 type Connection = components["schemas"]["ModelConnection"];
 type ConnectionPage = components["schemas"]["ConnectionPage"];
@@ -125,7 +126,7 @@ function changes(base: Fields, draft: Fields): Partial<Fields> {
 }
 
 function connectionKey(id: string | undefined, scope: string) {
-  return ["model-connections", "detail", id, "scoped", scope];
+  return ["model-connections", "detail", routeIdKey(id), "scoped", scope];
 }
 
 function ConnectionEditor({
@@ -310,6 +311,9 @@ function ConnectionEditor({
         });
       }}
     >
+      {connection && dirty && (
+        <UnsavedChanges title="Discard connection changes?" pending={save.isPending} />
+      )}
       <TextInput
         ref={nameInput}
         size={size}
@@ -324,7 +328,8 @@ function ConnectionEditor({
         } satisfies InputHTMLAttributes<HTMLInputElement>)}
       />
 
-      <JobLimitInput
+      <IntegerInput
+        max={maxJobs}
         size={size}
         isDisabled={save.isPending}
         label="Maximum concurrent jobs"
@@ -909,6 +914,146 @@ function ConnectionLogin({
   );
 }
 
+function PauseConnection({
+  connection,
+  done,
+}: {
+  connection: Connection;
+  done: () => void;
+}) {
+  const scope = useScope();
+  const base = `/api/model-connections/${connection.id}`;
+  const size = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
+  const result = useRef<HTMLDivElement>(null);
+  const client = useQueryClient();
+  // Closing the form must not turn a known denial or conflict into an outage.
+  const [mustVerify, setMustVerify] = useState(false);
+  function recheck(error?: Error) {
+    if (error instanceof APIError && [401, 403].includes(error.status)) {
+      void client.invalidateQueries({ queryKey: ["me"] });
+    }
+    void client.invalidateQueries({
+      queryKey: connectionKey(String(connection.id), scope.key),
+    });
+  }
+  // A fresh snapshot for each confirmation. Never reuse names across openings.
+  const preview = useMutation({
+    networkMode: "always",
+    gcTime: 0,
+    mutationFn: () =>
+      read<components["schemas"]["ConnectionPauseImpact"]>(
+        scope.path(`${base}/pause-impact`),
+        AbortSignal.timeout(10_000),
+      ),
+  });
+  function check() {
+    // Per-call callbacks apply only to the current opening.
+    preview.mutate(undefined, {
+      onSuccess: ({ revision }) => {
+        setMustVerify(revision !== connection.revision);
+        if (revision !== connection.revision) recheck();
+      },
+      onError: (error) => {
+        if (isTemporaryFailure(error)) return;
+        setMustVerify(true);
+        recheck(error);
+      },
+    });
+  }
+  const temporary = preview.isError && isTemporaryFailure(preview.error);
+  const allowWithoutPreview = temporary && !mustVerify;
+  const current = preview.data?.revision === connection.revision;
+  return (
+    <ConfirmAction
+      label="Pause connection"
+      size={size}
+      path={scope.path(`${base}/enabled`)}
+      body={{ expected_revision: connection.revision, enabled: false }}
+      description="Pausing stops dispatch, but new requests can still queue. Running reviews can finish. Queued reviews wait on this connection even if their team switches."
+      onOpenChange={(open) => (open ? check() : preview.reset())}
+      canConfirm={current || allowWithoutPreview}
+      onError={(error) => {
+        if (!isTemporaryFailure(error)) setMustVerify(true);
+        preview.reset();
+        recheck(error);
+      }}
+      done={done}
+    >
+      {scope.teamId && connection.team_id === null && (
+        <Banner
+          status="warning"
+          title="Pauses the whole connection"
+          description="Only the selected team is shown. Choose All teams to check platform-wide assignments."
+        />
+      )}
+      {connection.runtime_key === "shared" && (
+        <Text as="p">
+          Repositories without a team also use this default connection.
+        </Text>
+      )}
+      <VStack
+        gap={2}
+        ref={result}
+        tabIndex={-1}
+        role="region"
+        aria-label="Team assignments"
+      >
+        {preview.isIdle ? null : preview.isPending ? (
+          <Text role="status">Checking team assignments…</Text>
+        ) : preview.isError ? (
+          <Banner
+            status={allowWithoutPreview ? "warning" : "error"}
+            title={temporary ? "Team assignments unavailable" : "Cannot verify access"}
+            description={
+              allowWithoutPreview
+                ? "Try again or pause without a preview."
+                : "Check your access and reload the connection."
+            }
+          />
+        ) : current && preview.data ? (
+          <VStack gap={2} role="status">
+            <Text weight="medium">
+              {preview.data.team_names.length
+                ? "Teams currently assigned in this view"
+                : "No teams currently assigned in this view"}
+            </Text>
+            {preview.data.team_names.length > 0 && (
+              <HStack gap={2} wrap="wrap">
+                {preview.data.team_names.map((name) => (
+                  <Code key={name}>{name}</Code>
+                ))}
+              </HStack>
+            )}
+            {preview.data.has_more && (
+              <Text>Only the first {preview.data.team_names.length} teams are shown.</Text>
+            )}
+            <Text type="supporting">
+              Checked {time(new Date(preview.submittedAt).toISOString())}.
+              Assignments can change before you confirm.
+            </Text>
+          </VStack>
+        ) : (
+          <Text role="alert">This connection changed. Reload it before pausing.</Text>
+        )}
+      </VStack>
+      {(temporary || current) && (
+        <HStack>
+          <Button
+            label={temporary ? "Retry" : "Refresh list"}
+            size={size}
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              result.current?.focus();
+              check();
+            }}
+          />
+        </HStack>
+      )}
+    </ConfirmAction>
+  );
+}
+
 function ConnectionContent({ connection }: { connection: Connection }) {
   const scope = useScope();
   const refresh = useConnectionRefresh();
@@ -954,7 +1099,13 @@ function ConnectionContent({ connection }: { connection: Connection }) {
             {connection.max_concurrency}
           </MetadataListItem>
           {connection.queued_jobs !== null && (
-            <MetadataListItem label="Review workload">
+            <MetadataListItem
+              label={
+                connection.team_id === null
+                  ? "Total workload on this connection"
+                  : "Review workload"
+              }
+            >
               {connection.queued_jobs} queued · {connection.leased_jobs}{" "}
               claimed · {connection.active_executions} unfinished executions
             </MetadataListItem>
@@ -1007,25 +1158,19 @@ function ConnectionContent({ connection }: { connection: Connection }) {
               </VStack>
             ) : null}
             <HStack gap={3} wrap="wrap" vAlign="center">
-              {connection.state === "enabled" ||
-              connection.state === "disabled" ? (
+              {connection.state === "enabled" ? (
+                <PauseConnection
+                  key={connection.revision}
+                  connection={connection}
+                  done={done}
+                />
+              ) : connection.state === "disabled" ? (
                 <ConfirmAction
                   key={`enabled:${connection.revision}`}
-                  label={
-                    connection.state === "enabled"
-                      ? "Pause connection"
-                      : "Enable connection"
-                  }
+                  label="Enable connection"
                   path={scope.path(`${base}/enabled`)}
-                  body={{
-                    ...body,
-                    enabled: connection.state !== "enabled",
-                  }}
-                  description={
-                    connection.state === "enabled"
-                      ? "Stop new dispatch. Running reviews can finish; queued reviews retain their admitted account."
-                      : "Verify the recorded account and allow queued reviews to run."
-                  }
+                  body={{ ...body, enabled: true }}
+                  description="Verify the recorded account and allow queued reviews to run."
                   done={done}
                 />
               ) : null}

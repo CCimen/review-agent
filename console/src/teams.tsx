@@ -31,7 +31,7 @@ import type {
   TeamPage,
   TeamRepositoryPage,
 } from "./api";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { AuditLog } from "./audit";
 import { ApprovalDocumentationSummary, OwnershipDocumentationAction, TeamDocumentationSection } from "./documentation";
@@ -39,6 +39,7 @@ import {
   isAdmin,
   ScopedLink as Link,
   ScopedAnchor,
+  teamTab,
   useScope,
 } from "./scope";
 import { TeamModels } from "./teamModels";
@@ -79,6 +80,11 @@ export function ConfirmAction({
   size,
   children,
   reasonLabel,
+  onOpenChange,
+  canConfirm = true,
+  conflict,
+  onError,
+  recovery = "Check the current status before trying again.",
 }: {
   label: string;
   path: string;
@@ -93,27 +99,55 @@ export function ConfirmAction({
   /** Quiet in a table row, where a filled button per row is louder than the
    *  rows it acts on; the confirmation step keeps its own weight. */
   variant?: "secondary" | "ghost";
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
   children?: ReactNode;
   /** Ask for a written explanation and record it as the reason, for a
    *  decision someone else reads, instead of the button label. */
   reasonLabel?: string;
+  onOpenChange?: (open: boolean) => void;
+  canConfirm?: boolean;
+  conflict?: string;
+  onError?: (error: Error) => void;
+  recovery?: string;
 }) {
   const refresh = useTeamRefresh();
-  const [open, setOpen] = useState(false);
+  const [open, setVisible] = useState(false);
+  function setOpen(value: boolean) {
+    setVisible(value);
+    onOpenChange?.(value);
+  }
   const [reason, setReason] = useState("");
   const action = useMutation({
+    // Never replay a confirmation when a connection or session returns.
+    networkMode: "always",
+    retry: false,
+    onError,
     mutationFn: () =>
-      write(path, method, {
-        ...body,
-        reason: reasonLabel ? reason.trim() : label,
-      }),
+      write(
+        path,
+        method,
+        { ...body, reason: reasonLabel ? reason.trim() : label },
+        AbortSignal.timeout(30_000),
+      ),
     onSuccess: async () => {
       setOpen(false);
       await refresh();
       done?.();
     },
   });
+  const denied =
+    action.error instanceof APIError &&
+    [401, 403, 404].includes(action.error.status);
+  const temporary = action.isError && isTemporaryFailure(action.error);
+  const failure = action.error instanceof APIError ? action.error.writeFailure : undefined;
+  const disabled =
+    action.isPending ||
+    !canConfirm ||
+    !!conflict ||
+    denied ||
+    temporary ||
+    (!!reasonLabel && !reason.trim());
+  const actionSize = size === "lg" ? "lg" : "md";
   return (
     <VStack gap={3}>
       {/* Without a width the stack would stretch the trigger to the whole
@@ -126,6 +160,7 @@ export function ConfirmAction({
           type="button"
           width={width}
           aria-expanded={open}
+          isDisabled={action.isPending}
           onClick={() => {
             setOpen(!open);
             action.reset();
@@ -136,11 +171,11 @@ export function ConfirmAction({
         <Form
           onSubmit={(event) => {
             event.preventDefault();
-            action.mutate();
+            if (!disabled) action.mutate();
           }}
         >
           <Text as="p">{description}</Text>
-          {children}
+          {!denied && children}
           {reasonLabel ? (
             <TextArea
               label={reasonLabel}
@@ -152,20 +187,36 @@ export function ConfirmAction({
             />
           ) : null}
 
-          {action.isError ? (
+          {temporary ? (
+            <Banner
+              status="warning"
+              title={failure?.detail ?? "Could not confirm the action."}
+              description={failure?.notStarted
+                ? "This attempt did not start. An earlier attempt may still complete. Check the current status before retrying."
+                : `It may still complete. ${recovery}`}
+            />
+          ) : conflict && !denied && !action.isPending ? (
+            <Banner
+              status="warning"
+              title={conflict}
+              description="Cancel this confirmation to see which actions are available now."
+            />
+          ) : action.isError ? (
             <Text as="p" role="alert">
               {action.error.message}
             </Text>
           ) : null}
           <HStack gap={3} wrap="wrap" vAlign="center">
             <Button
+              size={actionSize}
               label={action.isPending ? "Saving…" : label}
               variant={danger ? "destructive" : "primary"}
               type="submit"
-              isDisabled={action.isPending || (!!reasonLabel && !reason.trim())}
+              isDisabled={disabled}
             />
             <Button
-              label={"Cancel"}
+              size={actionSize}
+              label={temporary ? "Close" : "Cancel"}
               variant="secondary"
               type="button"
               isDisabled={action.isPending}
@@ -1335,7 +1386,7 @@ export function RepositoryRequests({
 export function TeamDetail() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") ?? "repositories";
+  const tab = teamTab(params);
   const [editing, setEditing] = useState(false);
   const query = scope.teamQuery;
   useEffect(() => {

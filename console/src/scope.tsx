@@ -48,6 +48,12 @@ export function useScope() {
   return scope;
 }
 
+// The API returns decimal IDs. Share one cache entry for URLs such as
+// /history/024 and /history/24 without rounding IDs through Number.
+export function routeIdKey(id: string | undefined) {
+  return id && /^\d+$/.test(id) ? id.replace(/^0+(?=\d)/, "") : id;
+}
+
 /** Preserve the viewing context across console pages, while keeping page filters local. */
 export function contextualTo(to: To, search: string): To {
   if (typeof to === "string" && /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(to))
@@ -90,6 +96,14 @@ export function ScopedAnchor({ href = "/", ...props }: ComponentProps<"a">) {
   return <Link {...props} to={contextualTo(href, search)} />;
 }
 
+export function teamIdFromPath(pathname: string) {
+  return /^\/teams\/([1-9]\d{0,18})$/.exec(pathname)?.[1] ?? null;
+}
+
+export function teamTab(params: URLSearchParams) {
+  return params.get("tab") ?? "repositories";
+}
+
 export function ScopeProvider({
   current,
   children,
@@ -101,7 +115,7 @@ export function ScopeProvider({
   const navigate = useNavigate();
   const client = useQueryClient();
   const requestedTeamId = new URLSearchParams(search).get("team_id");
-  const routeTeamId = /^\/teams\/([1-9]\d{0,18})$/.exec(pathname)?.[1] ?? null;
+  const routeTeamId = teamIdFromPath(pathname);
   const identity = `${current.id}:${current.role}:${current.access_revision}`;
   const teams = useQuery({
     queryKey: ["teams", "selector", identity],

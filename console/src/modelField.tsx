@@ -1,63 +1,12 @@
-import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Typeahead } from "@astryxdesign/core/Typeahead";
 import type {
   SearchableItem,
   SearchSource,
 } from "@astryxdesign/core/Typeahead";
-import { useMemo, type ComponentProps, type InputHTMLAttributes } from "react";
+import { useMemo } from "react";
 import type { components } from "./api.generated";
 
 type ProviderModel = components["schemas"]["ProviderModel"];
-
-const maxJobs = 2_147_483_647;
-
-export function JobLimitInput({
-  value,
-  onChange,
-  ...props
-}: Pick<
-  ComponentProps<typeof NumberInput>,
-  "label" | "description" | "size" | "isDisabled"
-> & {
-  value: number | null;
-  onChange: (limit: number | null) => void;
-}) {
-  return (
-    <NumberInput
-      {...props}
-      isIntegerOnly
-      isRequired
-      isWheelEnabled={false}
-      min={1}
-      max={maxJobs}
-      value={value}
-      onChange={(limit) => {
-        // Keep keyboard steps, but never submit a value clamped on blur or Enter.
-        if (value !== null) onChange(limit);
-      }}
-      status={
-        value === null
-          ? {
-              type: "error",
-              message: `Enter a whole number from 1 to ${maxJobs}.`,
-            }
-          : undefined
-      }
-      statusVariant="detached"
-      {...({
-        required: true,
-        // NumberInput otherwise commits on blur. Protect a typed draft during refresh.
-        onInput: (event) => {
-          const text = event.currentTarget.value;
-          const limit = Number(text);
-          onChange(
-            /^\d+$/.test(text) && limit >= 1 && limit <= maxJobs ? limit : null,
-          );
-        },
-      } satisfies InputHTMLAttributes<HTMLInputElement>)}
-    />
-  );
-}
 
 type Provider = components["schemas"]["ModelProvider"];
 export const defaultProvider: Provider = "openai-codex";

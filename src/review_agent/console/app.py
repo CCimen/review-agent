@@ -45,6 +45,7 @@ from .api import (
 from . import application as console_application, scim as console_scim, oidc as console_oidc
 from ..hermes import control_endpoints as hermes_control_endpoints
 from .auth import ConsoleAuth
+from .model_connections import ConnectionPreflightError
 from .email import email_cipher
 from .identity_config import IdentitySettings
 from ..build_info import BuildInfo, read_build_info
@@ -457,9 +458,12 @@ def create_app(
     app.add_exception_handler(TeamConflict, team_conflict)
     app.add_exception_handler(ConnectionConflict, team_conflict)
 
-    def provider_unavailable(_request: Request, _error: Exception) -> JSONResponse:
+    def provider_unavailable(_request: Request, error: Exception) -> JSONResponse:
         return JSONResponse(
             status_code=502,
+            headers={"Review-Agent-Write-Status": "not-started"}
+            if isinstance(error, ConnectionPreflightError)
+            else None,
             content={
                 "detail": "Managed Hermes provider control is unavailable. Check the connection status before retrying."
             },

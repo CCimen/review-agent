@@ -6,7 +6,8 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from ...operations import inspection, readiness
 from ...domain import input_checks
@@ -42,6 +43,10 @@ class Installation(BaseModel):
     updated_at: datetime
 
 
+AccessRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Profile = Annotated[str, Field(min_length=1, max_length=100)]
+
+
 class RepositoryAccessItem(BaseModel):
     repository_id: int
     repository: str
@@ -53,6 +58,7 @@ class RepositoryAccessItem(BaseModel):
     updated_by: str
     update_reason: str
     updated_at: datetime
+    revision: AccessRevision
 
 
 class InstallationPage(BaseModel):
@@ -75,11 +81,34 @@ class InstallationApproval(AuditReason):
     policy: github_app.RepositoryActivationPolicy
 
 
-class RepositoryEnablement(AuditReason):
-    profile: str = Field(min_length=1, max_length=100)
+class RepositoryChange(AuditReason):
+    expected_revision: AccessRevision | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description=(
+            "Use this repository's revision from GET /api/access/repositories. "
+            "A mismatch returns 409 without applying the change. "
+            "Omitting the field skips the revision check. Null or malformed values return 422."
+        ),
+    )
+
+    @field_validator("expected_revision")
+    @classmethod
+    def revision_if_supplied(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("expected_revision cannot be null")
+        return value
 
 
-class RepositoryOnboarding(RepositoryEnablement):
+class RepositoryEnablement(RepositoryChange):
+    profile: Profile
+
+
+class RepositoryChangeConflict(BaseModel):
+    detail: str
+
+
+class RepositoryOnboarding(AuditReason):
+    profile: Profile
     repository: str = Field(min_length=3, max_length=260)
 
 
@@ -148,6 +177,7 @@ def _repository(value: github_app.RepositoryAccessState) -> RepositoryAccessItem
         updated_by=value.updated_by,
         update_reason=value.update_reason,
         updated_at=value.updated_at,
+        revision=value.revision,
     )
 
 
@@ -217,6 +247,10 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
         *,
         action: Literal["sync", "approve", "enable", "disable", "onboard", "status"],
     ) -> HTTPException:
+        if isinstance(error, github_app.RepositoryAccessChanged):
+            return HTTPException(
+                409, "Repository access changed. Cancel and reopen the action to review the latest settings."
+            )
         if isinstance(
             error,
             (
@@ -437,6 +471,7 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
             result = inspection.enable_github_app_repository(
                 runtime,
                 provider_repository_id=repository_id,
+                expected_revision=request.expected_revision,
                 profile=_normalized_profile(request.profile),
                 actor=actor_identity(actor),
                 access_request=AccessRequest(actor.id),
@@ -460,13 +495,14 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
 
     def disable_repository(
         repository_id: RepositoryId,
-        request: AuditReason,
+        request: RepositoryChange,
         actor: Annotated[User, Depends(auth.current_admin)],
     ) -> RepositoryAccessItem:
         try:
             result = inspection.disable_github_app_repository(
                 runtime,
                 provider_repository_id=repository_id,
+                expected_revision=request.expected_revision,
                 actor=actor_identity(actor),
                 access_request=AccessRequest(actor.id),
                 reason=_normalized_reason(request.reason),
@@ -537,14 +573,23 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
         approve_installation,
         methods=["POST"],
     )
+    repository_conflict = {
+        "model": RepositoryChangeConflict,
+        "description": (
+            "The expected revision no longer matches or the repository change cannot be applied. "
+            "Refresh the repository list and review the current settings before retrying."
+        ),
+    }
     router.add_api_route(
         "/repositories/{repository_id}/enable",
         enable_repository,
         methods=["POST"],
+        responses={409: repository_conflict},
     )
     router.add_api_route(
         "/repositories/{repository_id}/disable",
         disable_repository,
         methods=["POST"],
+        responses={409: repository_conflict},
     )
     return router

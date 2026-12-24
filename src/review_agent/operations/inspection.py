@@ -285,6 +285,7 @@ def enable_github_app_repository(
     actor: str,
     reason: str,
     access_request: team_access.AccessRequest | None = None,
+    expected_revision: str | None = None,
 ) -> postgres_github_app.RepositoryAccessState:
     """Enable direct-App admission by GitHub's stable repository ID."""
     with runtime.transaction() as connection:
@@ -297,6 +298,7 @@ def enable_github_app_repository(
         result = postgres_github_app.enable_repository(
             connection,
             repository_id=current.repository_id,
+            expected_revision=expected_revision,
             profile_key=profile,
             trigger_mode=postgres_github_app.TriggerMode.MANUAL,
             actor=actor,
@@ -373,6 +375,7 @@ def disable_github_app_repository(
     actor: str,
     reason: str,
     access_request: team_access.AccessRequest | None = None,
+    expected_revision: str | None = None,
 ) -> postgres_github_app.RepositoryAccessState:
     """Disable direct-App admission by GitHub's stable repository ID."""
     with runtime.transaction() as connection:
@@ -385,6 +388,7 @@ def disable_github_app_repository(
         result = postgres_github_app.disable_repository(
             connection,
             repository_id=current.repository_id,
+            expected_revision=expected_revision,
             actor=actor,
             reason=reason,
         )

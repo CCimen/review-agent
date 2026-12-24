@@ -4,7 +4,9 @@ import os
 import sys
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -1167,7 +1169,12 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
             fenced.access_state, github_app.RepositoryAccess.INSTALLATION_DELETED
         )
 
-    def test_concurrent_enable_fails_cleanly_after_repository_removal(self) -> None:
+    @contextmanager
+    def _waiting_enable(
+        self, *, check_revision: bool
+    ) -> Iterator[
+        tuple[psycopg.Connection, github_app.RepositoryAccessState, Future[github_app.RepositoryAccessState]]
+    ]:
         installation = self.installation()
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
@@ -1180,60 +1187,73 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                     reason="repository selected",
                 )
 
-        def enable() -> github_app.RepositoryAccessState:
-            with psycopg.connect(
-                DSN, application_name="github-app-enable-race"
-            ) as connection:
-                with connection.transaction():
+        with psycopg.connect(DSN) as holder, holder.transaction():
+            holder.execute(
+                """SELECT repository_id FROM review_agent.github_app_repository_access
+                   WHERE repository_id = %s FOR UPDATE""",
+                (access.repository_id,),
+            )
+            waiter = self.enterContext(psycopg.connect(DSN))
+            waiter_pid = waiter.info.backend_pid
+
+            def enable() -> github_app.RepositoryAccessState:
+                with waiter.transaction():
                     return github_app.enable_repository(
-                        connection,
+                        waiter,
                         repository_id=access.repository_id,
+                        expected_revision=access.revision if check_revision else None,
                         profile_key="default-standard",
                         trigger_mode=github_app.TriggerMode.MANUAL,
                         actor="operator:ccimen",
                         reason="concurrent enable",
                     )
 
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            with psycopg.connect(DSN) as remove_connection:
-                with remove_connection.transaction():
-                    remove_connection.execute(
-                        """
-                        SELECT repository_id
-                        FROM review_agent.github_app_repository_access
-                        WHERE repository_id = %s
-                        FOR UPDATE
-                        """,
-                        (access.repository_id,),
-                    )
-                    future = executor.submit(enable)
-                    deadline = time.monotonic() + 5
-                    with psycopg.connect(DSN, autocommit=True) as observer:
-                        while time.monotonic() < deadline:
-                            waiting = observer.execute(
-                                """
-                                SELECT wait_event_type = 'Lock'
-                                FROM pg_stat_activity
-                                WHERE application_name = 'github-app-enable-race'
-                                """
-                            ).fetchone()
-                            if waiting == (True,):
-                                break
-                            time.sleep(0.02)
-                        else:
-                            self.fail("concurrent enable did not wait on the lock")
-                    github_app.remove_repository_access(
-                        remove_connection,
-                        repository_id=access.repository_id,
-                        actor="github-app:installation_repositories",
-                        reason="repository removed",
-                    )
+            executor = self.enterContext(ThreadPoolExecutor(max_workers=1))
+            future = executor.submit(enable)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if holder.execute(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))",
+                    (waiter_pid,),
+                ).fetchone() == (True,):
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("concurrent enable did not wait on the lock")
+            yield holder, access, future
 
-            with self.assertRaisesRegex(
-                github_app.GitHubAppStateError,
-                "repository access is not available",
-            ):
-                future.result(timeout=5)
+    def test_concurrent_enable_fails_cleanly_after_repository_removal(self) -> None:
+        with self._waiting_enable(check_revision=False) as (holder, access, future):
+            github_app.remove_repository_access(
+                holder,
+                repository_id=access.repository_id,
+                actor="github-app:installation_repositories",
+                reason="repository removed",
+            )
+
+        with self.assertRaisesRegex(
+            github_app.GitHubAppStateError,
+            "repository access is not available",
+        ):
+            future.result(timeout=5)
+
+    def test_waiting_enable_rejects_revision_after_profile_change(self) -> None:
+        with self._waiting_enable(check_revision=True) as (holder, access, future):
+            github_app.enable_repository(
+                holder,
+                repository_id=access.repository_id,
+                expected_revision=access.revision,
+                profile_key="other-profile",
+                trigger_mode=github_app.TriggerMode.MANUAL,
+                actor="operator:other",
+                reason="enable a different profile",
+            )
+
+        with self.assertRaises(github_app.RepositoryAccessChanged):
+            future.result(timeout=5)
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            stored = github_app.get_repository_access(connection, access.repository_id)
+        self.assertEqual(stored.profile_key, "other-profile")
 
 
 if __name__ == "__main__":

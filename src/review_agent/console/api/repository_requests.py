@@ -130,11 +130,15 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
         body: RepositoryApproval,
         access: Annotated[AccessRequest, Depends(auth.current_scope)],
     ) -> repository_requests.RepositoryRequest:
+        # Both credential and inventory checks precede the approval write.
+        not_started = {"Review-Agent-Write-Status": "not-started"}
         try:
             authenticator = readiness.github_app_authenticator(os.environ)
         except (OSError, TypeError, ValueError) as exc:
             raise HTTPException(
-                503, "GitHub App credentials are not configured for approval"
+                503,
+                "GitHub App credentials are not configured for approval",
+                headers=not_started,
             ) from exc
         try:
             return console_application.approve_repository_request(
@@ -150,7 +154,8 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
             app_inventory.GitHubAppInventoryRetryable,
         ) as exc:
             raise HTTPException(
-                503, "GitHub verification is temporarily unavailable. Retry shortly"
+                503, "GitHub verification is temporarily unavailable. Retry shortly",
+                headers=not_started,
             ) from exc
         except (
             app_auth.GitHubAppTokenPermanent,
@@ -159,6 +164,7 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
             raise HTTPException(
                 502,
                 "GitHub could not verify this repository. Check its current name and App grant",
+                headers=not_started,
             ) from exc
         except github_app.GitHubAppStateError as exc:
             raise HTTPException(409, str(exc)) from exc

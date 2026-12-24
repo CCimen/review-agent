@@ -139,6 +139,13 @@ class ConnectionPage:
 
 
 @dataclass(frozen=True, slots=True)
+class ConnectionPauseImpact:
+    revision: int
+    team_names: tuple[str, ...]
+    has_more: bool
+
+
+@dataclass(frozen=True, slots=True)
 class _ConnectionRow:
     id: int
     runtime_key: str
@@ -310,14 +317,14 @@ def list_connections(
     )
 
 
-def get_connection(
+def _authorized_connection(
     connection: psycopg.Connection[TupleRow],
     scope: AccessScope,
     connection_id: int,
     *,
     manage: bool = False,
     lock: bool = False,
-) -> ModelConnection:
+) -> _ConnectionRow:
     with connection.cursor(row_factory=class_row(_ConnectionRow)) as cursor:
         row = cursor.execute(
             _CONNECTION_SELECT
@@ -328,7 +335,41 @@ def get_connection(
     if row is None:
         raise team_access.ResourceNotFound()
     _require(connection, scope, row, manage=manage)
+    return row
+
+
+def get_connection(
+    connection: psycopg.Connection[TupleRow],
+    scope: AccessScope,
+    connection_id: int,
+    *,
+    manage: bool = False,
+    lock: bool = False,
+) -> ModelConnection:
+    row = _authorized_connection(connection, scope, connection_id, manage=manage, lock=lock)
     return _view_rows(connection, scope, [row])[0]
+
+
+def pause_impact(
+    connection: psycopg.Connection[TupleRow], scope: AccessScope, connection_id: int
+) -> ConnectionPauseImpact:
+    """Current assignments only. Queued work retains its admitted connection."""
+    # Check visibility first so a hidden shared connection still returns 404.
+    row = _authorized_connection(connection, scope, connection_id)
+    _require(connection, scope, row, manage=True)
+    team_id = scope.team_id or row.team_id
+    limit = 10
+    teams = connection.execute(
+        """SELECT team.name FROM review_agent.teams team
+           LEFT JOIN review_agent.team_model_policies policy ON policy.team_id = team.id
+           WHERE (%s::bigint IS NULL OR team.id = %s)
+             AND COALESCE(policy.connection_id, %s) = %s
+           ORDER BY team.id LIMIT %s""",
+        (team_id, team_id, SHARED_CONNECTION_ID, row.id, limit + 1),
+    ).fetchall()
+    return ConnectionPauseImpact(
+        row.revision, tuple(name for (name,) in teams[:limit]), len(teams) > limit
+    )
 
 
 def _expected(current: ModelConnection, expected_revision: int) -> None:
@@ -786,13 +827,13 @@ def resolve_model(
     """Resolve once in the admission transaction, under the ownership barrier."""
     connection.execute("LOCK TABLE review_agent.admin_users IN SHARE MODE")
     row = connection.execute(
-        """SELECT ownership.team_id, COALESCE(policy.connection_id, 1),
+        """SELECT ownership.team_id, COALESCE(policy.connection_id, %s),
                   policy.provider, policy.model, policy.reasoning_effort
            FROM review_agent.repositories repository
            LEFT JOIN review_agent.team_repositories ownership ON ownership.repository_id = repository.id
            LEFT JOIN review_agent.team_model_policies policy ON policy.team_id = ownership.team_id
            WHERE repository.provider = 'github' AND repository.provider_repository_id = %s""",
-        (provider_repository_id,),
+        (SHARED_CONNECTION_ID, provider_repository_id),
     ).fetchone()
     if row is None:
         raise ModelPolicyUnavailable("Repository account assignment is unavailable")

@@ -24,10 +24,11 @@ import type { ComponentProps, InputHTMLAttributes } from "react";
 import { useEffect, useState } from "react";
 import { Link as RouterLink, useLocation } from "react-router-dom";
 import type { Account } from "./api";
-import { read, write } from "./api";
+import { isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { ScopedAnchor, ScopedLink as Link, isAdmin } from "./scope";
 import { ConfirmAction } from "./teams";
+import { useTableLayout } from "./useTableLayout";
 import { Empty, Form, Freshness, time } from "./ui";
 
 /** Leave the team workspace: a newly enabled repository has no team yet, so a
@@ -545,68 +546,148 @@ function AddRepository({
   );
 }
 
+type RepositoryControls = {
+  defaultProfile: string;
+  compact: boolean;
+  canConfirm: boolean;
+};
+
 function RepositoryAction({
   repository,
   defaultProfile,
-}: {
-  repository: RepositoryAccess;
-  defaultProfile: string;
-}) {
-  const [profile, setProfile] = useState(
-    repository.profile ?? defaultProfile,
-  );
+  compact,
+  canConfirm,
+}: RepositoryControls & { repository: RepositoryAccess }) {
+  const client = useQueryClient();
+  const [profile, setProfile] = useState("");
+  const [opened, setOpened] = useState<Pick<RepositoryAccess, "enabled" | "revision">>();
   if (!repository.enabled && repository.access !== "available") {
     return (
       <Text color="secondary">Restore GitHub access before enabling</Text>
     );
   }
-  return repository.enabled ? (
+  if (!repository.revision) {
+    return (
+      <Text>Access version unavailable. Refresh repositories or check the server version.</Text>
+    );
+  }
+  // Keep the original action and input visible if another admin saves first.
+  const enabled = opened?.enabled ?? repository.enabled;
+  return (
     <ConfirmAction
-      label="Disable reviews"
-      path={`/api/access/repositories/${repository.repository_id}/disable`}
-      description="Disabling stops new review requests and blocks automatic activation. Review history is retained. To revoke GitHub access too, remove the repository in the GitHub App installation settings."
+      key={enabled ? "disable" : "enable"}
+      label={enabled ? "Disable reviews" : "Enable reviews"}
+      onOpenChange={(open) => {
+        setOpened(open ? { enabled: repository.enabled, revision: repository.revision } : undefined);
+        setProfile(open ? (repository.profile ?? defaultProfile) : "");
+      }}
+      canConfirm={canConfirm && !!opened}
+      conflict={opened && opened.revision !== repository.revision ? "Repository access changed." : undefined}
+      onError={(error) => {
+        // Disabling has no draft. When enabling, keep the draft to compare
+        // with the profile another admin may have saved after a timeout.
+        if (enabled && isTemporaryFailure(error)) setOpened(undefined);
+        void client.invalidateQueries({ queryKey: ["access", "repositories"] });
+      }}
+      recovery="Use Refresh repositories to check the saved status and profile. Close to see available actions."
+      path={`/api/access/repositories/${repository.repository_id}/${enabled ? "disable" : "enable"}`}
+      body={{
+        expected_revision: opened?.revision,
+        ...(!enabled && { profile: profile.trim() }),
+      }}
+      description={
+        enabled
+          ? "Disabling stops new review requests and blocks automatic activation. Review history is retained. To revoke GitHub access too, remove the repository in the GitHub App installation settings."
+          : "Enabling admits new review requests using the selected profile."
+      }
       variant="ghost"
-      size="sm"
-    />
-  ) : (
-    <ConfirmAction
-      label="Enable reviews"
-      path={`/api/access/repositories/${repository.repository_id}/enable`}
-      body={{ profile: profile.trim() }}
-      description="Enabling admits new review requests using the selected profile."
-      variant="ghost"
-      size="sm"
+      size={compact ? "lg" : "sm"}
     >
-      <TextInput
-        label={"Profile"}
-        isRequired={true}
-        value={profile}
-        onChange={(value) => setProfile(value)}
-        {...({
-          required: true,
-          maxLength: 100,
-        } satisfies InputHTMLAttributes<HTMLInputElement>)}
-      />
+      {!enabled && (
+        <TextInput
+          label="Profile draft"
+          isRequired
+          value={profile}
+          onChange={setProfile}
+          {...({
+            required: true,
+            maxLength: 100,
+          } satisfies InputHTMLAttributes<HTMLInputElement>)}
+        />
+      )}
     </ConfirmAction>
   );
 }
 
-function repositoryColumns(
-  defaultProfile: string,
-): TableColumn<RepositoryAccess>[] {
+function repositoryColumns(controls: RepositoryControls): TableColumn<RepositoryAccess>[] {
+  const { compact } = controls;
+  const identity = (repository: RepositoryAccess) => (
+    <VStack gap={1}>
+      <Text weight="bold" wordBreak="break-word">
+        {repository.repository}
+      </Text>
+      <Text color="secondary" type="supporting">
+        ID {repository.repository_id}
+      </Text>
+    </VStack>
+  );
+  const reviews = (repository: RepositoryAccess) => {
+    // A repository never enabled can still activate on its first review.
+    const state = repository.enabled
+      ? "Enabled"
+      : repository.automatic_activation_blocked
+        ? "Disabled"
+        : "Not enabled";
+    return (
+      <VStack gap={1}>
+        <HStack gap={2} vAlign="center">
+          <StatusDot
+            aria-hidden="true"
+            variant={repository.enabled ? "success" : "neutral"}
+            label={state}
+          />
+          <Text>{compact ? `Reviews ${state.toLowerCase()}` : state}</Text>
+        </HStack>
+        {repository.automatic_activation_blocked && (
+          <Text color="secondary" type="supporting">
+            Automatic activation blocked
+          </Text>
+        )}
+      </VStack>
+    );
+  };
+  // Keep the action in the same keyed cell across panel and text size changes.
+  const action: TableColumn<RepositoryAccess> = {
+    key: "action",
+    header: compact ? "Repository" : "Action",
+    width: compact ? proportional(1) : proportional(2, { minWidth: 300 }),
+    renderCell: (repository) => (
+      <VStack gap={2}>
+        {compact && (
+          <>
+            {identity(repository)}
+            <Text type="supporting" wordBreak="break-word">
+              GitHub access {repository.access.replaceAll("_", " ")} · Profile{" "}
+              {repository.profile ?? "—"}
+            </Text>
+            {reviews(repository)}
+          </>
+        )}
+        <RepositoryAction
+          key={`${repository.repository_id}:${repository.access}:${!!repository.revision}`}
+          repository={repository}
+          {...controls}
+        />
+      </VStack>
+    ),
+  };
+  if (compact) return [action];
   return [
     {
       key: "repository",
       header: "Repository",
       width: proportional(2, { minWidth: 240 }),
-      renderCell: (repository) => (
-        <VStack gap={1}>
-          <Text weight="bold">{repository.repository}</Text>
-          <Text color="secondary" type="supporting">
-            ID {repository.repository_id}
-          </Text>
-        </VStack>
-      ),
+      renderCell: identity,
     },
     {
       key: "access",
@@ -620,33 +701,7 @@ function repositoryColumns(
       key: "reviews",
       header: "Reviews",
       width: pixel(200),
-      renderCell: (repository) => {
-        // "Disabled" is a decision someone made; a repository that was never
-        // enabled may still activate on its first review under automatic
-        // activation.
-        const reviewState = repository.enabled
-          ? "Enabled"
-          : repository.automatic_activation_blocked
-            ? "Disabled"
-            : "Not enabled";
-        return (
-          <VStack gap={1}>
-            <HStack gap={2} vAlign="center">
-              <StatusDot
-                aria-hidden="true"
-                variant={repository.enabled ? "success" : "neutral"}
-                label={reviewState}
-              />
-              <Text>{reviewState}</Text>
-            </HStack>
-            {repository.automatic_activation_blocked && (
-              <Text color="secondary" type="supporting">
-                Automatic activation blocked
-              </Text>
-            )}
-          </VStack>
-        );
-      },
+      renderCell: reviews,
     },
     {
       key: "profile",
@@ -654,23 +709,13 @@ function repositoryColumns(
       width: pixel(170),
       renderCell: (repository) => <Text>{repository.profile ?? "—"}</Text>,
     },
-    {
-      key: "action",
-      header: "Action",
-      width: proportional(2, { minWidth: 300 }),
-      renderCell: (repository) => (
-        <RepositoryAction
-          key={`${repository.repository_id}:${repository.enabled}`}
-          repository={repository}
-          defaultProfile={defaultProfile}
-        />
-      ),
-    },
+    action,
   ];
 }
 
 export function Access() {
   const { search } = useLocation();
+  const { compact, ref } = useTableLayout(1050);
   const openAdd = new URLSearchParams(search).get("add") === "1";
   const [installationCursors, setInstallationCursors] = useState([0]);
   const [repositoryCursors, setRepositoryCursors] = useState([0]);
@@ -693,7 +738,7 @@ export function Access() {
     queryFn: ({ signal }) =>
       read<RepositoryAccessPage>(
         `/api/access/repositories?limit=50&after_id=${repositoryCursor}`,
-        signal,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       ),
   });
   useEffect(() => {
@@ -825,16 +870,29 @@ export function Access() {
         <VStack gap={4} as="section">
           <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
             <Heading level={2}>Repositories</Heading>
-            <Text>{repositories.data.items.length} shown</Text>
+            <HStack gap={3} wrap="wrap" vAlign="center">
+              <Text>{repositories.data.items.length} shown</Text>
+              <Button
+                label="Refresh repositories"
+                variant="secondary"
+                size={compact ? "lg" : "md"}
+                type="button"
+                isDisabled={repositories.isFetching}
+                onClick={() => void repositories.refetch()}
+              />
+            </HStack>
           </HStack>
           {repositories.data.items.length ? (
-            <VStack gap={4}>
+            <VStack gap={4} ref={ref}>
               <Table
                 aria-label="Repository access"
                 data={repositories.data.items}
-                columns={repositoryColumns(
-                  repositories.data.capability.default_profile,
-                )}
+                columns={repositoryColumns({
+                  defaultProfile: repositories.data.capability.default_profile,
+                  compact,
+                  canConfirm:
+                    repositories.fetchStatus === "idle" && !repositories.isError,
+                })}
                 idKey="repository_id"
                 density="balanced"
                 dividers="rows"

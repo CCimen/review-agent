@@ -15,6 +15,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const transfer = "/api/repository-ownership/42", timeout = Promise.withResolvers();
   const previews = [], conflict = Promise.withResolvers();
   const firstPreview = Promise.withResolvers();
+  const rename = Promise.withResolvers();
   const teamRead = Promise.withResolvers(), filtered = Promise.withResolvers(), sourceRead = Promise.withResolvers();
   let stallPreview = false, dropRemoval = false, dropAssignment = false, renamed = false;
   let nextOwner = touch ? null : 7;
@@ -51,6 +52,9 @@ module.exports = async function verifyOwnership(browser, dist, width) {
         repository_count: moved ? 0 : owner === 1 ? 2 : 1,
       } });
     }
+    if (pathname === "/api/teams/1/members") {
+      return route.fulfill({ json: { items: [], next_offset: null } });
+    }
     if (pathname === "/api/teams/1/repositories") {
       const items = moved ? [] : [{ repository_id: 42, repository: "org/service", enabled: true }];
       if (owner === 1) items.push({ repository_id: 41, repository: "org/listed", enabled: true });
@@ -75,6 +79,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     if (pathname === transfer && req.method() === "PUT") {
       writes.push(req.postDataJSON());
       if (owner === 1) {
+        if (touch) await rename.promise;
         renamed = true;
         return route.fulfill({ status: 409, json: { detail: "Destination changed." } });
       }
@@ -305,10 +310,26 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   // Resolve a rename conflict for #42, then move #41 without leaving the page.
   moved = false;
   owner = 1;
-  await openMove();
+  if (touch) await page.goto("/teams/1?team_id=1&tab=");
+  await openMove(touch);
   await page.getByText(/Move org\/service and its history to Payments/).waitFor();
+  const rejected = page.waitForResponse(r => r.request().method() === "PUT" && r.status() === 409);
   await press(confirm);
-  await press(refresh);
+  if (touch) {
+    // A blank tab is still the repositories view after Back.
+    await press(button("Members"));
+    await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
+    rename.resolve();
+    await rejected;
+    await page.goBack();
+    await page.getByText("org/service is assigned to team #1.", { exact: true }).waitFor();
+    assert.equal(await button("Repositories").getAttribute("aria-current"), "true");
+    await press(button("Dismiss Could not confirm the assignment for repository #42"));
+    await openMove(true);
+  } else {
+    await rejected;
+    await press(refresh);
+  }
   await page.getByText(/Move org\/service and its history to Billing/).waitFor();
   await refresh.waitFor({ state: "hidden" });
   const secondRow = page.getByRole("link", { name: "org/listed" });

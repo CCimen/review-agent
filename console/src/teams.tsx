@@ -1592,7 +1592,7 @@ export function RepositoryRequests({
 export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
-  const tab = teamTab(params);
+  const tab = teamTab(params, scope.current.role);
   const interruptedMoves = usePageMoves(tracker, tab);
   const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
   const client = useQueryClient();

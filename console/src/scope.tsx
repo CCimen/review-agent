@@ -102,8 +102,12 @@ export function teamIdFromPath(pathname: string) {
   return /^\/teams\/([1-9]\d{0,18})$/.exec(pathname)?.[1] ?? null;
 }
 
-export function teamTab(params: URLSearchParams) {
-  return params.get("tab") ?? "repositories";
+export function teamTab(params: URLSearchParams, role: Account["role"]) {
+  const tab = params.get("tab");
+  if (tab === "audit" && isAdmin(role)) return tab;
+  return tab === "members" || tab === "models" || tab === "documentation" || tab === "requests"
+    ? tab
+    : "repositories";
 }
 
 export function ScopeProvider({

@@ -227,7 +227,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def read_batch(self, paths: object, **extra: object) -> dict[str, object]:
         return json.loads(tools.pr_diff.__wrapped__({
-            "run_id": self.source.run_id, "paths": paths, "max_chars": 1000, **extra
+            "run_id": self.source.run_id, "paths": paths, **extra
         }))
 
     def test_omitted_diff_keeps_distinct_paths_and_coverage_for_sibling_files(self) -> None:
@@ -253,7 +253,8 @@ class ReviewDiffReuseTests(unittest.TestCase):
             return f"diff --git a/{name} b/{name}\n--- /dev/null\n+++ b/{name}\n{patch_of(size)}\n"
 
         result = self.read_batch(
-            ["small1.py", "big.py", "mid.py", "nopatch.py", "mid2.py", "small2.py", "unknown.py"]
+            ["small1.py", "big.py", "mid.py", "nopatch.py", "mid2.py", "small2.py", "unknown.py"],
+            max_chars=1000,
         )
 
         self.assertEqual(result["paths_returned"], ["small1.py", "mid.py", "small2.py"])
@@ -280,6 +281,17 @@ class ReviewDiffReuseTests(unittest.TestCase):
             result = self.read_batch(["a.py", *absent])
         self.assertIn("request fewer paths", result["error"])
         self.record.assert_not_called()
+
+    def test_batch_uses_its_serialized_budget_unless_text_is_limited(self) -> None:
+        limits = tools.capacity.CapacityLimits(100_000, 14_285, 160_000)
+        paths = ["a.py", "b.py"]
+        self.use_files({name: "@@ -0,0 +1 @@\n+" + "x" * 9000 for name in paths})
+        with tools.capacity.execution(limits):
+            full = self.read_batch(paths)
+            smaller = self.read_batch(paths, max_chars=limits.text_page_max_chars)
+        self.assertEqual(full["paths_returned"], paths)
+        self.assertEqual(smaller["paths_returned"], ["a.py"])
+        self.assertEqual(smaller["deferred_paths"], ["b.py"])
 
     def test_batch_stays_within_its_share_of_the_parallel_result_budget(self) -> None:
         # Quotes double in JSON: 900 raw characters fit the text page but not the

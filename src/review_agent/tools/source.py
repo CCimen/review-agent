@@ -902,17 +902,16 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
         paths = parse_paths(args.get("paths"))
         if path and paths:
             raise ToolInputError("use either path or paths, not both")
+        # Batches measure JSON escaping while packing whole files. Only text
+        # pages need to reserve the worst-case expansion for every character.
+        limits = capacity.current()
+        page_limit = limits.batch_result_max_chars if paths else limits.text_page_max_chars
         try:
-            requested = int(
-                args.get("max_chars", capacity.current().text_page_max_chars)
-            )
+            requested = int(args.get("max_chars", page_limit))
             start_char = int(args.get("start_char", 0))
         except (TypeError, ValueError) as exc:
             raise ToolInputError("max_chars and start_char must be integers") from exc
-        max_chars = max(
-            capacity.MIN_TEXT_PAGE_CHARS,
-            min(requested, capacity.current().text_page_max_chars),
-        )
+        max_chars = max(capacity.MIN_TEXT_PAGE_CHARS, min(requested, page_limit))
         if start_char < 0:
             raise ToolInputError("start_char must be non-negative")
         if start_char and not path:

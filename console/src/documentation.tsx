@@ -22,13 +22,14 @@ import {
 } from "@astryxdesign/core/Table";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import documentationStarter from "../../examples/repository-context/.review-agent/documentation.toml?raw";
 import { APIError, isTemporaryFailure, read, write } from "./api";
-import type { RepositoryPage } from "./api";
+import type { Account, RepositoryPage } from "./api";
 import type { components } from "./api.generated";
-import { ScopedLink as Link, useScope } from "./scope";
+import { isAdmin, ScopedLink as Link, teamIdFromPath, useScope } from "./scope";
 import {
   Copy,
   Empty,
@@ -915,6 +916,7 @@ type OwnershipAction = {
   expectedTeamId: number | null;
   label: string;
   done: (message: string) => void;
+  trackMove?: (repositoryId: number, destinationTeamId: number) => () => void;
 };
 
 // Replace lost focus without interrupting an operator who has moved on.
@@ -929,6 +931,16 @@ function focusIfLost(element: HTMLElement | null) {
 
 function ownershipMessage(confirmed: OwnershipPreview) {
   return `${confirmed.repository} now belongs to ${confirmed.destination_team_name}`;
+}
+
+function matchesAssignment(
+  preview: OwnershipPreview | undefined,
+  repositoryId: number,
+  destinationTeamId: number,
+): preview is OwnershipPreview {
+  return preview?.repository_id === repositoryId &&
+    preview.destination_team_id === destinationTeamId &&
+    Boolean(preview.repository?.trim() && preview.destination_team_name?.trim() && preview.revision);
 }
 
 export function OwnershipReceipt({ title, dismiss }: { title: string; dismiss?: () => void }) {
@@ -946,15 +958,26 @@ export function OwnershipReceipt({ title, dismiss }: { title: string; dismiss?: 
   );
 }
 
-function useOwnershipKey(repositoryId: number) {
-  return ["save-repository-owner", useScope().current.id, repositoryId];
+function needsOwnershipCheck(error: Error | null) {
+  return error !== null && (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409));
+}
+
+const ownershipKey = ["save-repository-owner"];
+
+export function useOwnershipPending(repositoryId: number | null) {
+  const { current } = useScope();
+  const pending = useMutationState({
+    filters: { mutationKey: ownershipKey, status: "pending" },
+    select: (mutation) => mutation.options.mutationKey,
+  });
+  return pending.some((key) => key?.[1] === current.id && key[2] === repositoryId);
 }
 
 function useOwnershipChange({
-  repositoryId, destinationTeamId, expectedTeamId, label, done,
+  repositoryId, destinationTeamId, expectedTeamId, label, done, trackMove,
 }: OwnershipAction) {
   const refresh = usePolicyRefresh();
-  const client = useQueryClient();
+  const { current } = useScope();
   // Only the mounted selection may show a receipt or change the URL. If
   // it was replaced, refresh every preview, including a reselected team.
   const complete = useRef<typeof done | null>(null);
@@ -963,7 +986,8 @@ function useOwnershipChange({
     return () => { complete.current = null; };
   }, [done]);
   return useMutation({
-    mutationKey: useOwnershipKey(repositoryId),
+    mutationKey: [...ownershipKey, current.id, repositoryId],
+    onMutate: () => trackMove?.(repositoryId, destinationTeamId),
     networkMode: "always",
     retry: false,
     mutationFn: (confirmed: OwnershipPreview) =>
@@ -973,10 +997,13 @@ function useOwnershipChange({
         expected_documentation_revision: confirmed.revision,
         reason: label,
       } satisfies components["schemas"]["RepositoryAssignment"], AbortSignal.timeout(30_000)),
-    onError: () => {
+    onError: (error, _, forget) => {
       if (!complete.current) {
-        return client.invalidateQueries({ queryKey: ["ownership-documentation", repositoryId] });
+        // The server may have committed after the new scope loaded its lists.
+        void refresh();
+        return;
       }
+      if (!needsOwnershipCheck(error)) forget?.();
     },
     onSuccess: (_, confirmed) => {
       const current = complete.current;
@@ -1013,31 +1040,26 @@ export function OwnershipDocumentationAction(props: OwnershipAction) {
         <Banner
           status="warning"
           title="Could not confirm the assignment"
-          description="Reopen the preview to check repository ownership."
+          description={isTemporaryFailure(save.error)
+            ? "The move may already have completed. Reopen the preview to check repository ownership."
+            : "Reopen the preview to check repository ownership."}
         />
       )}
       {open && (
         <OwnershipDocumentationConfirmation
           {...props}
           save={save}
-          cancel={() => setOpen(false)}
+          close={() => setOpen(false)}
         />
       )}
     </VStack>
   );
 }
 
-function OwnershipDocumentationConfirmation({
-  repositoryId,
-  destinationTeamId,
-  expectedTeamId,
-  label,
-  done,
-  cancel,
-  save,
-}: OwnershipAction & { cancel: () => void; save: ReturnType<typeof useOwnershipChange> }) {
+function useOwnershipPreview(repositoryId: number, destinationTeamId: number, enabled = true) {
   const scope = useScope();
-  const query = useQuery({
+  return useQuery({
+    enabled,
     queryKey: [
       "ownership-documentation",
       repositoryId,
@@ -1059,14 +1081,107 @@ function OwnershipDocumentationConfirmation({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+}
+
+type TrackedMove = Pick<OwnershipAction, "repositoryId" | "destinationTeamId"> & {
+  revision: number;
+};
+
+// Keep only IDs above the access-revision remount. Even a successful PUT can
+// finish just before the operator's own team membership is refreshed.
+export function useInterruptedMoves(current: Account | null | undefined) {
+  const { key, pathname, search, state } = useLocation();
+  const source = teamIdFromPath(pathname);
+  const assigning = pathname === "/teams";
+  const params = new URLSearchParams(search);
+  // Searching and paging change the location key, not the assignment.
+  const repository = assigning ? params.get("assign_repository") : null;
+  const sessionFor = (repo: string | null) => JSON.stringify([
+    pathname, params.get("team_id"), current?.id, current?.role, repo, assigning ? null : key,
+  ]);
+  const session = sessionFor(repository);
+  const [tracked, setTracked] = useState<{ session: string; moves: TrackedMove[] }>({
+    session, moves: [],
+  });
+  if (tracked.moves.length && tracked.session !== session) {
+    // Follow the successful URL cleanup once. Returning to the original
+    // assignment later starts a new decision.
+    const receipt = assigning && !repository && state?.assignedRepository;
+    const retained = receipt && tracked.session === sessionFor(String(receipt));
+    setTracked({ session, moves: retained ? tracked.moves : [] });
+  }
+  if ((!source && !assigning) || !current || !isAdmin(current.role)) return null;
+  const revision = current.access_revision;
+
+  function forget(move: TrackedMove) {
+    setTracked((previous) => ({
+      ...previous, moves: previous.moves.filter((item) => item !== move),
+    }));
+  }
+  function trackMove(repositoryId: number, destinationTeamId: number) {
+    const move = { repositoryId, destinationTeamId, revision };
+    setTracked((previous) => ({
+      session, moves: [...previous.moves.filter((item) => item.repositoryId !== repositoryId), move],
+    }));
+    return () => forget(move);
+  }
+  const moves = tracked.session === session ? tracked.moves : [];
+  return {
+    trackMove,
+    assignmentId: assigning ? moves[0]?.repositoryId : undefined,
+    dismiss: (repositoryId: number) => {
+      const match = moves.find((move) => move.repositoryId === repositoryId);
+      if (match) forget(match);
+    },
+    rechecks: moves.filter((move) => move.revision !== revision)
+      .map((move) => ({ ...move, dismiss: () => forget(move) })),
+  };
+}
+
+export function RecheckMove({
+  repositoryId, destinationTeamId, dismiss, onConfirmed,
+}: TrackedMove & { dismiss: () => void; onConfirmed?: () => void }) {
+  const pending = useOwnershipPending(repositoryId);
+  // Resolving a selected team's role changes the scope key a second time.
+  const loadingTeam = useScope().teamQuery.isLoading;
+  const query = useOwnershipPreview(repositoryId, destinationTeamId, !pending && !loadingTeam);
+  const preview = query.data;
+  const confirmed = !pending && !loadingTeam && query.isSuccess && !query.isFetching &&
+    matchesAssignment(preview, repositoryId, destinationTeamId) && preview.previous_team_id === destinationTeamId;
+  useEffect(() => {
+    if (confirmed) onConfirmed?.();
+  }, [confirmed, onConfirmed]);
+  if (pending) return <Text role="status">Saving assignment for repository #{repositoryId}…</Text>;
+  if (loadingTeam || query.isPending || query.isFetching) return <Text role="status">Checking repository ownership…</Text>;
+  if (confirmed) return <OwnershipReceipt title={ownershipMessage(preview)} dismiss={dismiss} />;
+  return (
+    <Banner
+      status="warning"
+      title={`Could not confirm the assignment for repository #${repositoryId}`}
+      description="Check who owns the repository before trying again."
+      isDismissable
+      onDismiss={dismiss}
+      endContent={<Button ref={focusIfLost} label="Refresh assignment preview" onClick={() => void query.refetch()} />}
+    />
+  );
+}
+
+function OwnershipDocumentationConfirmation({
+  repositoryId,
+  destinationTeamId,
+  expectedTeamId,
+  label,
+  done,
+  close,
+  save,
+}: OwnershipAction & { close: () => void; save: ReturnType<typeof useOwnershipChange> }) {
+  const query = useOwnershipPreview(repositoryId, destinationTeamId);
   // A different target or a return to this page creates a new observer.
-  const pending = useIsMutating({ mutationKey: useOwnershipKey(repositoryId) }) > 0;
+  const pending = useOwnershipPending(repositoryId);
   const uncertain = save.isError && isTemporaryFailure(save.error);
-  const stale = uncertain || (save.error instanceof APIError && save.error.status === 409);
+  const stale = needsOwnershipCheck(save.error);
   const preview = save.isPending ? save.variables : query.data;
-  const verified = preview?.repository_id === repositoryId &&
-    preview.destination_team_id === destinationTeamId &&
-    Boolean(preview.repository?.trim() && preview.destination_team_name?.trim() && preview.revision);
+  const verified = matchesAssignment(preview, repositoryId, destinationTeamId);
   const ownershipChanged = verified && preview.previous_team_id !== expectedTeamId;
   const atDestination = ownershipChanged && preview.previous_team_id === destinationTeamId;
   const refresh = usePolicyRefresh();
@@ -1140,7 +1255,7 @@ function OwnershipDocumentationConfirmation({
                   : "Could not move the repository"
             }
             description={uncertain
-              ? "The move may still complete. Refresh the preview to check who owns the repository before trying again."
+              ? "The move may already have completed. Refresh the preview to check who owns the repository before trying again."
               : save.error.message}
           />
         )}
@@ -1164,7 +1279,7 @@ function OwnershipDocumentationConfirmation({
             isDisabled={!canSave}
             isLoading={save.isPending}
           />
-          <Button label={ownershipChanged ? "Close" : "Cancel"} isDisabled={save.isPending} onClick={cancel} />
+          <Button label="Close" isDisabled={save.isPending} onClick={close} />
         </HStack>
       </VStack>
     </Form>

@@ -38,6 +38,7 @@ import { ConsoleLayout } from "./console";
 import {
   DocumentationOverviewPage,
   RepositoryDocumentationSection,
+  useInterruptedMoves,
 } from "./documentation";
 import { RepositoryReviewRequestersSection } from "./reviewRequesters";
 import { History, ReviewPage } from "./history";
@@ -524,6 +525,7 @@ function Application({
     retry: false,
   });
   const signedOut = me.data === null;
+  const interruptedMoves = useInterruptedMoves(me.data);
   useEffect(() => {
     if (signedOut)
       client.removeQueries({
@@ -573,8 +575,8 @@ function Application({
               </Text>
             )}
             <Routes>
-              <Route path="/teams" element={<TeamsPage />} />
-              <Route path="/teams/:teamId" element={<TeamDetail />} />
+              <Route path="/teams" element={<TeamsPage interruptedMoves={interruptedMoves} />} />
+              <Route path="/teams/:teamId" element={<TeamDetail interruptedMoves={interruptedMoves} />} />
               <Route
                 path="/repository-requests"
                 element={<RepositoryRequests />}

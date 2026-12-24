@@ -335,6 +335,9 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 pending.result(timeout=3)
 
     def test_assignment_requires_a_fresh_preview_after_either_name_changes(self) -> None:
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
         repository_id = self.repositories[2]
         url = f"/api/repository-ownership/{repository_id}"
 
@@ -355,6 +358,8 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             )
 
         original = preview()
+        # Release the rename lock before joining the worker, even on failure.
+        executor = self.enterContext(ThreadPoolExecutor(max_workers=1))
         with psycopg.connect(DSN) as connection, connection.transaction():
             registry.ensure_repository(
                 connection,
@@ -362,8 +367,23 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                     provider="github", provider_repository_id=932, full_name="example/new"
                 ),
             )
-        self.assertEqual(assign(original["revision"]).status_code, 409)
+            pending = executor.submit(assign, original["revision"])
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if connection.execute(
+                    "SELECT 1 FROM pg_locks WHERE NOT granted "
+                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1"
+                ).fetchone():
+                    break
+                if pending.done():
+                    self.fail(f"PUT did not wait: {pending.result().status_code}")
+                time.sleep(0.02)
+            else:
+                self.fail("Assignment did not wait for the repository rename")
+        response = pending.result(timeout=5)
+        self.assertEqual(response.status_code, 409, response.text)
         renamed = preview()
+        self.assertIsNone(renamed["previous_team_id"])
         self.assertEqual(renamed["repository"], "example/new")
         team_url = f"/api/teams/{self.other}"
         response = self.client.patch(

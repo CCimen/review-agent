@@ -12,23 +12,46 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const mode = { effective_mode: "manual", configured_mode: "manual", deployment_enabled: true };
   const endpoint = "/api/repository-ownership/41";
   const writes = [], release = Promise.withResolvers();
+  const transfer = "/api/repository-ownership/42", timeout = Promise.withResolvers();
+  const previews = [], conflict = Promise.withResolvers();
+  let remounted = false, moved = false, assigned = false;
   await page.route("**/*", route => {
     const req = route.request(), { origin, pathname, searchParams } = new URL(req.url());
     if (origin !== "http://console.test") return route.abort();
     if (pathname.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, pathname) });
     if (!pathname.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
     if (pathname === "/api/me") return route.fulfill({ json: {
-      id: "operator", email: "admin@example.test", role: "admin", active: true, access_revision: 1,
+      id: "operator", email: "admin@example.test", role: "admin", active: true, access_revision: assigned ? 3 : remounted ? 2 : 1,
     } });
-    if (pathname === "/api/teams") return route.fulfill({ json: searchParams.get("search")
+    if (pathname === "/api/teams") return route.fulfill({ json: searchParams.get("search") === "other"
       ? { items: [], total: 0 } : { items: [team], total: 1 } });
+    if (pathname === "/api/teams/1") return route.fulfill({ json: {
+      id: 1, name: "Source", role: "maintainer", revision: 1, repository_count: moved ? 0 : 1,
+    } });
+    if (pathname === "/api/teams/1/repositories") return route.fulfill({ json: {
+      items: moved ? [] : [{ repository_id: 42, repository: "org/service", enabled: true }], next_after_id: null,
+    } });
+    if (pathname === transfer + "/preview") {
+      previews.push([searchParams.get("team_id"), searchParams.get("destination_team_id")]);
+      return route.fulfill({ json: {
+        repository_id: 42, repository: moved ? "org/renamed" : "org/service",
+        destination_team_id: 7, destination_team_name: "Payments", previous_team_id: moved ? 7 : 1,
+        before: mode, after: mode, revision: moved ? "after" : "before",
+      } });
+    }
+    if (pathname === transfer && req.method() === "PUT") {
+      writes.push(req.postDataJSON());
+      return timeout.promise.then(() => route.abort("timedout"));
+    }
     if (pathname === endpoint + "/preview") return route.fulfill({ json: {
-      repository_id: 41, previous_team_id: null, destination_team_id: Number(searchParams.get("destination_team_id")),
-      repository: writes.length ? "org/billing" : "org/api", destination_team_name: writes.length ? "Billing" : "Payments",
+      repository_id: 41, previous_team_id: assigned ? 7 : null, destination_team_id: Number(searchParams.get("destination_team_id")),
+      repository: assigned ? "org/current" : writes.length ? "org/billing" : "org/api",
+      destination_team_name: writes.length ? "Billing" : "Payments",
       before: { ...mode, source: "unassigned" }, after: { ...mode, source: "team" }, revision: writes.length ? "v2" : "v1",
     } });
     if (pathname === endpoint && req.method() === "PUT") {
       writes.push(req.postDataJSON());
+      if (moved) return conflict.promise.then(() => route.fulfill({ status: 409, json: { detail: "Owner changed." } }));
       if (writes.length === 1) return route.fulfill({ status: 409, json: { detail: "Preview changed." } });
       return release.promise.then(() => route.fulfill({ status: 204 }));
     }
@@ -58,11 +81,62 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const sent = page.waitForRequest(r => r.method() === "PUT" && new URL(r.url()).pathname === endpoint);
   await press(submit);
   await sent;
+  const close = page.getByRole("button", { name: "Close assignment", exact: true, disabled: true });
+  await close.waitFor();
   await page.getByRole("main").getByLabel("Find a team").fill("other");
   await page.getByText("No matching teams", { exact: true }).waitFor();
+  await press(button("Hide preview"));
+  await close.waitFor();
   release.resolve();
   await page.getByText("org/billing now belongs to Billing", { exact: true }).waitFor();
   assert.deepEqual([...new URL(page.url()).searchParams], [["search", "other"]]);
   assert.deepEqual(writes, [payload("v1"), payload("v2")]);
+
+  // A move can change the admin's own access revision while the PUT is outstanding.
+  await page.clock.install();
+  await page.goto("/teams/1?team_id=1");
+  await press(button("Move to another team"));
+  await page.getByRole("textbox", { name: "Find destination team" }).fill("Ca");
+  await press(page.getByRole("combobox", { name: "Destination" }));
+  const option = page.getByRole("option", { name: team.name, exact: true });
+  await option.waitFor();
+  if (touch) await option.tap();
+  else { await page.keyboard.press("End"); await page.keyboard.press("Enter"); }
+  await press(button("Preview move"));
+  await page.getByText(/Move org\/service and its history to Payments/).waitFor();
+  const started = page.waitForRequest(r => r.method() === "PUT");
+  await press(button("Confirm move"));
+  await started;
+  remounted = true;
+  await page.clock.fastForward(10_001);
+  await page.getByText(/Moving org\/service/).waitFor({ state: "hidden" });
+  await button("Move to another team").waitFor();
+  moved = true;
+  timeout.resolve();
+  await page.getByText("No repositories assigned", { exact: true }).waitFor();
+  await page.getByText("org/renamed now belongs to Payments", { exact: true }).waitFor();
+  assert.deepEqual(previews, [[null, "7"], [null, "7"]]);
+  assert.deepEqual(writes.slice(2), [{ ...payload("before"), expected_team_id: 1, reason: "Confirm move" }]);
+  // A destination team member can also see a new revision before a late
+  // conflict. Check the actual owner without losing the list filters.
+  await page.goto("/teams?assign_repository=41&search=Billing&days=14");
+  await press(assign);
+  await form.getByText("Move org/billing and its history to Billing.", { exact: true }).waitFor();
+  const attempted = page.waitForRequest(r => r.method() === "PUT");
+  await press(submit);
+  await attempted;
+  await page.getByRole("main").getByRole("combobox", { name: "Find a team", exact: true }).fill("other");
+  await page.clock.fastForward(300);
+  await page.getByText("No matching teams", { exact: true }).waitFor();
+  assigned = true;
+  await page.clock.fastForward(10_001);
+  await form.waitFor({ state: "hidden" });
+  conflict.resolve();
+  await page.getByText("org/current now belongs to Billing", { exact: true }).waitFor();
+  await page.waitForURL(url => !url.searchParams.has("assign_repository"));
+  assert.equal(new URL(page.url()).search, "?search=other&days=14");
+  await page.goBack();
+  assert.equal(new URL(page.url()).pathname, "/teams/1");
+  assert.deepEqual(writes.slice(3), [payload("v2")]);
   await page.close();
 };

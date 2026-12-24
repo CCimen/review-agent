@@ -1728,6 +1728,15 @@ async function verify(browser, width) {
   assert(await focused(otherLink));
   await removeAfterTab();
   assert(await focused(teamsHeading));
+  // The selector catches up after the list. Adding team_id is still this visit.
+  const selectorUrl = "**/api/teams?limit=100";
+  const oneTeam = r => r.fulfill({ json: { items: [team], total: 1 } });
+  await page.route(selectorUrl, oneTeam, { times: 1 });
+  await page.route(directory, oneTeam, { times: 1 });
+  await page.clock.fastForward(10_001);
+  await page.waitForURL("/teams?team_id=1");
+  await afterRender();
+  assert(await focused(teamsHeading));
 
   // Forward and Back revisit the same entry. A refresh must not steal typing.
   await page.goForward();
@@ -1739,8 +1748,7 @@ async function verify(browser, width) {
 
   // A single workspace resolving on the detail page adds team_id on Back.
   const sole = Promise.withResolvers();
-  const selectorUrl = "**/api/teams?limit=100";
-  await page.route(selectorUrl, r => sole.promise.then(() => r.fulfill({ json: { items: [team], total: 1 } })), { times: 1 });
+  await page.route(selectorUrl, r => sole.promise.then(() => oneTeam(r)), { times: 1 });
   await page.goto("/teams");
   await teamLink.waitFor();
   await click(teamLink);

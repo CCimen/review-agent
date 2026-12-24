@@ -26,7 +26,7 @@ import {
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
   Team,
@@ -475,11 +475,10 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   const scope = useScope();
   const { view, interruptedMoves } = usePageMoves(tracker, `${scope.directoryKey}:${scope.team?.role ?? ""}`);
   const recheck = interruptedMoves?.rechecks[0];
-  const location = useLocation();
-  const restored = useRef<typeof location | null>(null);
+  const visit = scope.directoryFocus;
+  const restored = useRef<typeof visit | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const directoryTable = useRef<HTMLTableElement>(null);
-  const visit = scope.directoryFocus;
   useLayoutEffect(() => () => {
     // Keep a deliberate focus move across a replacement of this account's list.
     const active = document.activeElement;
@@ -645,7 +644,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
     document.title = "Review Agent · Teams";
   }, []);
   useLayoutEffect(() => {
-    if (restored.current === location || query.isPending) return;
+    if (restored.current === visit || query.isPending) return;
     const teamId = scope.returnTeamId();
     if (!teamId) return;
     if (visit.current === "other") return;
@@ -653,12 +652,12 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       ? heading.current
       : document.getElementById(visit.current?.link ?? `team-link-${teamId}`);
     // Once a row is available, a refresh must not replay this visit's focus.
-    if (target || (query.isSuccess && !query.isFetching)) restored.current = location;
+    if (target || (query.isSuccess && !query.isFetching)) restored.current = visit;
     // Let a user who started searching during a slow return keep the keyboard.
     if (document.activeElement !== document.body && document.activeElement !== heading.current) return;
     // The request link may have disappeared after approval. Prefer the team name.
     (target ?? heading.current)?.focus();
-  }, [location, visit, query.isPending, query.isSuccess, query.isFetching, scope.returnTeamId]);
+  }, [visit, query.isPending, query.isSuccess, query.isFetching, scope.returnTeamId]);
   // The compact layout can move the focused row after the list first renders.
   useLayoutEffect(() => {
     const active = document.activeElement;

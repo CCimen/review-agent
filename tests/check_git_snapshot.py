@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import random
 import secrets
+import select
 import shutil
 import ssl
 import subprocess
 import threading
 import tempfile
 import time
+from unittest.mock import patch
 
 from review_agent.cli import github_gateway  # noqa: F401 - include the service's normal imports
 from review_agent.github import git_changes, git_snapshot
@@ -155,7 +157,13 @@ def check(root: Path) -> None:
         'if [ "$GIT_ALLOW_PROTOCOL" = https ]; then\n'
         '  [ "$GIT_CONFIG_KEY_0" = "http.https://github.com/.extraHeader" ] || exit 1\n'
         '  case " $* " in\n'
-        f'    *" fetch "*) if [ -f "{interrupt}" ]; then rm "{interrupt}"; exit 1; fi ;;\n'
+        '    *" fetch "*)\n'
+        f'      if [ -p "{interrupt}" ]; then\n'
+        f'        exec 3>"{interrupt}"\n'
+        '        echo ready >&3\n'
+        '        exec sleep 15\n'
+        '      fi\n'
+        f'      if [ -f "{interrupt}" ]; then rm "{interrupt}"; exit 1; fi ;;\n'
         '  esac\n'
         f'  export GIT_CONFIG_KEY_0="http.{url}.extraHeader"\n'
         'fi\n'
@@ -177,6 +185,23 @@ def check(root: Path) -> None:
             assert not interrupt.exists(), "Git failed before the first fetch"
         else:
             raise AssertionError("Expected an interrupted Git fetch")
+
+        # A stalled Git child holds the pipe open even if the Python helper
+        # exits. Require both a started fetch and EOF before the next request.
+        os.mkfifo(interrupt)
+        with (
+            os.fdopen(os.open(interrupt, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0) as pipe,
+            patch.object(git_snapshot, "DOWNLOAD_SECONDS", 3),
+        ):
+            try:
+                client.request_large_diff("test/repo", base, head)
+            except TimeoutError:
+                assert pipe.read(6) == b"ready\n", "Timed out before Git started fetching"
+                assert select.select([pipe], [], [], 2)[0] and pipe.read(1) == b"", "Git survived timeout"
+            else:
+                raise AssertionError("Expected a stalled Git fetch to time out")
+        interrupt.unlink()
+        assert set(scratch.glob("review-git-*")) == before
 
         start = time.monotonic()
         packed = client.request_large_diff("test/repo", base, head)

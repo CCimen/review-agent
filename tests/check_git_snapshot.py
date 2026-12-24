@@ -116,8 +116,11 @@ def check(root: Path) -> None:
     # TLS verification against the disposable server certificate.
     wrapper = root / "git"
     wrapper.write_text(
-        f'#!/bin/sh\nexec "{git}" -c "http.sslCAInfo={root}/localhost.crt" '
-        f'-c "url.{url}.insteadOf=https://github.com/test/repo.git" "$@"\n'
+        # Save diagnostics only in this offline fixture. Preserve stderr so
+        # the gateway still rejects Git warnings such as skipped renames.
+        f'#!/bin/sh\n"{git}" -c "http.sslCAInfo={root}/localhost.crt" '
+        f'-c "url.{url}.insteadOf=https://github.com/test/repo.git" "$@" 2>"{root}/git.err"\n'
+        f'status=$?\ncat "{root}/git.err" >&2\nexit "$status"\n'
     )
     wrapper.chmod(0o700)
     os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
@@ -136,16 +139,21 @@ def check(root: Path) -> None:
             pass
         else:
             raise AssertionError("Oversized Git pack accepted")
+    except Exception:
+        diagnostics = root / "git.err"
+        if diagnostics.exists():
+            print("Offline Git stderr:", diagnostics.read_text(errors="replace")[-1200:])
+        raise
     finally:
         server.shutdown()
         server.server_close()
+        events = Path("/sys/fs/cgroup/memory.events")
+        if events.exists():
+            peak = events.with_name("memory.peak")
+            if peak.exists():
+                print("Peak cgroup bytes:", peak.read_text().strip())
+            assert "oom_kill 0" in events.read_text().splitlines(), events.read_text()
     del retained
-    events = Path("/sys/fs/cgroup/memory.events")
-    if events.exists():
-        assert "oom_kill 0" in events.read_text().splitlines()
-        peak = events.with_name("memory.peak")
-        if peak.exists():
-            print("Peak cgroup bytes:", peak.read_text().strip())
     assert set(scratch.glob("review-git-*")) == before
     raw = gzip.decompress(packed)
     assert raw.count(b"\ndiff --git ") == 19_999

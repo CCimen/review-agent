@@ -27,6 +27,8 @@ async function verify(browser, width) {
     effective_model: "example", effective_reasoning_effort: "high" };
   const puts = [];
   let logouts = 0;
+  let releaseSave;
+  const refreshSettings = Promise.withResolvers();
   const settingsPage = {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
     revision: 1, startup_loads: [], history: [],
@@ -42,7 +44,7 @@ async function verify(browser, width) {
     { provider: "anthropic", model: "replacement" },
   ];
   const writes = [];
-  await page.route("**/*", route => {
+  await page.route("**/*", async route => {
     const req = route.request();
     const url = new URL(req.url());
     if (url.origin !== "http://console.test") return route.abort();
@@ -61,14 +63,25 @@ async function verify(browser, width) {
       policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6,
         provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
     }
+    if (api === "/api/findings/abcdef12/decisions") {
+      writes.push(req.postDataJSON());
+      return route.fulfill({ json: {} });
+    }
     if (api === "/api/settings" && req.method() === "PUT") {
-      const saved = req.postDataJSON().settings;
-      writes.push([saved.model_provider, saved.model, saved.repository_concurrency]);
+      await releaseSave.promise;
+      const { settings: saved, expected_revision } = req.postDataJSON();
+      writes.push([saved.model_provider, saved.model, saved.repository_concurrency,
+        saved.active_job_limit, expected_revision]);
+      if (expected_revision !== settingsPage.revision)
+        return route.fulfill({ status: 409, json: { detail: "Settings changed" } });
       settingsPage.settings = saved;
       settingsPage.revision++;
       return route.fulfill({ json: { id: settingsPage.revision, settings: saved } });
     }
+    if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision === 2)
+      return refreshSettings.promise.then(() => route.fulfill({ json: settingsPage }));
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
+      await releaseSave.promise;
       const { name, allowed_routes, expected_revision, max_concurrency } = req.postDataJSON();
       writes.push({ name, allowed_routes, expected_revision, max_concurrency });
       if (connection.revision === 2) {
@@ -95,6 +108,11 @@ async function verify(browser, width) {
       },
       "/api/access/installations": { items: [], next_after_id: null },
       "/api/settings": settingsPage,
+      "/api/findings/abcdef12": { finding: { title: "Check totals", occurrence_id: 7 },
+        can_decide: true, decisions: [
+          { id: 2, decision: "reopen", expires_at: null },
+          { id: 1, decision: "duplicate", expires_at: "2030-07-07T10:00:00Z" },
+        ] },
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
       "/api/model-connections/1/pause-impact": {
@@ -201,11 +219,13 @@ async function verify(browser, width) {
   const payment = page.getByText("Payments", { exact: true });
   await payment.waitFor();
   await page.route("**/pause-impact", r => r.fulfill({
-    json: { revision: 2, team_names: ["Orders"], has_more: false },
+    json: { revision: 2, has_more: true,
+      team_names: ["Accounts", "Apps", "Billing", "Catalog", "Data", "Design", "Identity", "Messaging", "Orders", "Search"] },
   }), { times: 1 });
   await click(btn("Refresh list"));
   const orders = page.getByText("Orders", { exact: true });
   await orders.waitFor();
+  await page.getByText("Only the first 10 teams are shown.", { exact: true }).waitFor();
   assert.equal(await payment.count(), 0);
   assert.equal(writes.length, 0);
 
@@ -274,7 +294,11 @@ async function verify(browser, width) {
   }, { times: 1 });
   await click(disable.nth(1));
   await stalled;
-  if (touch) await page.evaluate(() => window.expire[30_000]());
+  if (touch) {
+    await btn("Saving…").waitFor();
+    assert(await disable.isDisabled());
+    await page.evaluate(() => window.expire[30_000]());
+  }
   await page.getByText(/It may still complete/).waitFor();
   await page.getByText("Could not confirm the action.").waitFor();
   await click(btn("Close"));
@@ -373,14 +397,26 @@ async function verify(browser, width) {
     { profile: "corrected", expected_revision: "c".repeat(64), reason: "Enable reviews" },
   ]);
 
+  // Success must release the original action without a manual close or refresh.
+  await page.route("**/7/disable", r => {
+    writes.push(r.request().postDataJSON());
+    Object.assign(repository, { enabled: false, revision: "e".repeat(64) });
+    return r.fulfill({ json: repository });
+  }, { times: 1 });
+  await click(disable);
+  await click(disable.nth(1).and(page.locator(":enabled")));
+  await btn("Enable reviews").waitFor();
+  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "d".repeat(64) }]);
+
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
+  const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
   for (const [url, label, endpoint] of [
     ["/settings", "Save settings", "/api/settings"],
     ["/model-connections/1", "Save connection", "/api/model-connections/1"],
   ]) {
-    await page.goto(url);
-    if (url !== "/settings")
-      await click(page.getByRole("button", { name: /Edit name, capacity/ }));
+    await page.goto(url === "/settings" ? "/settings?days=30&team_id=1" : url);
+    const editor = page.getByRole("button", { name: /Edit name, capacity/ });
+    if (url !== "/settings") await click(editor);
     const provider = page.getByRole("combobox", { name: "Provider", exact: true });
     const model = page.getByRole("combobox", { name: /^Model\b/ });
     const submit = btn(label);
@@ -388,11 +424,29 @@ async function verify(browser, width) {
     if (url === "/settings") {
       const one = page.getByRole("radio", { name: "One at a time (default)", exact: true });
       assert(await one.isChecked());
+      await jobs.fill("");
+      await click(btn("Sign out"));
+      const stay = btn("Keep editing");
+      await stay.waitFor();
+      assert.equal(logouts, 0);
+      await click(stay);
+      assert(await submit.isDisabled());
+      await jobs.fill(String(defaults.active_job_limit));
       if (touch) await twoPerRepository.tap();
       else await one.press("ArrowDown");
       assert(await twoPerRepository.isChecked());
     }
     await selectLast(provider, /^Anthropic$/);
+    // The guard must stay visible even when the dirty editor is collapsed.
+    if (url !== "/settings") await click(editor);
+    await click(btn("Sign out"));
+    const guard = page.getByRole("dialog", { name: /^Discard/ });
+    await guard.or(btn("Sign in")).first().waitFor();
+    assert.equal(logouts, 0);
+    await click(guard.getByRole("button", { name: "Keep editing" }));
+    await guard.waitFor({ state: "hidden" });
+    if (!touch) await btn("Sign out").and(page.locator(":focus")).waitFor();
+    if (url !== "/settings") await click(editor);
     assert.equal(await model.inputValue(), "");
     assert.equal(await btn("original").count(), 0);
     assert(await submit.isDisabled());
@@ -407,14 +461,62 @@ async function verify(browser, width) {
       // Astryx focuses the selected model on the next frame, which can steal Enter from Save.
       await btn("replacement").and(page.locator(":focus")).waitFor();
     }
-    const result = page.waitForResponse(r =>
-      new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.request().method()));
+    releaseSave = Promise.withResolvers();
+    const pending = page.waitForRequest(r =>
+      new URL(r.url()).pathname === endpoint && ["PUT", "PATCH"].includes(r.method()));
     await click(submit);
-    await result;
+    const request = await pending;
+    const link = page.getByRole("link", { name: url === "/settings" ? "Users & roles" : "All connections" });
+    await click(link);
+    const saving = page.getByRole("dialog", { name: "Leave while saving?", exact: true });
+    await saving.getByRole("button", { name: "Leave page" }).waitFor();
+    await click(btn("Stay on page"));
+    await saving.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).pathname, url);
+    releaseSave.resolve();
+    await request.response();
     if (url === "/settings") {
-      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2]]);
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 1]]);
       await page.getByText("Review settings saved.").waitFor();
       assert(await twoPerRepository.isChecked());
+
+      // Another owner saved while we were typing 1000 through the current value, 100.
+      await jobs.fill("");
+      await jobs.pressSequentially("100");
+      settingsPage.settings.active_job_limit = 200;
+      settingsPage.revision++;
+      settingsPage.history = [{ id: 3, reason: "Changed by another owner", created_at: new Date().toISOString() }];
+      refreshSettings.resolve();
+      await page.getByText("Changed by another owner").waitFor();
+      assert.equal(await jobs.inputValue(), "100");
+      assert(await page.getByText("Revision 2", { exact: true }).isVisible());
+      await jobs.press("0");
+      await click(submit);
+      await btn("Discard and reload").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 1000, 2]]);
+
+      // Console search normalizes parameter order but keeps the same editor.
+      await click(btn("Search"));
+      await click(page.getByRole("dialog").getByRole("button", { name: "Settings", exact: true }));
+      await page.waitForURL("/settings?team_id=1&days=30");
+      assert.equal(await jobs.inputValue(), "1000");
+      const users = page.getByRole("link", { name: "Users & roles" });
+      await click(users);
+      await click(btn("Keep editing"));
+      await guard.waitFor({ state: "hidden" });
+      if (!touch) await users.and(page.locator(":focus")).waitFor();
+      assert.equal(new URL(page.url()).pathname, "/settings");
+      const prompt = page.waitForEvent("dialog");
+      const reload = page.evaluate(() => location.reload());
+      const dialog = await prompt;
+      await dialog.dismiss();
+      await reload;
+      assert.equal(dialog.type(), "beforeunload");
+      assert.equal(await jobs.inputValue(), "1000");
+      await click(users);
+      await click(btn("Discard and leave"));
+      await page.waitForURL(/\/users/);
+      assert.equal(writes.length, 0);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");
@@ -539,6 +641,54 @@ async function verify(browser, width) {
       ]);
     }
   }
+
+  await page.goto("/findings/abcdef12?repository=example/api&occurrence_id=7");
+  const days = page.getByRole("spinbutton", { name: /Valid for/ });
+  const savedDecision = page.getByText("Decision recorded.", { exact: true });
+  const confirm = btn("Confirm decision");
+  assert.equal(await days.inputValue(), "180");
+  const expiry = page.getByText(/^Expiry · /);
+  assert.equal(await expiry.count(), 1);
+  assert.match(await expiry.innerText(), /2030/);
+  await days.fill("3651");
+  await days.press("Tab");
+  assert(await confirm.isDisabled());
+  await days.fill("7");
+  const decisions = "**/api/findings/abcdef12/decisions";
+  await page.route(decisions, r => r.abort("internetdisconnected"), { times: 1 });
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await click(confirm);
+  await page.getByText("Decision failed.", { exact: true }).waitFor();
+  await page.context().setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  assert.equal(writes.length, 0);
+
+  const decision = page.getByRole("combobox", { name: "Decision" });
+  const held = Promise.withResolvers();
+  await page.route(decisions, r => held.promise.then(() => r.fallback()), { times: 1 });
+  const sending = page.waitForRequest(decisions);
+  await click(confirm);
+  await sending;
+  await page.getByRole("combobox", { name: "Decision", disabled: true }).waitFor();
+  assert(!(await days.isEditable()));
+  await days.evaluate(input => input.form.requestSubmit());
+  held.resolve();
+  await savedDecision.waitFor();
+  assert.equal(writes.length, 1);
+  await days.fill("3651");
+  await days.press("Tab");
+  assert(await confirm.isDisabled());
+  await selectLast(decision, /^reopen$/);
+  await days.waitFor({ state: "hidden" });
+  assert(await confirm.isEnabled());
+  await click(confirm);
+  await savedDecision.waitFor();
+  assert.deepEqual(writes.map(w => w.decision), ["false_positive", "reopen"]);
+  assert.equal(writes[0].expires_days, 7);
+  assert(!("expires_days" in writes[1]));
+  writes.length = 0;
+
   const limit = page.getByRole("spinbutton");
   const capacity = page.getByText("1 parallel job shared by its teams", { exact: true });
   const save = btn("Save model policy");
@@ -593,6 +743,14 @@ async function verify(browser, width) {
   await limit.fill("9");
   await limit.press("Tab");
   const dialog = page.getByRole("dialog", { name: "Discard model policy changes?" });
+  await click(btn("Members"));
+  await click(dialog.getByRole("button", { name: "Keep editing" }));
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).searchParams.get("tab"), "models");
+  assert.equal(await btn("Model and account").getAttribute("aria-current"), "true");
+  assert.equal(await limit.inputValue(), "9");
+  assert.equal(puts.length, 2);
+
   await click(btn("Sign out"));
   await dialog.or(btn("Sign in")).first().waitFor();
   assert.equal(logouts, 0);
@@ -607,7 +765,7 @@ async function verify(browser, width) {
   assert.equal(logouts, 1);
   assert.equal(puts.length, 2);
   assert.deepEqual(errors, []);
-  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, guarded logout");
+  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
   await page.close();
 }
 

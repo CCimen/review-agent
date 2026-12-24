@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import application as console_application
 from ...review import decisions as review_decisions
@@ -39,6 +39,14 @@ class FindingDecisionRequest(BaseModel):
     reason: Annotated[str, Field(min_length=1, max_length=2000)]
     adr_id: Annotated[str, Field(max_length=80)] = ""
     expires_days: Annotated[int | None, Field(ge=1, le=3650)] = None
+
+    @field_validator("occurrence_id", "expires_days", mode="before")
+    @classmethod
+    def reject_boolean(cls, value: object) -> object:
+        # Keep true from becoming occurrence 1 or a one-day suppression.
+        if isinstance(value, bool):
+            raise ValueError("Expected an integer")
+        return value
 
 
 class QualityTriageRequest(BaseModel):

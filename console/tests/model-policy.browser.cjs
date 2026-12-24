@@ -648,16 +648,23 @@ async function verify(browser, width) {
       assert.equal(writes.length, 0);
 
       // An owner's team membership changed. Keep the draft and its original revision.
-      refreshSettings = Promise.withResolvers();
+      await page.route("**/api/settings", () => {}, { times: 2 });
       accessRevision++;
       const read = page.waitForRequest("**/api/settings");
       await page.clock.fastForward(10_001);
-      const reloading = await read;
+      await read;
+      await Promise.all([
+        page.waitForRequest("**/api/settings"),
+        page.evaluate(() => window.expire[15_000]()),
+      ]);
+      await page.evaluate(() => window.expire[15_000]());
+      await page.getByText("Review settings took too long to load.").waitFor();
       assert.equal(await jobs.inputValue(), "350");
-      refreshSettings.resolve();
-      await (await reloading.response()).finished();
+      assert(await submit.isDisabled());
+      await click(btn("Retry"));
       await restart.waitFor();
       assert.equal(await jobs.inputValue(), "350");
+      assert.equal(writes.length, 0);
       await click(submit);
       await btn("Discard and reload").waitFor();
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 350, 6]]);
@@ -747,6 +754,20 @@ async function verify(browser, width) {
       await jobs.fill("320");
       await click(submit);
       await checkDenied();
+      assert.deepEqual(methods, ["PUT"]);
+
+      // An older server cannot validate the environment defaults on save.
+      await page.route("**/api/settings", route => route.fulfill({
+        json: { ...settingsPage, defaults_revision: undefined },
+      }), { times: 1 });
+      await click(btn("Retry"));
+      await page.getByText("Saving and restoring are unavailable").waitFor();
+      await jobs.fill("320");
+      await btn("Discard edits").and(page.locator(":enabled")).waitFor();
+      assert(await submit.isDisabled());
+      assert.equal(await compare.count(), 0);
+      await jobs.evaluate(input => input.form.requestSubmit());
+      await click(btn("Discard edits"));
       assert.deepEqual(methods, ["PUT"]);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];

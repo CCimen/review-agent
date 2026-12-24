@@ -72,7 +72,12 @@ let nextRead = 0;
 async function readPage(path: string, signal: AbortSignal): Promise<Snapshot> {
   // A slow reconnect must not supersede a later request for the same revision.
   const readOrder = ++nextRead;
-  const page = await read<Page>(path, signal);
+  const request = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const page = await read<Page>(path, request).catch(error => {
+    if (request.reason?.name === "TimeoutError")
+      throw new Error("Review settings took too long to load.");
+    throw error;
+  });
   // A save updates the live settings in this cache, not the historical rows.
   return { ...page, readOrder, historyDefaultsRevision: page.defaults_revision };
 }

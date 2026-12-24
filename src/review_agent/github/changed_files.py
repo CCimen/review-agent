@@ -70,13 +70,27 @@ def _filename(value: object) -> str:
 
 def _to_changed_file(item: JsonObject) -> ChangedFile:
     status = str(item.get("status", ""))[:40]
+    additions = _int(item.get("additions"))
+    deletions = _int(item.get("deletions"))
     changes = _int(item.get("changes"))
     raw_patch = item.get("patch")
     patch = raw_patch if isinstance(raw_patch, str) else None
+    if patch == "" and changes > 0:
+        patch = None
+    if patch is not None and (additions > 0 or deletions > 0):
+        # A patch can end between intact hunks. Count only LF-prefixed changes
+        # after the first hunk header, including source lines starting +++ or ---.
+        start = 0 if patch.startswith("@@ ") else patch.find("\n@@ ")
+        if (
+            start < 0
+            or (additions > 0 and patch.count("\n+", start) != additions)
+            or (deletions > 0 and patch.count("\n-", start) != deletions)
+        ):
+            patch = None
     previous = item.get("previous_filename")
     if patch is not None:
         patch_state: PatchState = "available"
-    elif status == "renamed" and changes == 0:
+    elif status == "renamed" and changes == additions == deletions == 0:
         patch_state = "rename_only"
     else:
         patch_state = "missing"
@@ -88,8 +102,8 @@ def _to_changed_file(item: JsonObject) -> ChangedFile:
         patch=patch,
         patch_available=patch is not None,
         patch_state=patch_state,
-        additions=_int(item.get("additions")),
-        deletions=_int(item.get("deletions")),
+        additions=additions,
+        deletions=deletions,
         changes=changes,
     )
 

@@ -1701,7 +1701,8 @@ class PostgreSQLJobTests(unittest.TestCase):
             state="ok", truncated=False, headers={},
             body=json.dumps([
                 {"filename": f"src/{name}.py", "status": "modified", "sha": "c" * 40,
-                 "additions": 1, "deletions": 1, "changes": 2, "patch": "+" * 300_000}
+                 "additions": 1, "deletions": 1, "changes": 2,
+                 "patch": "@@ -1 +1 @@\n-old\n+" + "x" * 300_000}
                 for name in "abc"
             ]).encode(),
         )

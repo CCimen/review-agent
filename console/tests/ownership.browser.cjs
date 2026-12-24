@@ -14,7 +14,16 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const writes = [], release = Promise.withResolvers();
   const transfer = "/api/repository-ownership/42", timeout = Promise.withResolvers();
   const previews = [], conflict = Promise.withResolvers();
-  let remounted = false, moved = false, assigned = false;
+  let remounted = false, moved = false, assigned = false, owner = null;
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => {
+      if (ms !== 30_000) return timeout(ms);
+      const controller = new AbortController();
+      window.expireMove = () => controller.abort(new DOMException("Deadline", "TimeoutError"));
+      return controller.signal;
+    };
+  });
   await page.route("**/*", route => {
     const req = route.request(), { origin, pathname, searchParams } = new URL(req.url());
     if (origin !== "http://console.test") return route.abort();
@@ -23,8 +32,11 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     if (pathname === "/api/me") return route.fulfill({ json: {
       id: "operator", email: "admin@example.test", role: "admin", active: true, access_revision: assigned ? 3 : remounted ? 2 : 1,
     } });
-    if (pathname === "/api/teams") return route.fulfill({ json: searchParams.get("search") === "other"
-      ? { items: [], total: 0 } : { items: [team], total: 1 } });
+    if (pathname === "/api/teams") {
+      const search = searchParams.get("search");
+      const items = search === "other" ? [] : search === "Sales" ? [{ ...team, id: 8, name: "Sales" }] : [team];
+      return route.fulfill({ json: { items, total: items.length } });
+    }
     if (pathname === "/api/teams/1") return route.fulfill({ json: {
       id: 1, name: "Source", role: "maintainer", revision: 1, repository_count: moved ? 0 : 1,
     } });
@@ -44,7 +56,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       return timeout.promise.then(() => route.abort("timedout"));
     }
     if (pathname === endpoint + "/preview") return route.fulfill({ json: {
-      repository_id: 41, previous_team_id: assigned ? 7 : null, destination_team_id: Number(searchParams.get("destination_team_id")),
+      repository_id: 41, previous_team_id: owner, destination_team_id: Number(searchParams.get("destination_team_id")),
       repository: assigned ? "org/current" : writes.length ? "org/billing" : "org/api",
       destination_team_name: writes.length ? "Billing" : "Payments",
       before: { ...mode, source: "unassigned" }, after: { ...mode, source: "team" }, revision: writes.length ? "v2" : "v1",
@@ -83,16 +95,28 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await sent;
   const close = page.getByRole("button", { name: "Close assignment", exact: true, disabled: true });
   await close.waitFor();
-  await page.getByRole("main").getByLabel("Find a team").fill("other");
-  await page.getByText("No matching teams", { exact: true }).waitFor();
-  await press(button("Hide preview"));
-  await close.waitFor();
-  release.resolve();
+  await page.getByRole("main").getByLabel("Find a team").fill("Sales");
+  await page.getByText("Sales", { exact: true }).first().waitFor();
+  assert(await assign.last().isDisabled());
+  owner = 7;
+  if (touch) {
+    await press(button("Hide preview"));
+    await close.waitFor();
+    release.resolve();
+  } else {
+    // Committed server-side, but no HTTP response while the form stays mounted.
+    await page.evaluate(() => window.expireMove());
+    await form.getByText("Could not confirm the assignment").waitFor();
+    assert(await submit.isDisabled());
+    await press(refresh);
+    release.resolve();
+  }
   await page.getByText("org/billing now belongs to Billing", { exact: true }).waitFor();
-  assert.deepEqual([...new URL(page.url()).searchParams], [["search", "other"]]);
+  assert.deepEqual([...new URL(page.url()).searchParams], [["search", "Sales"]]);
   assert.deepEqual(writes, [payload("v1"), payload("v2")]);
 
   // A move can change the admin's own access revision while the PUT is outstanding.
+  owner = null;
   await page.clock.install();
   await page.goto("/teams/1?team_id=1");
   await press(button("Move to another team"));
@@ -107,10 +131,13 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const started = page.waitForRequest(r => r.method() === "PUT");
   await press(button("Confirm move"));
   await started;
+  assert(await page.getByRole("textbox", { name: "Find destination team" }).isDisabled());
+  assert(await page.getByRole("combobox", { name: "Destination" }).isDisabled());
   remounted = true;
   await page.clock.fastForward(10_001);
   await page.getByText(/Moving org\/service/).waitFor({ state: "hidden" });
   await button("Move to another team").waitFor();
+  assert(await button("Move to another team").isDisabled());
   moved = true;
   timeout.resolve();
   await page.getByText("No repositories assigned", { exact: true }).waitFor();
@@ -131,7 +158,12 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   assigned = true;
   await page.clock.fastForward(10_001);
   await form.waitFor({ state: "hidden" });
+  owner = 8;
   conflict.resolve();
+  await page.getByText("org/current is assigned to team #8.", { exact: true }).waitFor();
+  assert(new URL(page.url()).searchParams.has("assign_repository"));
+  owner = 7;
+  await press(refresh);
   await page.getByText("org/current now belongs to Billing", { exact: true }).waitFor();
   await page.waitForURL(url => !url.searchParams.has("assign_repository"));
   assert.equal(new URL(page.url()).search, "?search=other&days=14");

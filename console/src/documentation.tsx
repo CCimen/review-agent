@@ -964,13 +964,17 @@ function needsOwnershipCheck(error: Error | null) {
 
 const ownershipKey = ["save-repository-owner"];
 
-export function useOwnershipPending(repositoryId: number | null) {
+export function usePendingOwnershipIds() {
   const { current } = useScope();
   const pending = useMutationState({
     filters: { mutationKey: ownershipKey, status: "pending" },
     select: (mutation) => mutation.options.mutationKey,
   });
-  return pending.some((key) => key?.[1] === current.id && key[2] === repositoryId);
+  const ids = new Set<number>();
+  for (const key of pending) {
+    if (key?.[1] === current.id && typeof key[2] === "number") ids.add(key[2]);
+  }
+  return ids;
 }
 
 function useOwnershipChange({
@@ -1141,13 +1145,14 @@ export function useInterruptedMoves(current: Account | null | undefined) {
 export function RecheckMove({
   repositoryId, destinationTeamId, dismiss, onConfirmed,
 }: TrackedMove & { dismiss: () => void; onConfirmed?: () => void }) {
-  const pending = useOwnershipPending(repositoryId);
+  const pending = usePendingOwnershipIds().has(repositoryId);
   // Resolving a selected team's role changes the scope key a second time.
   const loadingTeam = useScope().teamQuery.isLoading;
   const query = useOwnershipPreview(repositoryId, destinationTeamId, !pending && !loadingTeam);
   const preview = query.data;
-  const confirmed = !pending && !loadingTeam && query.isSuccess && !query.isFetching &&
-    matchesAssignment(preview, repositoryId, destinationTeamId) && preview.previous_team_id === destinationTeamId;
+  const verified = !pending && !loadingTeam && query.isSuccess && query.fetchStatus === "idle" &&
+    matchesAssignment(preview, repositoryId, destinationTeamId);
+  const confirmed = verified && preview.previous_team_id === destinationTeamId;
   useEffect(() => {
     if (confirmed) onConfirmed?.();
   }, [confirmed, onConfirmed]);
@@ -1158,7 +1163,11 @@ export function RecheckMove({
     <Banner
       status="warning"
       title={`Could not confirm the assignment for repository #${repositoryId}`}
-      description="Check who owns the repository before trying again."
+      description={!verified
+        ? "Check who owns the repository before trying again."
+        : preview.previous_team_id === null
+          ? `${preview.repository} is unassigned.`
+          : `${preview.repository} is assigned to team #${preview.previous_team_id}.`}
       isDismissable
       onDismiss={dismiss}
       endContent={<Button ref={focusIfLost} label="Refresh assignment preview" onClick={() => void query.refetch()} />}
@@ -1177,7 +1186,7 @@ function OwnershipDocumentationConfirmation({
 }: OwnershipAction & { close: () => void; save: ReturnType<typeof useOwnershipChange> }) {
   const query = useOwnershipPreview(repositoryId, destinationTeamId);
   // A different target or a return to this page creates a new observer.
-  const pending = useOwnershipPending(repositoryId);
+  const pending = usePendingOwnershipIds().has(repositoryId);
   const uncertain = save.isError && isTemporaryFailure(save.error);
   const stale = needsOwnershipCheck(save.error);
   const preview = save.isPending ? save.variables : query.data;

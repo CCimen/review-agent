@@ -40,7 +40,7 @@ import {
   OwnershipReceipt,
   RecheckMove,
   TeamDocumentationSection,
-  useOwnershipPending,
+  usePendingOwnershipIds,
   type useInterruptedMoves,
 } from "./documentation";
 import {
@@ -333,7 +333,8 @@ export function TeamsPage({ interruptedMoves }: { interruptedMoves: MoveTracker 
   const [assigned, setAssigned] = useState<{ message: string; repositoryId: number } | null>(null);
   const [selection, setSelection] = useState<{ repo: number; team: number } | null>(null);
   const targetTeam = selection?.repo === assignRepository ? selection.team : null;
-  const assigning = useOwnershipPending(assignRepository);
+  const pending = usePendingOwnershipIds();
+  const assigning = assignRepository !== null && pending.has(assignRepository);
   function clearAssignment(confirmed = false) {
     setSelection(null);
     const next = new URLSearchParams(params);
@@ -386,6 +387,7 @@ export function TeamsPage({ interruptedMoves }: { interruptedMoves: MoveTracker 
           ) : (
             <Button
               label="Assign to this team"
+              isDisabled={assigning}
               aria-expanded={false}
               onClick={() => setSelection({ repo: assignRepository, team: team.id })}
             />
@@ -880,6 +882,8 @@ function TeamRepositories({
   /** The repository a move started from, so the panel names its subject and
    *  the confirmation applies to it rather than to whichever row is found. */
   const [moving, setMoving] = useState<TeamRepository | null>(null);
+  const pending = usePendingOwnershipIds();
+  const transferring = moving !== null && pending.has(moving.repository_id);
   const [teamSearch, setTeamSearch] = useState("");
   const [moved, setMoved] = useState<{ message: string; repositoryId: number } | null>(null);
   const destinationSearch = useRef<HTMLInputElement>(null);
@@ -967,6 +971,7 @@ function TeamRepositories({
                 ) : (
                   <Button
                     label="Move to another team"
+                    isDisabled={transferring || pending.has(repo.repository_id)}
                     variant="ghost"
                     size="sm"
                     onClick={() => {
@@ -980,6 +985,7 @@ function TeamRepositories({
                 )}
                 <ConfirmAction
                   label="Remove repository"
+                  canConfirm={!pending.has(repo.repository_id)}
                   path={`/api/teams/${team.id}/repositories/${repo.repository_id}/remove`}
                   description={`Disable reviews for ${repo.repository} and remove its team ownership. Stored review history is retained for platform administrators.`}
                   danger
@@ -1074,6 +1080,7 @@ function TeamRepositories({
       {admin ? (
         <Collapsible
           isOpen={moving !== null}
+          isDisabled={transferring}
           onOpenChange={(open) => {
             if (!open) {
               setMoving(null);
@@ -1098,6 +1105,7 @@ function TeamRepositories({
             <TextInput
               ref={destinationSearch}
               label="Find destination team"
+              isDisabled={transferring}
               placeholder="Type at least two characters"
               value={teamSearch}
               onChange={(value) => {
@@ -1114,6 +1122,7 @@ function TeamRepositories({
                 <Freshness query={destinations} />
                 <Selector
                   label={"Destination"}
+                  isDisabled={transferring}
                   options={[
                     { value: "", label: "Choose a team" },
                     destinations.data?.items

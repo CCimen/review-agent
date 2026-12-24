@@ -20,7 +20,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { APIError, read, write, type Team } from "./api";
 import type { components } from "./api.generated";
 import { IntegerInput, maxJobs } from "./integerInput";
-import { UnsavedChanges } from "./unsavedChanges";
+import { type DraftStatus, useDraftStatus } from "./unsavedChanges";
 import { effortLabel, providerNames } from "./modelField";
 import { isAdmin, ScopedLink as Link, useScope } from "./scope";
 import { Form, Freshness, Saved } from "./ui";
@@ -155,7 +155,13 @@ function accessDenied(error: unknown) {
   return error instanceof APIError && [401, 403].includes(error.status);
 }
 
-function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
+function TeamModelEditor({
+  policy,
+  reportDraft,
+}: {
+  policy: ModelPolicy;
+  reportDraft: (status: DraftStatus) => void;
+}) {
   const scope = useScope();
   const client = useQueryClient();
   const admin = isAdmin(scope.current.role);
@@ -313,6 +319,7 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
     !invalidModel &&
     !invalidEffort &&
     !invalidConnection;
+  useDraftStatus(reportDraft, save.isPending ? "saving" : edit ? "editing" : null);
   const form = (
     <Form
       onSubmit={(event) => {
@@ -320,9 +327,6 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
         if (canSave) save.mutate(undefined, { onError });
       }}
     >
-      {edit && (
-        <UnsavedChanges title="Discard model policy changes?" pending={save.isPending} />
-      )}
       {admin && (
         <>
           <Freshness query={connections} quiet />
@@ -549,9 +553,11 @@ function TeamModelEditor({ policy }: { policy: ModelPolicy }) {
 export function TeamModels({
   team,
   maintain,
+  reportDraft,
 }: {
   team: Team;
   maintain: boolean;
+  reportDraft: (status: DraftStatus) => void;
 }) {
   const scope = useScope();
   const failure = useMutationState({
@@ -594,7 +600,7 @@ export function TeamModels({
       <Freshness query={query} />
       {policy &&
         (maintain ? (
-          <TeamModelEditor policy={policy} />
+          <TeamModelEditor policy={policy} reportDraft={reportDraft} />
         ) : (
           <PolicySummary policy={policy} />
         ))}

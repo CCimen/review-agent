@@ -3,6 +3,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
@@ -18,11 +19,12 @@ import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import {
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { InputHTMLAttributes, ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
@@ -43,6 +45,7 @@ import {
   useScope,
 } from "./scope";
 import { TeamModels } from "./teamModels";
+import { type DraftStatus, UnsavedChanges, useDraftStatus } from "./unsavedChanges";
 import { useTableLayout } from "./useTableLayout";
 import { Empty, Form, Freshness, time, useLiveSearch } from "./ui";
 
@@ -229,43 +232,129 @@ export function ConfirmAction({
   );
 }
 
-function TeamEditor({ team, done }: { team?: Team; done?: () => void }) {
+// TeamUpdate strips Unicode White_Space, which differs from JS trim().
+function teamValue(value: string) {
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+function teamChange(original: string, saved: string) {
+  const label = (value: string) => value ? `“${value}”` : "Empty";
+  return original !== saved ? `Original: ${label(original)} · Saved: ${label(saved)}` : undefined;
+}
+
+function teamUpdateKey(accountId: string, teamId: string | null) {
+  return ["save-team-details", accountId, teamId];
+}
+
+function teamAccessDenied(error: unknown) {
+  return error instanceof APIError && [401, 403, 404].includes(error.status);
+}
+
+function TeamEditor({
+  team,
+  tab,
+  done,
+  nameInput,
+  reportDraft,
+}: {
+  team?: Team;
+  tab?: string;
+  done: (status: "saved") => void;
+  nameInput?: RefObject<HTMLInputElement | null>;
+  reportDraft?: (status: DraftStatus) => void;
+}) {
   const refresh = useTeamRefresh();
-  const [name, setName] = useState(team?.name ?? "");
-  const [description, setDescription] = useState(team?.description ?? "");
+  const { current, teamQuery, applyTeamUpdate } = useScope();
+  const size = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
+  const [edit, setEdit] = useState<{
+    tab?: string;
+    base?: Team;
+    name: string;
+    description: string;
+  } | null>(null);
+  const base = edit?.base ?? team;
+  const { name, description } = edit ?? team ?? { name: "", description: "" };
+  const nameChanged = !base || teamValue(name) !== teamValue(base.name);
+  const descriptionChanged = !base || teamValue(description) !== teamValue(base.description);
+  const dirty = nameChanged || descriptionChanged;
+  const conflict = team && base && team.revision !== base.revision;
   const save = useMutation({
-    mutationFn: () =>
-      team
-        ? write<Team>(`/api/teams/${team.id}`, "PATCH", {
+    mutationKey: team ? teamUpdateKey(current.id, String(team.id)) : undefined,
+    networkMode: team ? "always" : "online",
+    retry: false,
+    mutationFn: ({ base, name, description }: NonNullable<typeof edit>) =>
+      base
+        ? write<Team>(`/api/teams/${base.id}`, "PATCH", {
             name,
             description,
             reason: "Team updated",
-            expected_revision: team.revision,
-          } satisfies components["schemas"]["TeamUpdate"])
+            expected_revision: base.revision,
+          } satisfies components["schemas"]["TeamUpdate"], AbortSignal.timeout(30_000))
         : write<Team>("/api/teams", "POST", {
             name,
             description,
             reason: "Team created",
           } satisfies components["schemas"]["NewTeam"]),
-    onSuccess: async () => {
-      await refresh();
-      done?.();
+    onSuccess: (saved) => {
+      if (!team) return refresh();
+      applyTeamUpdate(saved);
+      void refresh();
+    },
+    onError: (error) => {
+      if (team && teamAccessDenied(error)) void refresh();
     },
   });
+  useLayoutEffect(() => {
+    if (!edit || edit.tab === tab) return;
+    setEdit(null);
+    // Discard the draft's rejection, but keep pending or unconfirmed saves visible.
+    if (save.error && !isTemporaryFailure(save.error)) save.reset();
+  }, [edit, tab, save.error, save.reset]);
+  useDraftStatus(reportDraft, save.isPending ? "saving" : dirty ? "editing" : null);
+  const canSave = dirty && !conflict && !save.isPending;
+  const rejection =
+    save.variables !== edit && save.error instanceof APIError && [409, 422].includes(save.error.status)
+      ? "The previous team details were rejected."
+      : save.error?.message;
+  function reconcile(next: typeof edit) {
+    setEdit(next);
+    save.reset();
+    nameInput?.current?.focus();
+  }
   return (
     <Form
+      onBlur={(event) => {
+        // Do not accept a new revision between keystrokes while a field
+        // briefly matches its original value.
+        if (!dirty && !event.currentTarget.contains(event.relatedTarget)) setEdit(null);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate();
+        if (!canSave || !edit) return;
+        save.mutate(edit, {
+          onSuccess: () => done("saved"),
+          onError: (error) => {
+            if (!team) return;
+            if (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409)) {
+              void teamQuery.refetch();
+            }
+          },
+        });
       }}
     >
       <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
         <TextInput
-          label={"Team name"}
-          hasAutoFocus={true}
+          label="Team name"
+          size={size}
+          description={
+            conflict ? teamChange(base.name, team.name) : undefined
+          }
+          ref={nameInput}
+          hasAutoFocus={!team}
           isRequired={true}
+          isReadOnly={save.isPending}
           value={name}
-          onChange={(value) => setName(value)}
+          onChange={(value) => setEdit({ tab, base, name: value, description })}
           {...({
             required: true,
             maxLength: 80,
@@ -273,33 +362,76 @@ function TeamEditor({ team, done }: { team?: Team; done?: () => void }) {
         />
 
         <TextInput
-          label={"Description"}
+          label="Description"
+          size={size}
+          description={
+            conflict ? teamChange(base.description, team.description) : undefined
+          }
+          isReadOnly={save.isPending}
           value={description}
-          onChange={(value) => setDescription(value)}
+          onChange={(value) => setEdit({ tab, base, name, description: value })}
           {...({
             maxLength: 500,
           } satisfies InputHTMLAttributes<HTMLInputElement>)}
         />
       </Grid>
 
-      {save.isError ? (
+      {conflict && !save.isPending ? (
+        <>
+          <Banner
+            status="warning"
+            title="This team was updated"
+            description="Keep the fields you edited or use the saved details. Review your choice before saving."
+          />
+          <HStack gap={3} wrap="wrap">
+            <Button
+              type="button"
+              label="Keep my team edits"
+              size={size}
+              variant="secondary"
+              isDisabled={!dirty}
+              onClick={() =>
+                reconcile({
+                  tab,
+                  base: team,
+                  name: nameChanged ? name : team.name,
+                  description: descriptionChanged ? description : team.description,
+                })
+              }
+            />
+            <Button
+              type="button"
+              label="Use saved details"
+              size={size}
+              variant="secondary"
+              onClick={() => reconcile(null)}
+            />
+          </HStack>
+        </>
+      ) : team && save.error instanceof APIError && save.error.status === 409 ? (
+        <Banner
+          status="warning"
+          title="Team details not saved"
+          description={rejection}
+        />
+      ) : team && save.isError && isTemporaryFailure(save.error) ? (
+        <Banner
+          status="warning"
+          title="Could not confirm the team update"
+          description="It may still complete. Check the saved details before trying again."
+        />
+      ) : save.isError ? (
         <Text as="p" role="alert">
-          {save.error.message}
-        </Text>
-      ) : null}
-      {save.isSuccess ? (
-        <Text as="p" role="status">
-          Team saved.
+          {rejection}
         </Text>
       ) : null}
       <HStack gap={3} wrap="wrap" align="center">
         <Button
-          label={String(
-            save.isPending ? "Saving…" : team ? "Save team" : "Create team",
-          )}
+          label={save.isPending ? "Saving…" : team ? "Save team" : "Create team"}
+          size={size}
           variant="primary"
           type="submit"
-          isDisabled={save.isPending}
+          isDisabled={!canSave}
         />
       </HStack>
     </Form>
@@ -1387,7 +1519,52 @@ export function TeamDetail() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params);
-  const [editing, setEditing] = useState(false);
+  const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
+  const client = useQueryClient();
+  const cache = client.getQueryCache();
+  // A visit to another team or an access revision change remounts this page.
+  const update = useMutationState({
+    filters: { mutationKey: teamUpdateKey(scope.current.id, scope.teamId), exact: true },
+    select: ({ state, mutationId }) => ({
+      pending: state.status === "pending",
+      denial: teamAccessDenied(state.error) ? mutationId : null,
+    }),
+  }).at(-1);
+  const checking = editor === "checking";
+  function retryAccess() {
+    void client.invalidateQueries({ queryKey: ["me"], exact: true }, { cancelRefetch: true });
+    void client.invalidateQueries({ queryKey: scope.teamKey, exact: true }, { cancelRefetch: true });
+  }
+  useLayoutEffect(() => {
+    if (!checking && update?.denial == null) return;
+    // Invalidation survives paused or failed reads. Resetting either query
+    // would discard a sibling policy draft even if access is unchanged.
+    const account = cache.find({ queryKey: ["me"] });
+    const team = cache.find({ queryKey: scope.teamKey });
+    const verified = () => account?.state.isInvalidated === false && team?.state.isInvalidated === false;
+    if (verified()) {
+      // A completed check from an earlier visit should not reopen its notice.
+      setEditor((previous) => previous === "open" || previous === "checking" ? "denied" : previous);
+      return;
+    }
+    if (!checking) {
+      setEditor("checking");
+      return;
+    }
+    return cache.subscribe(() => {
+      if (verified()) setEditor("denied");
+    });
+  }, [checking, update?.denial, cache, scope.teamKey]);
+  const editing = editor === "open";
+  const [details, setDetails] = useState<DraftStatus>(null);
+  const [policy, setPolicy] = useState<DraftStatus>(null);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (editing) nameInput.current?.focus();
+    else if (editor && document.activeElement === document.body)
+      editButton.current?.focus();
+  }, [editor, editing]);
   const query = scope.teamQuery;
   useEffect(() => {
     if (query.data) document.title = `Review Agent · ${query.data.name}`;
@@ -1399,6 +1576,18 @@ export function TeamDetail() {
     <>
       {team ? (
         <>
+          {(details || policy) && (
+            <UnsavedChanges
+              title={
+                details && policy
+                  ? "Discard changes to team details and model policy?"
+                  : details
+                    ? "Discard your edits to this team?"
+                    : "Discard model policy changes?"
+              }
+              pending={details === "saving" || policy === "saving"}
+            />
+          )}
           <VStack gap={3}>
             <Heading level={1}>{team.name}</Heading>
             <Text as="p" color="secondary">
@@ -1422,20 +1611,39 @@ export function TeamDetail() {
                 href={`/overview?team_id=${team.id}`}
                 as={ScopedAnchor}
               />
-              {isAdmin(scope.current.role) ? (
+              {isAdmin(scope.current.role) && !checking ? (
                 <Button
-                  label={editing ? "Close details" : "Edit details"}
+                  ref={editButton}
+                  label={
+                    !editing ? "Edit details" : details ? "Discard team edits" : "Close details"
+                  }
                   variant={editing ? "secondary" : "ghost"}
+                  isDisabled={editor === null ? update?.pending : editing && details === "saving"}
                   aria-expanded={editing}
-                  onClick={() => setEditing(!editing)}
+                  onClick={() => setEditor(editing ? null : "open")}
                 />
               ) : null}
             </HStack>
+            {(editor === "denied" || checking) && (
+              <Banner
+                status="error"
+                title="Team details not saved"
+                description={checking
+                  ? "Your team edits were discarded. Editing stays locked until your account and team access are confirmed."
+                  : "Access was denied. Your team edits were discarded."}
+                collapsible={false}
+                endContent={checking &&
+                  <Button label="Retry access check" variant="secondary" onClick={retryAccess} />
+                }
+              />
+            )}
             {editing && isAdmin(scope.current.role) ? (
               <TeamEditor
-                key={team.revision}
+                tab={tab}
                 team={team}
-                done={() => setEditing(false)}
+                nameInput={nameInput}
+                reportDraft={setDetails}
+                done={setEditor}
               />
             ) : null}
           </VStack>
@@ -1465,7 +1673,12 @@ export function TeamDetail() {
           {tab === "members" ? (
             <Members team={team} maintain={maintain} />
           ) : tab === "models" ? (
-            <TeamModels key={`${team.id}:${scope.key}`} team={team} maintain={maintain} />
+            <TeamModels
+              key={`${team.id}:${scope.key}`}
+              team={team}
+              maintain={maintain}
+              reportDraft={setPolicy}
+            />
           ) : tab === "documentation" ? (
             <TeamDocumentationSection key={`${team.id}:${scope.key}`} teamId={team.id} />
           ) : tab === "requests" ? (

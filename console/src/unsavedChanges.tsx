@@ -10,6 +10,19 @@ import { useBeforeUnload, useBlocker, useParams } from "react-router-dom";
 import { SignOutGuard } from "./console";
 import { teamIdFromPath, teamTab } from "./scope";
 
+// Two forms on the team page can be dirty together. Only the page may
+// register the router blocker and sign-out guard. Keep field values local.
+export type DraftStatus = "editing" | "saving" | null;
+export function useDraftStatus(
+  report: ((status: DraftStatus) => void) | undefined,
+  status: DraftStatus,
+) {
+  useLayoutEffect(() => {
+    report?.(status);
+    return () => report?.(null);
+  }, [report, status]);
+}
+
 export function UnsavedChanges({
   title,
   pending,
@@ -67,7 +80,7 @@ export function UnsavedChanges({
         </Heading>
         <Text>
           {pending
-            ? "The save may still finish. If it fails after you leave, your changes will be lost."
+            ? "The save may still finish. Any unsaved changes will be lost if you leave."
             : "Leaving this page will discard your unsaved changes."}
         </Text>
         <Grid columns={{ minWidth: 156, max: 2, repeat: "fit" }} gap={3}>

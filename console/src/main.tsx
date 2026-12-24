@@ -18,12 +18,15 @@ import "./theme.css";
 const client = new QueryClient({
   queryCache: new QueryCache({
     onError: (error, query) => {
-      // A 404 means an optional endpoint is not configured on this deployment
-      // (registration and OIDC both answer that way), not that the session went
-      // stale, so it must not be read as an authentication signal.
-      if (!(error instanceof APIError) || ![401, 403].includes(error.status))
-        return;
-      query.setState({ data: undefined });
+      if (!(error instanceof APIError)) return;
+      const sessionError = error.status === 401 || error.status === 403;
+      const team = query.queryKey[0] === "team";
+      // An unavailable team stays unavailable through subsequent timeouts.
+      // A missing optional endpoint (registration, OIDC) says nothing about access.
+      if (team && (sessionError || error.status === 404 || error.status === 422))
+        query.setState({ data: null });
+      if (!sessionError) return;
+      if (!team) query.setState({ data: undefined });
       // Recheck only an authenticated account. Anonymous capability errors
       // must not trigger another account check.
       if (

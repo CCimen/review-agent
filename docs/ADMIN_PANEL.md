@@ -396,6 +396,18 @@ and any unsaved edits. **Cancel** keeps your draft. **Load into editor** or
 arrives during comparison, close it and compare again. Use **Review changes
 before saving** to check the edited values. Saving creates a new revision.
 
+Older revisions may inherit settings introduced after they were saved. The
+comparison shows the values that would apply now. If the deployment defaults
+changed, refresh the history page and compare again. A save records all
+settings, including values inherited from the environment.
+
+API clients should send both `revision` and `defaults_revision` from the same
+`GET /api/settings` response as `expected_revision` and
+`expected_defaults_revision` on `PUT /api/settings`. A mismatch returns 409.
+Reload and review the new values before resubmitting. Older clients that omit
+the second field check only the saved revision. During a rolling upgrade,
+finish updating the server before saving or restoring settings in the console.
+
 Advanced scheduling, recovery, delivery and request bounds are under
 **Advanced operational settings**.
 

@@ -53,9 +53,7 @@ export function SettingsChanges({ saved, next, label, draft }: {
   );
 }
 
-function newerSettings(known: Page, candidate: Page) {
-  if (candidate.revision !== known.revision)
-    return candidate.revision > known.revision ? candidate : known;
+function latestStarts(known: Page, candidate: Page) {
   // Restarts append observations without changing the revision. The server
   // returns the last 50 starts, newest first, on every history page.
   if (candidate.startup_loads === known.startup_loads) return known;
@@ -66,6 +64,26 @@ function newerSettings(known: Page, candidate: Page) {
     if (delta) return delta > 0 ? candidate : known;
   }
   return known;
+}
+
+type Snapshot = Page & { readOrder: number; historyDefaultsRevision: string };
+let nextRead = 0;
+
+async function readPage(path: string, signal: AbortSignal): Promise<Snapshot> {
+  // A slow reconnect must not supersede a later request for the same revision.
+  const readOrder = ++nextRead;
+  const page = await read<Page>(path, signal);
+  // A save updates the live settings in this cache, not the historical rows.
+  return { ...page, readOrder, historyDefaultsRevision: page.defaults_revision };
+}
+
+function newerSettings(known: Snapshot, page: Snapshot): Snapshot {
+  const newer = page.revision === known.revision
+    ? page.readOrder > known.readOrder
+    : page.revision > known.revision;
+  const settings = newer ? page : known;
+  const starts = latestStarts(known, page).startup_loads;
+  return starts === settings.startup_loads ? settings : { ...settings, startup_loads: starts };
 }
 
 export function useSettingsHistory() {
@@ -91,9 +109,9 @@ export function useSettingsHistory() {
     refetchOnReconnect: true,
     refetchInterval: false,
     refetchOnWindowFocus: false,
-    queryFn: ({ signal }) => read<Page>("/api/settings", signal),
+    queryFn: ({ signal }) => readPage("/api/settings", signal),
   });
-  const [newest, setNewest] = useState<{ access: number; page: Page }>();
+  const [newest, setNewest] = useState<{ access: number; saved: Snapshot }>();
   const denied = query.error && !isTemporaryFailure(query.error);
   // A failed refetch retains cached data. A later outage cannot undo a denial.
   const first = denied || (query.error && newest?.access !== access) ? undefined : query.data;
@@ -107,7 +125,7 @@ export function useSettingsHistory() {
     queryKey: [...queryKey, before],
     queryFn: async ({ signal }) => {
       try {
-        return await read<Page>(`/api/settings?before_id=${before}`, signal);
+        return await readPage(`/api/settings?before_id=${before}`, signal);
       } catch (error) {
         if (!signal.aborted) onDenied(error, before);
         throw error;
@@ -119,18 +137,18 @@ export function useSettingsHistory() {
   const history = before === null ? first : older.data;
   if (first) {
     const saved = newest?.access === access
-      ? newerSettings(newest.page, first)
-      : client.getQueriesData<Page>({ queryKey }).reduce(
+      ? newerSettings(newest.saved, first)
+      : client.getQueriesData<Snapshot>({ queryKey }).reduce(
           (known, [, page]) => page ? newerSettings(known, page) : known, first,
         );
     const latest = history && history !== first ? newerSettings(saved, history) : saved;
-    if (newest?.page !== latest || newest.access !== access) setNewest({ access, page: latest });
+    if (newest?.saved !== latest) setNewest({ access, saved: latest });
   } else if (newest && denied) {
     // Keep the same owner's editor mounted during revalidation, never after denial.
     setNewest(undefined);
     setBefore(null);
   }
-  return { query, ownerKey, onDenied, access, ready: !!first, latest: newest?.page, history, before, setBefore, older };
+  return { query, ownerKey, onDenied, access, ready: !!first, latest: newest?.saved, history, before, setBefore, older };
 }
 
 export function SettingsHistory({ pages, data, draft, disabled, onLoad }: {
@@ -142,8 +160,16 @@ export function SettingsHistory({ pages, data, draft, disabled, onLoad }: {
 }) {
   const actionSize = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
   const [preview, setPreview] = useState<{ saved: Page; target: Revision } | null>(null);
-  const changed = preview && preview.saved.revision !== data.revision;
   const { before, setBefore, older, history } = pages;
+  const staleHistory = !!history && history.historyDefaultsRevision !== data.defaults_revision;
+  const visible = before === null ? pages.query : older;
+  const target = preview && history?.history.find(row => row.id === preview.target.id);
+  const changed = preview && (
+    !target || staleHistory || preview.saved.revision !== data.revision ||
+    preview.saved.defaults_revision !== data.defaults_revision ||
+    changes(data.settings, preview.saved.settings).length > 0 ||
+    changes(target.settings, preview.target.settings).length > 0
+  );
   return (
     <VStack gap={4} as="section">
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
@@ -151,6 +177,14 @@ export function SettingsHistory({ pages, data, draft, disabled, onLoad }: {
       </HStack>
       <VStack gap={4}>
         {before !== null && <Freshness query={older} interval={false} />}
+        {staleHistory && (
+          <Banner
+            status="warning"
+            title="History uses different environment defaults"
+            description="Refresh this page of history before comparing revisions."
+            endContent={<Button label="Refresh history" isLoading={visible.isFetching} onClick={() => void visible.refetch()} />}
+          />
+        )}
         {history?.history.map((revision) => (
           <HStack gap={3} wrap="wrap" vAlign="center" key={revision.id}>
             <VStack gap={3}>
@@ -165,7 +199,7 @@ export function SettingsHistory({ pages, data, draft, disabled, onLoad }: {
               size={actionSize}
               variant="secondary"
               type="button"
-              isDisabled={revision.id === data.revision || disabled}
+              isDisabled={revision.id === data.revision || disabled || staleHistory}
               onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest" })}
               onClick={() => setPreview({ saved: data, target: revision })}
             />

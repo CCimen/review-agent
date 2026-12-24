@@ -119,9 +119,10 @@ function SettingsEditor({
 }) {
   const client = useQueryClient();
   const { compact, ref } = useTableLayout(760);
-  const policyStatus = (revision: number | null) =>
-    (revision ?? 0) === data.revision ? "Current at startup" : "Older settings loaded";
   const [original, setOriginal] = useState(data);
+  const current = original.revision > data.revision ? original : data;
+  const policyStatus = (revision: number | null) =>
+    (revision ?? 0) === current.revision ? "Current at startup" : "Older settings loaded";
   const [draft, setDraft] = useState<SettingsDraft>(data.settings);
   const [editingNumber, setEditingNumber] = useState(false);
   const [restored, setRestored] = useState<Revision | null>(null);
@@ -146,6 +147,7 @@ function SettingsEditor({
     mutationFn: () =>
       write<Revision>("/api/settings", "PUT", {
         expected_revision: original.revision,
+        expected_defaults_revision: original.defaults_revision,
         settings: draft,
         reason:
           !restored
@@ -158,13 +160,17 @@ function SettingsEditor({
     onMutate: () => pages.onDenied,
     onError: (error: Error, _, deny) => deny?.(error),
     onSuccess: async (revision) => {
-      const saved = { settings: revision.settings, revision: revision.id };
+      const saved = {
+        settings: revision.settings,
+        revision: revision.id,
+        defaults_revision: original.defaults_revision,
+      };
       apply(data.revision > revision.id ? data : { ...data, ...saved });
       // Invalidation alone would join an initial read started before this save.
       const queryKey = pages.ownerKey;
       await client.cancelQueries({ queryKey });
       client.setQueriesData<Page>(
-        { queryKey, type: "active", predicate: page => page.state.status === "success" },
+        { queryKey, predicate: page => page.state.status === "success" },
         page => page && page.revision < revision.id ? { ...page, ...saved } : undefined,
       );
       void client.invalidateQueries({ queryKey });
@@ -185,13 +191,15 @@ function SettingsEditor({
   const pending = save.isPending || refresh.isPending;
   const conflict = save.error instanceof APIError && save.error.status === 409;
   const dirty = changes(original.settings, draft).length > 0;
+  const defaultsChanged = data.revision === original.revision &&
+    (original.defaults_revision !== data.defaults_revision || changes(original.settings, data.settings).length > 0);
   useEffect(() => {
     // A partial number can equal the original value while the user is still typing.
-    if (editingNumber || dirty || pending || data.revision <= original.revision) return;
+    if (editingNumber || dirty || pending || (!defaultsChanged && data.revision <= original.revision)) return;
     apply(data);
     save.reset();
     refresh.reset();
-  }, [data, original.revision, editingNumber, dirty, pending, save.reset, refresh.reset]);
+  }, [data, original.revision, defaultsChanged, editingNumber, dirty, pending, save.reset, refresh.reset]);
   function numericInputs(fields: readonly NumericField[]) {
     return fields.map(([key, label, hint]) => (
       <VStack gap={2} key={key}>
@@ -220,7 +228,7 @@ function SettingsEditor({
   }
   const canSave =
     dirty && !!draft.model.trim() && !Object.values(draft).includes(null) &&
-    pages.ready && !pending && !conflict;
+    pages.ready && !!original.defaults_revision && !pending && !conflict && !defaultsChanged;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
@@ -409,12 +417,19 @@ function SettingsEditor({
             </VStack>
           </Collapsible>
 
+          {defaultsChanged && dirty && (
+            <Banner
+              status="warning"
+              title="Environment defaults changed"
+              description="Your edits are still here. Discard and reload removes all unsaved edits and loads the current defaults."
+            />
+          )}
           {dirty && (
             <Collapsible defaultIsOpen={false} trigger="Review changes before saving">
               <SettingsChanges saved={original} next={draft} label="Your draft" />
             </Collapsible>
           )}
-          {save.error && (
+          {(save.error || refresh.error) && (
             <Banner
               status="error"
               title={
@@ -439,7 +454,7 @@ function SettingsEditor({
               isDisabled={!canSave}
               isLoading={save.isPending}
             />
-            {!save.error ? (
+            {!save.error && !defaultsChanged ? (
               <Button
                 label="Discard edits"
                 isDisabled={!dirty || pending}
@@ -470,14 +485,18 @@ function SettingsEditor({
         </VStack>
       </Form>
       {pages.ready && serviceStarts()}
-      {pages.ready && (
+      {pages.ready && !data.defaults_revision && (
+        <Banner status="warning" title="Saving and restoring are unavailable" description="Reload after the server update to save or restore settings." />
+      )}
+      {pages.ready && !!data.defaults_revision && (
         <SettingsHistory
           key={pages.access}
           pages={pages}
-          data={original.revision > data.revision ? original : data}
+          data={current}
           draft={dirty ? draft : undefined}
           disabled={pending || save.isError}
           onLoad={(saved, target) => {
+            refresh.reset();
             setOriginal(saved);
             setDraft(target.settings);
             setRestored({ ...target });

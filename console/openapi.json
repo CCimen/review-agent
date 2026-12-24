@@ -10192,6 +10192,10 @@
             "type": "integer",
             "title": "Revision"
           },
+          "defaults_revision": {
+            "type": "string",
+            "title": "Defaults Revision"
+          },
           "history": {
             "items": {
               "$ref": "#/components/schemas/SettingsRevision"
@@ -10222,6 +10226,7 @@
         "required": [
           "settings",
           "revision",
+          "defaults_revision",
           "history",
           "next_before_id",
           "startup_loads"
@@ -16053,6 +16058,12 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Expected Revision"
+          },
+          "expected_defaults_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Defaults Revision",
+            "description": "Use defaults_revision from GET /api/settings to reject changed deployment defaults with 409."
           },
           "settings": {
             "$ref": "#/components/schemas/DeploymentSettings"

@@ -3,7 +3,8 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from .. import application as console_application
 from ..auth import ConsoleAuth
@@ -16,8 +17,19 @@ from ...postgres.runtime import PostgreSQLRuntime
 class SaveSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=0)
+    expected_defaults_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None,
+        description="Use defaults_revision from GET /api/settings to reject changed deployment defaults with 409.",
+    )
     settings: DeploymentSettings
     reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("expected_defaults_revision")
+    @classmethod
+    def defaults_revision_if_supplied(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("expected_defaults_revision cannot be null")
+        return value
 
 
 def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
@@ -35,7 +47,14 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
         body: SaveSettings, access: Annotated[AccessRequest, Depends(auth.current_scope)]
     ) -> store.SettingsRevision:
         try:
-            return console_application.save_deployment_settings(runtime, access=access, settings=body.settings, expected_revision=body.expected_revision, reason=body.reason)
+            return console_application.save_deployment_settings(
+                runtime,
+                access=access,
+                settings=body.settings,
+                expected_revision=body.expected_revision,
+                expected_defaults_revision=body.expected_defaults_revision,
+                reason=body.reason,
+            )
         except store.SettingsConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import socket
 from dataclasses import dataclass, replace
@@ -43,7 +45,17 @@ _EXTENDED_ENV = frozenset(
 
 
 class SettingsConflict(ValueError):
-    """A later save superseded the editor's snapshot."""
+    """The saved revision or its deployment defaults changed."""
+
+
+def defaults_revision() -> str:
+    """Version public defaults even when only an older revision inherits them."""
+    # The model is required at revision zero but has no built-in default.
+    # A saved model stays usable without a model in the process environment.
+    defaults = DeploymentSettings.from_environment({"REVIEW_AGENT_MODEL": "required"}).environment()
+    defaults["REVIEW_AGENT_MODEL"] = ""
+    values = {key: os.environ.get(key, default) for key, default in defaults.items()}
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,12 +120,15 @@ def save(
     *,
     settings: DeploymentSettings,
     expected_revision: int,
+    expected_defaults_revision: str | None = None,
     actor: str,
     reason: str,
 ) -> SettingsRevision:
     if not reason.strip() or len(reason.strip()) > 500:
         raise ValueError("A reason of at most 500 characters is required")
     lock(connection)
+    if expected_defaults_revision is not None and expected_defaults_revision != defaults_revision():
+        raise SettingsConflict("Deployment defaults changed. Reload before saving.")
     current = latest(connection)
     if (current.id if current else 0) != expected_revision:
         raise SettingsConflict("Settings changed. Reload before saving.")

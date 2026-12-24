@@ -1,10 +1,12 @@
 """Offline image check for the installed gateway's isolated Git process."""
 
+import base64
 import gzip
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
 import random
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -14,6 +16,7 @@ import time
 
 from review_agent.cli import github_gateway  # noqa: F401 - include the service's normal imports
 from review_agent.github import git_changes, git_snapshot
+from review_agent.github.client import GitHubReadClient
 
 
 def make_revision(git: str, remote: Path, version: str) -> str:
@@ -48,7 +51,7 @@ def make_revision(git: str, remote: Path, version: str) -> str:
     return subprocess.check_output([git, "-C", remote, "rev-parse", "refs/heads/main"], text=True).strip()
 
 
-def upstream(root: Path, git: str) -> HTTPServer:
+def upstream(root: Path, git: str, expected_auth: str) -> HTTPServer:
     """A loopback HTTPS remote in the network-disabled test container."""
     cert, key = root / "localhost.crt", root / "localhost.key"
     subprocess.run([
@@ -67,6 +70,9 @@ def upstream(root: Path, git: str) -> HTTPServer:
             path, _, query = self.path.partition("?")
             if path not in {"/upstream/info/refs", "/upstream/git-upload-pack"}:
                 self.send_error(404)
+                return
+            if self.headers.get_all("Authorization") != [expected_auth]:
+                self.send_error(403)
                 return
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             with subprocess.Popen(
@@ -122,7 +128,10 @@ def check(root: Path) -> None:
     base = make_revision(git, remote, "A")
     head = make_revision(git, remote, "B")
 
-    server = upstream(root, git)
+    token = secrets.token_hex(16)
+    client = GitHubReadClient(token)
+    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    server = upstream(root, git, f"Basic {encoded}")
     url = f"https://127.0.0.1:{server.server_port}/upstream"
     # The child has no test-URL option. Redirect only this fixture URL, with
     # TLS verification against the disposable server certificate.
@@ -130,7 +139,14 @@ def check(root: Path) -> None:
     wrapper.write_text(
         # Save diagnostics only in this offline fixture. Preserve stderr so
         # the gateway still rejects Git warnings such as skipped renames.
-        f'#!/bin/sh\n"{git}" -c "http.sslCAInfo={root}/localhost.crt" '
+        '#!/bin/sh\n'
+        # Only the URL scope changes. Git must forward the original header to
+        # both discovery and upload-pack, including the later blob fetches.
+        'if [ "$GIT_ALLOW_PROTOCOL" = https ]; then\n'
+        '  [ "$GIT_CONFIG_KEY_0" = "http.https://github.com/.extraHeader" ] || exit 1\n'
+        f'  export GIT_CONFIG_KEY_0="http.{url}.extraHeader"\n'
+        'fi\n'
+        f'"{git}" -c "http.sslCAInfo={root}/localhost.crt" '
         f'-c "url.{url}.insteadOf=https://github.com/test/repo.git" "$@" 2>"{root}/git.err"\n'
         f'status=$?\ncat "{root}/git.err" >&2\nexit "$status"\n'
     )
@@ -142,11 +158,11 @@ def check(root: Path) -> None:
     # Account for a full 4 MiB file cache and 12 MiB of comparisons.
     retained = bytearray(16 * 1024**2)
     try:
-        packed = git_snapshot.fetch_snapshot("test/repo", base, head, "")
+        packed = client.request_large_diff("test/repo", base, head)
         elapsed = time.monotonic() - start
         overflow = make_revision(git, remote, "C")
         try:
-            git_snapshot.fetch_snapshot("test/repo", head, overflow, "")
+            client.request_large_diff("test/repo", head, overflow)
         except git_snapshot.SnapshotUnavailable:
             pass
         else:
@@ -154,7 +170,8 @@ def check(root: Path) -> None:
     except Exception:
         diagnostics = root / "git.err"
         if diagnostics.exists():
-            print("Offline Git stderr:", diagnostics.read_text(errors="replace")[-1200:])
+            message = diagnostics.read_text(errors="replace")
+            print("Offline Git stderr:", message.replace(token, "[redacted]").replace(encoded, "[redacted]")[-1200:])
         raise
     finally:
         server.shutdown()

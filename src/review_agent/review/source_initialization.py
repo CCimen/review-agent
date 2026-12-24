@@ -36,9 +36,8 @@ from .tool_runtime import (
     RetryableSourceError,
     SHA_RE,
     ToolInputError,
-    load_application_snapshot,
     pull_request_identity,
-    pull_snapshot,
+    review_run_snapshot,
     run_subject,
     source_error,
 )
@@ -134,11 +133,16 @@ def _large_changes(
         return None
 
 
+class _GitInventoryMismatch(ToolInputError):
+    """The gateway could not reproduce a registered Git inventory."""
+
+
 def registered_git_changes(
     source: GatewaySourceSession,
     runtime: PostgreSQLRuntime,
     *,
     reported: int,
+    pull: JsonObject,
 ) -> list[ChangedFile] | None:
     """A full inventory beyond the REST ceiling can only come from Git.
 
@@ -151,11 +155,10 @@ def registered_git_changes(
         inventory = coverage.registered_inventory(connection, run_id=ReviewRunId(source.run_id))
     if len(inventory) <= changed_files.GITHUB_PR_FILES_LIMIT:
         return None
-    _, _, pull = pull_request_identity(source)
     files = _large_changes(source, pull)
     if (files is None or len(files) != reported or len(files) != len(inventory)
             or any(inventory.get(f["path"]) != (f["status"], f["previous_path"]) for f in files)):
-        raise ToolInputError("could not restore the registered Git comparison")
+        raise _GitInventoryMismatch("could not restore the registered Git comparison")
     return files
 
 
@@ -291,15 +294,15 @@ def initialize_review(
     )
 
     def snapshot(phase: review_runs.RunPhase) -> JsonObject:
-        result = load_application_snapshot(
-            lambda: review_runs.load_live_snapshot(
-                runtime,
-                subject,
-                phase=phase,
-                pull_loader=lambda: pull_snapshot(pull_request_identity(source)[2]),
-            )
+        return review_run_snapshot(
+            source=source, repository=repository, pr_number=number, phase=phase, runtime=runtime,
         )
-        return result.pull
+
+    def recheck_counts(original: JsonObject, phase: review_runs.RunPhase) -> JsonObject:
+        current = snapshot(phase)
+        if any(current.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
+            raise RetryableSourceError(retry_at=None)
+        return current
 
     phase = persisted.phase
     pull = snapshot(phase)
@@ -333,10 +336,7 @@ def initialize_review(
         del git_files
         # A push during Git or any REST page must stop the run before
         # registration freezes the inventory or planning enqueues parts.
-        original = pull
-        pull = snapshot(phase)
-        if any(pull.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
-            raise RetryableSourceError(retry_at=None)
+        pull = recheck_counts(pull, phase)
         try:
             reported = int(pull.get("changed_files") or 0)
         except (TypeError, ValueError):
@@ -357,10 +357,18 @@ def initialize_review(
         planned = 0
         if split_window is not None:
             if files is None:
-                files = load_changed_files(
-                    source, git_files=registered_git_changes(source, runtime, reported=changed_files_reported),
-                )
-                pull = snapshot(phase)
+                try:
+                    git_files = registered_git_changes(
+                        source, runtime, reported=changed_files_reported, pull=pull,
+                    )
+                except _GitInventoryMismatch:
+                    # A push can invalidate a cold Git fetch. Supersede that
+                    # run before treating a mismatch on unchanged commits as an error.
+                    recheck_counts(pull, phase)
+                    raise
+                files = load_changed_files(source, git_files=git_files)
+                del git_files
+                pull = recheck_counts(pull, phase)
             planned = _split_large_review(source, runtime, files, split_window)
         if planned:
             return InitializedReview(

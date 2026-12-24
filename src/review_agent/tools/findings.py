@@ -116,7 +116,7 @@ def record_review_findings(args: dict[str, Any], **context: Any) -> str:
             source,
             patch_paths=patch_paths,
             git_files=registered_git_changes(
-                source, postgres_runtime(), reported=int(pull.get("changed_files") or 0),
+                source, postgres_runtime(), reported=int(pull.get("changed_files") or 0), pull=pull,
             ),
         ) if findings else []
         changed_by_path = {str(item.get("path", "")): item for item in files}

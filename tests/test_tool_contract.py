@@ -78,6 +78,12 @@ TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
 )
 
 
+def _snapshot(pull: dict[str, object]) -> review_runs.SnapshotResult[dict[str, object]]:
+    return review_runs.SnapshotResult(
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, "b" * 40, None),
+    )
+
+
 class _FakeRegistry:
     def __init__(self) -> None:
         self.tools: dict[str, dict[str, object]] = {}
@@ -400,7 +406,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(review_runs, "load_live_run_state", return_value=replace(
                 state, phase="accepted", file_index=incomplete,
             )),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)) as snapshot,
+            patch.object(review_runs, "load_live_snapshot", return_value=_snapshot(pull)) as snapshot,
             patch.object(review_runs, "advance_live_phase") as advance,
             patch.object(review_runs, "register_live_changed_files", return_value=incomplete) as register,
             patch.object(source_tools, "prepare_graph") as graph,
@@ -443,7 +449,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(review_runs, "load_live_run_state", return_value=replace(
                 state, phase="fetching_pr", file_index=incomplete,
             )),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(review_runs, "load_live_snapshot", return_value=_snapshot(pull)),
             patch.object(source_tools, "mark_run_failed") as failed,
         ):
             result = json.loads(
@@ -539,7 +545,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_snapshot",
-                return_value=SimpleNamespace(pull=pull),
+                return_value=_snapshot(pull),
             ),
             patch.object(
                 review_runs,
@@ -684,7 +690,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_snapshot",
-                return_value=SimpleNamespace(pull=pull),
+                return_value=_snapshot(pull),
             ),
             patch.object(review_runs, "_require_live_scope"),
             patch.object(
@@ -837,7 +843,7 @@ class ToolContractTests(unittest.TestCase):
                 "load_live_run_state",
                 return_value=replace(state, parts=2, file_index=index),
             ),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(review_runs, "load_live_snapshot", return_value=_snapshot(pull)),
             patch.object(
                 review_runs,
                 "load_or_create_live_repository_guidance",
@@ -1128,6 +1134,7 @@ class ToolContractTests(unittest.TestCase):
                 result = json.loads(
                     source_tools._pr_diff_from_patches(
                         source=source,
+                        pull={"changed_files": 1},
                         repository=self.repository,
                         number=1,
                         run_id=41,

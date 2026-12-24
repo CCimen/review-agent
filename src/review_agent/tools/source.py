@@ -608,7 +608,7 @@ def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> N
 _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_authorized"})
 
 
-def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey) -> DiffSnapshot:
+def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject) -> DiffSnapshot:
     # pr_diff already checked this lease, repository and both revisions. Only
     # a verified Git inventory can exceed the REST limit. Share its immutable
     # blocks across parts, never their per-lease exposure or coverage.
@@ -621,7 +621,7 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey) -> DiffS
     snapshot = diff_cache.snapshots.get(key, "patches")
     if snapshot is None:
         git_files = (
-            registered_git_changes(source, postgres_runtime(), reported=key.reported_files)
+            registered_git_changes(source, postgres_runtime(), reported=key.reported_files, pull=pull)
             if shared is not None else None
         )
         index = (
@@ -720,20 +720,17 @@ def _batch_response(
 
 def _pr_diff_batch(
     *,
-    source: GatewaySourceSession,
     repository: str,
     number: int,
     run_id: int,
     paths: tuple[str, ...],
     max_chars: int,
-    key: DiffSnapshotKey,
-    rendered: DiffSnapshot,
+    snapshot: DiffSnapshot,
+    diff_source: str,
     part: int = 0,
 ) -> str:
     """Return whole-file diffs for several exact paths in one bounded page."""
-    snapshot = rendered if rendered.diff is not None else _patch_snapshot(source, key)
     assert snapshot.diff is not None
-    diff_source = "rendered" if rendered.diff is not None else "per_file_patch"
     budget = capacity.current().batch_result_max_chars
     # Every requested path is echoed exactly once, so the response size without
     # diff text is known before packing; the rest of the budget carries diffs.
@@ -777,6 +774,7 @@ def _pr_diff_batch(
 def _pr_diff_from_patches(
     *,
     source: GatewaySourceSession,
+    pull: JsonObject,
     repository: str,
     number: int,
     run_id: int,
@@ -787,7 +785,7 @@ def _pr_diff_from_patches(
     part: int = 0,
 ) -> str:
     """Render the diff from per-file patches when GitHub refuses the whole-PR diff."""
-    snapshot = _patch_snapshot(source, key)
+    snapshot = _patch_snapshot(source, key, pull)
     assert snapshot.diff is not None
     diff = snapshot.diff
     if blob_sha := snapshot.added_blobs.get(path):
@@ -974,26 +972,24 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             _validate_diff_fill(source, key)
             diff_cache.snapshots.put(key, "rendered", snapshot)
         if paths:
+            rendered = snapshot.diff is not None
             return _pr_diff_batch(
-                source=source, repository=repository, number=number, run_id=run_id,
-                paths=paths, max_chars=max_chars, key=key, rendered=snapshot,
-                part=part,
-            )
-        if snapshot.diff is None:
-            return _pr_diff_from_patches(
-                source=source, repository=repository, number=number, run_id=run_id,
-                path=path, max_chars=max_chars, start_char=start_char, key=key,
+                repository=repository, number=number, run_id=run_id,
+                paths=paths, max_chars=max_chars,
+                snapshot=snapshot if rendered else _patch_snapshot(source, key, pull),
+                diff_source="rendered" if rendered else "per_file_patch",
                 part=part,
             )
         assembled = snapshot.diff.assemble(
             only_path=path or None, max_chars=max_chars, start_char=start_char,
-        )
-        if path and not assembled.path_present:
+        ) if snapshot.diff is not None else None
+        if assembled is None or (path and not assembled.path_present):
             # GitHub may omit an otherwise registered changed path from the
             # whole-PR rendering. Resolve that ambiguity through its per-file
             # patch before declaring the diff unavailable.
             return _pr_diff_from_patches(
                 source=source,
+                pull=pull,
                 repository=repository,
                 number=number,
                 run_id=run_id,

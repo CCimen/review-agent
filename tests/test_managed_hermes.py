@@ -317,7 +317,8 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             "a" * 40, "b" * 40, 1,
         )
         successor = replace(key, lease_generation=self.session.lease_generation + 1)
-        for lease_key in (key, successor):
+        peer = replace(key, job_id=self.session.job_id + 1)
+        for lease_key in (key, successor, peer):
             cache.put(lease_key, "rendered", diff_cache.DiffSnapshot(None))
         self.reject_handler = True
         response = await self.client.post(
@@ -326,6 +327,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 400)
         self.assertIsNone(cache.get(key, "rendered"))
         self.assertIsNotNone(cache.get(successor, "rendered"))
+        self.assertIsNotNone(cache.get(peer, "rendered"))
         with self.fixture.runtime.transaction() as connection:
             self.assertEqual(self.fixture.shared_reservations(connection), 0)
 

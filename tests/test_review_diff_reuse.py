@@ -23,6 +23,21 @@ from review_agent.github.gateway import (  # noqa: E402
 )
 
 
+def mode_change_diff(paths: list[str], *, rename: tuple[str, str] | None = None) -> bytes:
+    oid = "1" * 40
+    raw = "".join(f":100644 100755 {oid} {oid} M\0{path}\0" for path in paths)
+    stats = "".join(f"0\t0\t{path}\0" for path in paths)
+    blocks = "".join(
+        f"diff --git a/{path} b/{path}\nold mode 100644\nnew mode 100755\n" for path in paths
+    )
+    if rename is not None:
+        old, new = rename
+        raw += f":100644 100644 {oid} {oid} R100\0{old}\0{new}\0"
+        stats += f"0\t0\t\0{old}\0{new}\0"
+        blocks += f"diff --git a/{old} b/{new}\nsimilarity index 100%\nrename from {old}\nrename to {new}\n"
+    return gzip.compress((raw + stats + "\0" + blocks).encode())
+
+
 class ReviewDiffReuseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.context = ExitStack()
@@ -183,27 +198,24 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def test_only_a_verified_git_inventory_can_share_blocks_across_parts(self) -> None:
         self.pull.update(changed_files=3001, additions=0, deletions=0)
-        self.client.get_review_pull.return_value = SimpleNamespace(
-            repository="example/project", pr_number=1, payload=self.pull,
-        )
-        paths = {f"src/{i:04}.py": ("modified", None) for i in range(3001)}
-        oid = "1" * 40
-        raw = "".join(f":100644 100755 {oid} {oid} M\0{path}\0" for path in paths)
-        stats = "".join(f"0\t0\t{path}\0" for path in paths)
-        blocks = "".join(
-            f"diff --git a/{path} b/{path}\nold mode 100644\nnew mode 100755\n" for path in paths
-        )
-        self.client.get_large_review_diff.return_value = gzip.compress((raw + stats + "\0" + blocks).encode())
+        paths = {f"src/{i:04}.py": ("modified", None) for i in range(1, 3001)}
+        self.client.get_large_review_diff.return_value = mode_change_diff(list(paths), rename=("old.py", "src/0000.py"))
+        paths["src/0000.py"] = ("renamed", "old.py")
         with patch.object(coverage, "registered_inventory", return_value=paths):
             self.assertIn("new mode 100755", self.read("src/3000.py")["diff"])
             diff_cache.snapshots.release_lease(self.source.lease.job_id, self.source.lease.lease_generation)
             self.source.lease.job_id += 1
-            self.assertIn("old mode 100644", self.read("src/0000.py")["diff"])
+            self.assertIn("rename from old.py", self.read("src/0000.py")["diff"])
             self.client.get_large_review_diff.assert_called_once()
+            self.client.get_review_pull.assert_not_called()
             self.assertEqual(self.identity.call_count, 2)
             # On a cold restart, even a same-count substitution is fatal.
             paths["other.py"] = paths.pop("src/3000.py")
             with patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()):
+                self.assertIn("error", self.read("src/0000.py"))
+                # The destination still matches, but the original path changed.
+                paths["src/3000.py"] = paths.pop("other.py")
+                paths["src/0000.py"] = ("renamed", "different.py")
                 self.assertIn("error", self.read("src/0000.py"))
         self.assertEqual(self.record.call_count, 2)
         self.client.get_changed_files_page.assert_not_called()

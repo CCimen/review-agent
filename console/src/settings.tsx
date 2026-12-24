@@ -40,7 +40,7 @@ import {
   advancedGroups, changes, disableDocumentation, numericFields,
   type NumericField, type Page, type Revision, type Settings, type SettingsDraft,
 } from "./settingsFields";
-import { SettingsChanges, SettingsHistory } from "./settingsHistory";
+import { SettingsChanges, SettingsHistory, useSettingsHistory } from "./settingsHistory";
 
 type ModelPage = components["schemas"]["ProviderModelPage"];
 
@@ -108,13 +108,15 @@ function SettingsGroup({
 }
 
 function SettingsEditor({
-  data,
+  data: firstPage,
   reload,
 }: {
   data: Page;
   reload: () => Promise<Page>;
 }) {
   const client = useQueryClient();
+  const pages = useSettingsHistory(firstPage);
+  const data = pages.latest;
   const { compact, ref } = useTableLayout(760);
   const policyStatus = (revision: number | null) =>
     (revision ?? 0) === data.revision ? "Current at startup" : "Older settings loaded";
@@ -517,6 +519,7 @@ function SettingsEditor({
         </VStack>
       </VStack>
       <SettingsHistory
+        pages={pages}
         data={original.revision > data.revision ? original : data}
         draft={dirty ? draft : undefined}
         disabled={pending || save.isError}

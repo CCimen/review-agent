@@ -28,6 +28,7 @@ async function verify(browser, width) {
   const puts = [];
   let logouts = 0;
   let releaseSave;
+  const reasons = [];
   const refreshSettings = Promise.withResolvers();
   const settingsPage = {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
@@ -69,7 +70,8 @@ async function verify(browser, width) {
     }
     if (api === "/api/settings" && req.method() === "PUT") {
       await releaseSave.promise;
-      const { settings: saved, expected_revision } = req.postDataJSON();
+      const { settings: saved, expected_revision, reason } = req.postDataJSON();
+      reasons.push(reason);
       writes.push([saved.model_provider, saved.model, saved.repository_concurrency,
         saved.active_job_limit, expected_revision]);
       if (expected_revision !== settingsPage.revision)
@@ -486,6 +488,8 @@ async function verify(browser, width) {
       const previous = { id: 2, reason: "Previous limits", actor: "owner",
         settings: { ...settingsPage.settings }, created_at: new Date().toISOString() };
       settingsPage.settings.active_job_limit = 200;
+      settingsPage.settings.documentation_review_enabled = true;
+      settingsPage.next_before_id = 2;
       settingsPage.revision++;
       settingsPage.history = [{ ...previous, id: 3, settings: settingsPage.settings,
         reason: "Changed by another owner" }, previous];
@@ -532,15 +536,41 @@ async function verify(browser, width) {
       assert.equal(writes.length, 0);
 
       await page.goto("/settings");
-      await jobs.fill("350");
+      await page.getByRole("spinbutton", { name: /Reviews per worker/ }).fill("7");
       await click(compare);
+      await comparison.getByText("7", { exact: true }).waitFor();
+      const warning = "Documentation reviews will stop";
+      await comparison.getByText(warning).waitFor();
       await click(comparison.getByRole("button", { name: "Replace draft" }));
       await page.getByText(/Revision 2 loaded/).waitFor();
       assert.equal(await jobs.inputValue(), "100");
       assert.equal(writes.length, 0);
+      await click(btn("Review changes before saving"));
+      await page.locator("form").getByText(warning).waitFor();
       await click(submit);
       await page.getByText("Review settings saved.").waitFor();
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 3]]);
+      assert.equal(reasons.at(-1), "Settings restored from revision 2");
+
+      // Only the history rows are paged. The response can carry a newer live revision.
+      await page.route("**/api/settings?before_id=2", route => {
+        settingsPage.settings = { ...settingsPage.settings, active_job_limit: 240 };
+        settingsPage.revision = 5;
+        return route.fulfill({ json: { ...settingsPage, history: [{ ...previous, id: 1 }],
+          next_before_id: null } });
+      }, { times: 1 });
+      await click(btn("Older"));
+      await click(btn("Compare revision 1"));
+      const older = page.getByRole("dialog", { name: "Compare revision 1" });
+      await older.getByText("240", { exact: true }).waitFor();
+      await click(btn("Load into editor"));
+      await page.getByText(/Revision 1 loaded/).waitFor();
+      assert(await submit.isEnabled());
+      await jobs.fill("120");
+      await click(submit);
+      await page.getByText("Review settings saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 120, 5]]);
+      assert.equal(reasons.at(-1), "Settings edited after loading revision 1");
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");

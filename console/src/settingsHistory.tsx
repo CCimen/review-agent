@@ -52,15 +52,7 @@ export function SettingsChanges({ saved, next, label, draft }: {
   );
 }
 
-export function SettingsHistory({ data, draft, disabled, onLoad }: {
-  data: Page;
-  draft?: SettingsDraft;
-  disabled: boolean;
-  onLoad: (saved: Page, target: Revision) => void;
-}) {
-  const actionSize = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
-  const [preview, setPreview] = useState<{ saved: Page; target: Revision } | null>(null);
-  const changed = preview && preview.saved.revision !== data.revision;
+export function useSettingsHistory(first: Page) {
   const [before, setBefore] = useState<number | null>(null);
   const older = useQuery({
     enabled: before !== null,
@@ -72,7 +64,27 @@ export function SettingsHistory({ data, draft, disabled, onLoad }: {
     queryFn: ({ signal }) =>
       read<Page>(`/api/settings?before_id=${before}`, signal),
   });
-  const history = before === null ? data : older.data;
+  // The cursor applies only to history rows. Every page includes the live settings.
+  // Remember the newest snapshot even after leaving the page that supplied it.
+  const history = before === null ? first : older.data;
+  const [newest, setNewest] = useState(first);
+  const current = history && history.revision > first.revision ? history : first;
+  if (current.revision > newest.revision) setNewest(current);
+  const latest = current.revision < newest.revision ? newest : current;
+  return { latest, history, before, setBefore, older };
+}
+
+export function SettingsHistory({ pages, data, draft, disabled, onLoad }: {
+  pages: ReturnType<typeof useSettingsHistory>;
+  data: Page;
+  draft?: SettingsDraft;
+  disabled: boolean;
+  onLoad: (saved: Page, target: Revision) => void;
+}) {
+  const actionSize = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
+  const [preview, setPreview] = useState<{ saved: Page; target: Revision } | null>(null);
+  const changed = preview && preview.saved.revision !== data.revision;
+  const { before, setBefore, older, history } = pages;
   return (
     <VStack gap={4} as="section">
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">

@@ -139,12 +139,10 @@ export function RunControls({
         <Text as="p">Checking the waiting reason…</Text>
       ) : historyError ? (
         <Text as="p">Could not refresh the waiting reason.</Text>
-      ) : (item.model_connection_paused || item.quota_wait_until) ? (
-        <Text as="p">
-          {item.model_connection_paused && "The model connection is paused. "}
-          {item.quota_wait_until &&
-            `The next quota check is due ${time(item.quota_wait_until)}.`}
-        </Text>
+      ) : item.model_connection_paused ? (
+        <Text as="p">The model connection is paused.</Text>
+      ) : item.quota_wait_until ? (
+        <Text as="p">The next quota check is due {time(item.quota_wait_until)}.</Text>
       ) : null
     )
   );

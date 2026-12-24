@@ -55,7 +55,47 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   const firstControls = page.waitForResponse("**" + run + "/controls");
   await page.goto(review);
   await firstControls;
-  await page.getByText("The model connection is paused.", { exact: true }).first().waitFor();
+  await page.getByText("The model connection is paused.", { exact: true }).filter({ visible: true }).first().waitFor();
+  function interceptDeadline(duration) {
+    return page.evaluateHandle(duration => {
+      const timeout = AbortSignal.timeout, timer = new AbortController();
+      AbortSignal.timeout = ms => {
+        if (ms !== duration) return timeout(ms);
+        AbortSignal.timeout = timeout;
+        return timer.signal;
+      };
+      return timer;
+    }, duration);
+  }
+  const expire = handle => handle.evaluate(timer => timer.abort(new DOMException("Deadline", "TimeoutError")));
+  const stale = dialog.getByText(/connection is paused|next quota check/);
+
+  // The controls recover, but the cached pause is still unsafe to display.
+  const readDeadline = await interceptDeadline(15_000);
+  const unavailable = route => route.fulfill({ status: 503, json: {} });
+  await page.route("**" + detailPath, unavailable);
+  await page.route("**" + run + "/controls", unavailable, { times: 1 });
+  await page.route("**" + run + "/controls", () => {}, { times: 1 });
+  await Promise.all([page.waitForRequest("**" + run + "/controls"), press("Review actions")]);
+  await dialog.getByRole("button", { name: "Cancel review", disabled: true }).waitFor();
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith(run + "/controls") && r.status() === 503, { timeout: 5000 }),
+    expire(readDeadline),
+  ]);
+  await press("Try again");
+  const failed = dialog.getByText("Could not refresh the waiting reason.");
+  await failed.waitFor();
+  assert.equal(await stale.count(), 0);
+  await press("Cancel review");
+  await dialog.getByRole("button", { name: "Go back" }).waitFor();
+  assert(await failed.isVisible());
+  assert.equal(await stale.count(), 0);
+  await press("Go back");
+  await press("Close");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(posts.length, 0);
+
+  await page.unroute("**" + detailPath, unavailable);
   // Controls finish first. The cached pause and quota must disappear in both views.
   let detail = Promise.withResolvers();
   await page.route("**" + detailPath, route => detail.promise.then(() => route.fallback()));
@@ -67,7 +107,6 @@ module.exports = async function verifyRunControls(browser, dist, width) {
     press("Review actions"),
   ]);
   const checking = dialog.getByText("Checking the waiting reason…");
-  const stale = dialog.getByText(/connection is paused|next quota check/);
   await checking.waitFor();
   assert.equal(await stale.count(), 0);
   await press("Remove retry delay");
@@ -90,11 +129,13 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   await dialog.getByText(/You’re offline/).waitFor();
   assert(await dialog.getByRole("button", { name: "Remove retry delay" }).isDisabled());
   item.model_connection_paused = true;
+  item.quota_wait_until = "2030-01-03T14:30:00Z";
   controls.job = { ...original, id: 20, lease_generation: 3, available_at: "2030-01-03T22:15:00Z" };
   const reconnect = page.waitForResponse("**" + run + "/controls");
   await page.context().setOffline(false);
   await reconnect;
   await dialog.getByText(/connection is paused/).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /next quota check/);
   assert.equal(posts.length, 0);
   detail = Promise.withResolvers();
   const afterWrite = page.waitForRequest(
@@ -119,15 +160,7 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   assert.equal(posts[0].expected_status, original.status);
 
   await press("Cancel review");
-  await page.evaluate(() => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    AbortSignal.timeout = ms => {
-      if (ms !== 30_000) return timeout(ms);
-      const timer = new AbortController();
-      window.expireAction = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
-      return timer.signal;
-    };
-  });
+  const actionDeadline = await interceptDeadline(30_000);
   const pending = page.waitForRequest("**" + run + "/actions");
   await press("Cancel review");
   await pending;
@@ -136,7 +169,7 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   await Promise.all([
     page.waitForResponse("**" + run + "/controls", { timeout: 5000 }),
     page.waitForResponse("**" + detailPath, { timeout: 5000 }),
-    page.evaluate(() => window.expireAction()),
+    expire(actionDeadline),
   ]);
   await dialog.getByText(/Could not confirm the action. It may have succeeded/).waitFor();
   await press("Close");

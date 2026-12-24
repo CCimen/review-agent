@@ -57,7 +57,7 @@ import {
   reviewStateTone,
 } from "./reviewProgress";
 import { RunControls } from "./runControls";
-import { ScopedLink as Link, useScope } from "./scope";
+import { routeIdKey, ScopedLink as Link, useScope } from "./scope";
 import {
   Copy,
   duration,
@@ -294,12 +294,13 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
   const query = useQuery({
     queryKey: [
       "review",
-      runId,
+      routeIdKey(runId),
       cursor,
       ...(purpose ? [purpose] : []),
       "scoped",
       scope.key,
     ],
+    refetchOnReconnect: "always",
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       read<ReviewDetail>(
@@ -375,7 +376,13 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                 <VStack gap={4}>
                   <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center">
                     <Heading level={2}>Result</Heading>
-                    {data.can_maintain && <RunControls runId={item.id} />}
+                    {data.can_maintain && (
+                      <RunControls
+                        item={item}
+                        historyError={query.isRefetchError || query.fetchStatus === "paused"}
+                        historyFetching={query.isFetching}
+                      />
+                    )}
                   </HStack>
                   {/* The outcome is the one thing the reader came to learn, so
                     it leads at a weight the body text does not use, with its

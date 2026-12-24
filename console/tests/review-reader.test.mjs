@@ -1088,7 +1088,7 @@ test("queued reviews expose contextual admin actions without premature coverage 
   assert.match(html, /aria-haspopup="dialog"[^>]*>[\s\S]*?Review actions/);
   assert.match(button(html, "Advanced actions"), /aria-expanded="false"/);
   assert.match(html, /Cancel review/);
-  assert.doesNotMatch(html, />Retry now<|>Run controls</);
+  assert.doesNotMatch(html, />Remove retry delay<|>Run controls</);
   assert.ok(html.indexOf("Review actions") < html.indexOf("Execution details"));
   client.setQueryData(scopedKey(["review", "24", null]), {
     ...review,

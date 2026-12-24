@@ -48,6 +48,12 @@ export function useScope() {
   return scope;
 }
 
+// The API returns decimal IDs. Share one cache entry for URLs such as
+// /history/024 and /history/24 without rounding IDs through Number.
+export function routeIdKey(id: string | undefined) {
+  return id && /^\d+$/.test(id) ? id.replace(/^0+(?=\d)/, "") : id;
+}
+
 /** Preserve the viewing context across console pages, while keeping page filters local. */
 export function contextualTo(to: To, search: string): To {
   if (typeof to === "string" && /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(to))

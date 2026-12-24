@@ -26,7 +26,7 @@ import {
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
   Team,
@@ -464,22 +464,18 @@ function TeamEditor({
 
 type MoveTracker = ReturnType<typeof useInterruptedMoves>;
 
-function usePageMoves(tracker: MoveTracker, tab?: string) {
-  // A role can load and disappear again, restoring the original scope key
-  // without restoring the form that submitted the transfer.
-  // Changing tabs also unmounts the form. Recheck on return to the same team.
-  const view = useMemo(() => Symbol(tab), [tab]);
-  return tracker?.(view);
+function usePageMoves(tracker: MoveTracker, key: string) {
+  // A tab or team role can change and then return to the same value.
+  // An old confirmation cannot be reused, even if the list stayed mounted.
+  const view = useMemo(() => Symbol(key), [key]);
+  return { view, interruptedMoves: tracker?.(view) };
 }
 
 export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
-  const interruptedMoves = usePageMoves(tracker);
-  const recheck = interruptedMoves?.rechecks[0];
   const scope = useScope();
+  const { view, interruptedMoves } = usePageMoves(tracker, scope.key);
+  const recheck = interruptedMoves?.rechecks[0];
   const location = useLocation();
-  const originalEntry = location.state?.directoryEntry;
-  const entry = `${scope.directoryIdentity}:${originalEntry ?? location.key}`;
-  const returning = useNavigationType() === "POP" || !!originalEntry;
   const restored = useRef<typeof location | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const directoryTable = useRef<HTMLTableElement>(null);
@@ -502,8 +498,8 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       ? Number(requestedRepository)
       : null;
   const [assigned, setAssigned] = useState<{ message: string; repositoryId: number } | null>(null);
-  const [selection, setSelection] = useState<{ repo: number; team: number } | null>(null);
-  const targetTeam = selection?.repo === assignRepository ? selection.team : null;
+  const [selection, setSelection] = useState<{ repo: number; team: number; view: symbol } | null>(null);
+  const targetTeam = selection?.view === view && selection.repo === assignRepository ? selection.team : null;
   const pending = usePendingOwnershipIds();
   const assigning = assignRepository !== null && pending.has(assignRepository);
   function clearAssignment(confirmed = false) {
@@ -523,18 +519,14 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   }
   function teamLink(team: Team, target: "name" | "requests") {
     const requests = target === "requests";
-    const rowId = `team-link-${team.id}`;
     return (
       <Link
-        id={requests ? undefined : rowId}
+        id={requests ? undefined : `team-link-${team.id}`}
         to={`/teams/${team.id}?team_id=${team.id}${requests ? "&tab=requests" : ""}`}
         onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          // The requests link may disappear when the last request is resolved.
-          const targets = scope.directoryReturns.current;
-          targets.delete(entry);
-          targets.set(entry, rowId);
-          if (targets.size > 50) targets.delete(targets.keys().next().value!);
+          if (event.defaultPrevented || event.button !== 0 ||
+              event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          scope.rememberTeam(String(team.id));
         }}
       >
         <HStack as="span" vAlign="center" minHeight={compact ? 44 : undefined}>
@@ -586,7 +578,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
               aria-expanded={false}
               onClick={() => {
                 interruptedMoves?.leaveDestination(assignRepository);
-                setSelection({ repo: assignRepository, team: team.id });
+                setSelection({ repo: assignRepository, team: team.id, view });
               }}
             />
           ))}
@@ -645,15 +637,16 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
     document.title = "Review Agent · Teams";
   }, []);
   useLayoutEffect(() => {
-    if (!returning || restored.current === location || query.isPending) return;
-    const linkId = scope.directoryReturns.current.get(entry);
-    if (!linkId) return;
+    if (restored.current === location || query.isPending) return;
+    const teamId = scope.returnTeamId();
+    if (!teamId) return;
     // Wait for a cached row to refresh. Forward and Back can revisit this entry.
     if (query.isSuccess && !query.isFetching) restored.current = location;
     // Let a user who started searching during a slow return keep the keyboard.
     if (document.activeElement !== document.body && document.activeElement !== heading.current) return;
-    (document.getElementById(linkId) ?? heading.current)?.focus();
-  }, [location, entry, returning, query.isPending, query.isSuccess, query.isFetching, scope.directoryReturns]);
+    // The request link may have disappeared after approval. Prefer the team name.
+    (document.getElementById(`team-link-${teamId}`) ?? heading.current)?.focus();
+  }, [location, query.isPending, query.isSuccess, query.isFetching, scope.returnTeamId]);
   // The compact layout can move the focused row after the list first renders.
   useLayoutEffect(() => {
     const active = document.activeElement;
@@ -1136,7 +1129,7 @@ function TeamRepositories({
   team,
   maintain,
 }: {
-  interruptedMoves: ReturnType<typeof usePageMoves>;
+  interruptedMoves: ReturnType<typeof usePageMoves>["interruptedMoves"];
   team: Team;
   maintain: boolean;
 }) {
@@ -1713,7 +1706,7 @@ export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: Mo
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params, scope.current.role);
-  const interruptedMoves = usePageMoves(tracker, tab);
+  const { interruptedMoves } = usePageMoves(tracker, tab);
   const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
   const client = useQueryClient();
   const cache = client.getQueryCache();

@@ -8,8 +8,8 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ComponentProps, InputHTMLAttributes, ReactNode, RefObject } from "react";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { To } from "react-router-dom";
 import {
   Link,
@@ -18,6 +18,7 @@ import {
   useLocation,
   useMatch,
   useNavigate,
+  useNavigationType,
 } from "react-router-dom";
 import type { Account, Team, TeamPage } from "./api";
 import { APIError, isTemporaryFailure, read } from "./api";
@@ -44,8 +45,8 @@ interface Scope {
   teams: TeamPage | undefined;
   key: string;
   directoryKey: string;
-  directoryIdentity: string;
-  directoryReturns: RefObject<Map<string, string>>;
+  rememberTeam: (id: string) => void;
+  returnTeamId: () => string | undefined;
   path: (path: string) => string;
 }
 const ScopeContext = createContext<Scope | null>(null);
@@ -156,12 +157,27 @@ export function ScopeProvider({
     !valid || selected.data === null ||
     (selected.error instanceof APIError &&
       [401, 403, 404, 422].includes(selected.error.status));
-  const key = `${identity}:${teamId ?? "all"}:${selected.data?.role ?? ""}`;
-  // Resolving a member's only workspace must not remount the team directory.
+  const selection = `${identity}:${teamId ?? "all"}`;
+  const key = `${selection}:${selected.data?.role ?? ""}`;
+  // The list uses account access, independent of the selected team's role.
+  // Resolving a role must not discard the focused row or an active search.
   const memberDirectory = current.role === "member" && !denied;
-  const directoryKey = memberDirectory ? identity : key;
-  const directoryReturns = useRef(new Map<string, string>());
+  const directoryKey = memberDirectory ? identity : `${selection}:${denied ? "denied" : ""}`;
   const directory = !!useMatch("/teams");
+  // An approval can change the admin's own revision. Only a focus hint survives.
+  const entry = directory
+    ? `${isAdmin(current.role) ? account : identity}:${denied}:${state?.directoryEntry ?? historyKey}`
+    : null;
+  const navigation = useNavigationType();
+  const previousDirectory = useRef<string | null>(null);
+  const directoryReturns = useRef(new Map<string, string>());
+  useLayoutEffect(() => {
+    const from = previousDirectory.current;
+    previousDirectory.current = entry;
+    // A new trip replaces the forward history, including its old focus target.
+    if (from && from !== entry && navigation === "PUSH" && directoryReturns.current.get(from) !== routeTeamId)
+      directoryReturns.current.delete(from);
+  }, [entry, navigation, routeTeamId]);
   // Only an explicit team switch can discard the same owner's settings draft.
   const pageKey = useMatch("/settings") && current.role === "owner"
     ? `settings:${current.id}:${requestedTeamId ?? "all"}`
@@ -171,14 +187,14 @@ export function ScopeProvider({
     const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) => {
       if (!queryKey.includes("scoped")) return false;
       // On denial the list switches keys and reads the remaining teams afresh.
-      if (current.role === "member" && queryKey[0] === "teams" && queryKey[1] === "list")
+      if (queryKey[0] === "teams" && queryKey[1] === "list")
         return queryKey.at(-1) !== directoryKey;
       return denied || !queryKey.includes(key);
     };
     void client
       .cancelQueries({ predicate })
       .then(() => client.removeQueries({ predicate }));
-  }, [client, key, current.role, directoryKey, denied]);
+  }, [client, key, directoryKey, denied]);
   useEffect(() => {
     const destination =
       routeTeamId ??
@@ -234,10 +250,17 @@ export function ScopeProvider({
         teams: teams.data,
         key,
         directoryKey,
-        // Approving a request can bump the admin's own revision. Only a
-        // focus hint survives that change. All data still uses the revision.
-        directoryIdentity: `${isAdmin(current.role) ? account : identity}:${denied}`,
-        directoryReturns,
+        // Back can happen before the detail route has even mounted.
+        rememberTeam(id) {
+          if (!entry) return;
+          const targets = directoryReturns.current;
+          targets.delete(entry);
+          targets.set(entry, id);
+          if (targets.size > 50) targets.delete(targets.keys().next().value!);
+        },
+        returnTeamId: () => entry && (navigation === "POP" || state?.directoryEntry)
+          ? directoryReturns.current.get(entry)
+          : undefined,
         path,
       }}
     >

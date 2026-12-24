@@ -1501,11 +1501,18 @@ async function verify(browser, width) {
   await page.goto("/teams?team_id=1");
   await click(teamLink);
   await page.waitForURL("/teams/1?team_id=1");
-  loadRole.resolve();
-  await teamHeading.waitFor();
+  await teamLink.waitFor({ state: "detached" });
   await page.goBack();
   await teamLink.waitFor();
   assert(await focused(teamLink));
+  await page.keyboard.press("Tab");
+  assert(await focused(otherLink));
+  const loadedRole = page.waitForResponse("**/api/teams/1");
+  loadRole.resolve();
+  await (await loadedRole).finished();
+  await afterRender();
+  assert(await focused(otherLink));
+
   // Two visits to the same URL can point back to different rows.
   await page.goForward();
   await teamHeading.waitFor();
@@ -1524,6 +1531,14 @@ async function verify(browser, width) {
   await page.goBack();
   await teamLink.waitFor();
   assert(await focused(teamLink));
+
+  // A new trip through the queue replaces the forward trip to a team.
+  await click(page.getByRole("navigation", { name: "Team administration" })
+    .getByRole("link", { name: "Repository requests" }));
+  await page.getByRole("heading", { name: "Repository requests", level: 1 }).waitFor();
+  await page.goBack();
+  await teamLink.waitFor();
+  assert(!await focused(teamLink));
 
   // Approving another team's last request changes the admin's own revision.
   const request = { id: 8, team_id: 2, team_name: remaining.name, status: "pending",
@@ -1555,6 +1570,16 @@ async function verify(browser, width) {
   await otherLink.waitFor({ state: "detached" });
   assert(await focused(teamsHeading));
   await page.unroute(directory, twoTeams);
+
+  // A renamed team may be absent from the very first search result on Back.
+  await page.route(directory, r => r.fulfill({ json: { items: [team], total: 1 } }), { times: 1 });
+  await page.goto("/teams?search=" + encodeURIComponent(team.name));
+  await click(teamLink);
+  await teamHeading.waitFor();
+  await page.route(directory, r => r.fulfill({ json: { items: [], total: 0 } }), { times: 1 });
+  await page.goBack();
+  await page.getByText("No matching teams", { exact: true }).waitFor();
+  assert(await focused(teamsHeading));
 
   // A member can start using the directory before their only workspace loads.
   const workspace = Promise.withResolvers();

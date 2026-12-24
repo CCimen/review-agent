@@ -75,6 +75,7 @@ def repository(*, enabled: bool = False) -> github_app.RepositoryAccessState:
         updated_by=f"admin:{ADMIN_ID}",
         update_reason="operator decision",
         updated_at=NOW,
+        revision="a" * 64,
     )
 
 
@@ -297,6 +298,12 @@ class AdminAccessAPITests(unittest.TestCase):
             missing_reason = client.post(
                 "/api/access/repositories/76122/disable", json={"reason": ""}
             )
+            for value in (None, "", "invalid"):
+                response = client.post(
+                    "/api/access/repositories/76122/disable",
+                    json={"reason": "Disable", "expected_revision": value},
+                )
+                self.assertEqual(response.status_code, 422)
             failed = client.post(
                 "/api/access/installations/12345678/sync",
                 json={"reason": "sync"},

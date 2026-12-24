@@ -3719,6 +3719,74 @@
         }
       }
     },
+    "/api/model-connections/{connection_id}/pause-impact": {
+      "get": {
+        "tags": [
+          "model connections"
+        ],
+        "summary": "Pause Impact",
+        "description": "Preview current team assignments in scope before pausing dispatch.",
+        "operationId": "pause_impact_api_model_connections__connection_id__pause_impact_get",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Connection Id"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9223372036854775807,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Team Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionPauseImpact"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/model-connections/{connection_id}/reconcile": {
       "post": {
         "tags": [
@@ -5109,6 +5177,16 @@
               }
             }
           },
+          "409": {
+            "description": "The expected revision no longer matches or the repository change cannot be applied. Refresh the repository list and review the current settings before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryChangeConflict"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -5152,7 +5230,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AuditReason"
+                "$ref": "#/components/schemas/RepositoryChange"
               }
             }
           }
@@ -5164,6 +5242,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RepositoryAccessItem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The expected revision no longer matches or the repository change cannot be applied. Refresh the repository list and review the current settings before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryChangeConflict"
                 }
               }
             }
@@ -9653,6 +9741,32 @@
           "next_after_id"
         ],
         "title": "ConnectionPage"
+      },
+      "ConnectionPauseImpact": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "team_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Team Names"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision",
+          "team_names",
+          "has_more"
+        ],
+        "title": "ConnectionPauseImpact"
       },
       "ConnectionReconcile": {
         "properties": {
@@ -14190,6 +14304,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision"
           }
         },
         "type": "object",
@@ -14203,7 +14322,8 @@
           "profile",
           "updated_by",
           "update_reason",
-          "updated_at"
+          "updated_at",
+          "revision"
         ],
         "title": "RepositoryAccessItem"
       },
@@ -14409,6 +14529,40 @@
         ],
         "title": "RepositoryAssignment"
       },
+      "RepositoryChange": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Revision",
+            "description": "Use this repository's revision from GET /api/access/repositories. A mismatch returns 409 without applying the change. Omitting the field skips the revision check. Null or malformed values return 422."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RepositoryChange"
+      },
+      "RepositoryChangeConflict": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "RepositoryChangeConflict"
+      },
       "RepositoryDocumentationPolicy": {
         "properties": {
           "repository_id": {
@@ -14575,6 +14729,12 @@
             "maxLength": 500,
             "minLength": 1,
             "title": "Reason"
+          },
+          "expected_revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Revision",
+            "description": "Use this repository's revision from GET /api/access/repositories. A mismatch returns 409 without applying the change. Omitting the field skips the revision check. Null or malformed values return 422."
           },
           "profile": {
             "type": "string",

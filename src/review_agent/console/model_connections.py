@@ -9,6 +9,7 @@ from ..hermes.control import (
     HermesControlClient,
     HermesControlError,
     LoginSession,
+    ManagedRuntimeStatus,
     ProviderModel,
 )
 from ..hermes.control_endpoints import ManagedControl
@@ -55,6 +56,10 @@ class ProviderAccountStatus:
 class ConnectionRuntime:
     configured: bool
     accounts: tuple[ProviderAccountStatus, ...]
+
+
+class ConnectionPreflightError(HermesControlError):
+    """The provider status check failed before a connection change could start."""
 
 
 class ModelConnectionsApplication:
@@ -126,6 +131,12 @@ class ModelConnectionsApplication:
             ),
         )
 
+    def _status_before_change(self, runtime_key: str) -> ManagedRuntimeStatus:
+        try:
+            return self.control(runtime_key).managed_status()
+        except HermesControlError as error:
+            raise ConnectionPreflightError from error
+
     def set_enabled(
         self,
         access: AccessRequest,
@@ -136,9 +147,7 @@ class ModelConnectionsApplication:
         reason: str,
     ) -> models.ModelConnection:
         current = self.get(access, connection_id, manage=True)
-        observed = (
-            self.control(current.runtime_key).managed_status() if enabled else None
-        )
+        observed = self._status_before_change(current.runtime_key) if enabled else None
         with authorized_transaction(self.runtime, access, write=True) as (
             connection,
             scope,
@@ -309,7 +318,7 @@ class ModelConnectionsApplication:
         reason: str,
     ) -> models.ModelConnection:
         current = self.get(access, connection_id, manage=True)
-        observed = self.control(current.runtime_key).managed_status()
+        observed = self._status_before_change(current.runtime_key)
         with authorized_transaction(self.runtime, access, write=True) as (
             connection,
             scope,

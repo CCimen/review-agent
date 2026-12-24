@@ -137,6 +137,14 @@ def create_router(
     ) -> models.ModelConnection:
         return application.get(access, connection_id)
 
+    def pause_impact(
+        connection_id: ConnectionId,
+        access: Annotated[AccessRequest, Depends(auth.current_scope)],
+    ) -> models.ConnectionPauseImpact:
+        """Preview current team assignments in scope before pausing dispatch."""
+        with authorized_transaction(runtime, access) as (connection, scope):
+            return models.pause_impact(connection, scope, connection_id)
+
     def create_connection(
         request: ConnectionCreate,
         access: Annotated[AccessRequest, Depends(auth.current_scope)],
@@ -312,6 +320,9 @@ def create_router(
     )
     router.add_api_route(
         "/api/model-connections/{connection_id}/enabled", enabled, methods=["POST"]
+    )
+    router.add_api_route(
+        "/api/model-connections/{connection_id}/pause-impact", pause_impact, methods=["GET"]
     )
     router.add_api_route(
         "/api/model-connections/{connection_id}/reconcile", reconcile, methods=["POST"]

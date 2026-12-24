@@ -902,6 +902,7 @@ class OperatorAdminCliTests(unittest.TestCase):
             updated_by="operator:ccimen",
             update_reason="approved pilot",
             updated_at=datetime(2026, 8, 27, 4, 1, tzinfo=timezone.utc),
+            revision="b" * 64,
         )
         with (
             patch.object(admin, "_runtime", return_value=runtime),

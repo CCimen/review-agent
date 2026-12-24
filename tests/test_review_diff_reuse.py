@@ -224,7 +224,8 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.client.get_review_diff.assert_not_called()
 
     def parallel_git_reads(
-        self, *, first_error=None, expire_wait=False, takeover_limit=None, wrong_total=False,
+        self, *, first_error=None, expire_wait=False, takeover_limit=None,
+        additions=((0, 0), (0, 0), (0, None)),
     ):
         self.pull.update(changed_files=3001, additions=0, deletions=0)
         paths = {f"{i}.py": ("modified", None) for i in range(3001)}
@@ -270,11 +271,12 @@ class ReviewDiffReuseTests(unittest.TestCase):
                 pending.wait()
             if takeover_limit and observed_pull is None:
                 raise tools.RetryableSourceError(retry_at=takeover_limit)
-            if part == 3 and observed_pull is None and not wrong_total:
+            # Each part has its own initial and refreshed count. None loses the lease.
+            initial, refreshed = additions[part - 1]
+            count = initial if observed_pull is not None else refreshed
+            if count is None:
                 raise tools.SourceLeaseLost("lease lost")
-            if wrong_total and part == 1:
-                return dict(self.pull, additions=1)  # This mode-only diff adds no lines.
-            return self.pull
+            return dict(self.pull, additions=count)
 
         def read(part):
             if part != 1:
@@ -353,13 +355,22 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.record.assert_not_called()
 
     def test_only_parts_with_matching_line_totals_share_git_reads(self) -> None:
-        first, second, third, _ = self.parallel_git_reads(wrong_total=True)
+        first, second, third, _ = self.parallel_git_reads(additions=((1, 1), (0, 0), (0, 0)))
         self.assertIn("error", first)
         self.assertEqual(second.get("paths_returned"), ["2.py"])
         self.assertEqual(third.get("paths_returned"), ["3.py"])
         self.assertEqual(self.client.get_large_review_diff.call_count, 2)
         self.client.get_changed_files_page.assert_not_called()
         self.assertCountEqual([c.kwargs["part"] for c in self.record.call_args_list], [2, 3])
+
+    def test_a_waiter_with_corrected_totals_can_retry_a_shared_mismatch(self) -> None:
+        first, second, third, _ = self.parallel_git_reads(additions=((1, 1), (1, 0), (1, 1)))
+        for result in (first, third):
+            self.assertIn("error", result)
+            self.assertFalse(result.get("retryable"))
+        self.assertTrue(second.get("retryable"), second)
+        self.client.get_large_review_diff.assert_called_once()
+        self.record.assert_not_called()
 
     def test_timeout_checks_the_waiting_lease_without_cancelling_the_loader(self) -> None:
         first, second, lost, _ = self.parallel_git_reads(expire_wait=True)
@@ -522,6 +533,31 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
 
 class DiffCacheBoundsTests(unittest.TestCase):
+    def test_late_waiter_rechecks_the_replacement_before_the_old_read_finishes(self) -> None:
+        cache = diff_cache.ReviewDiffCache()
+        key = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 3001)
+        old, new = tools.DiffSnapshot(None), tools.DiffSnapshot(None)
+        recheck = Mock()
+
+        class ExpiringFuture(Future):
+            def result(self, timeout=None):
+                # Another reader finishes a replacement as the original wait expires.
+                clock.monotonic.return_value += timeout
+                cache.shared_patches(key, lambda _: new, lambda: None, timeout=10)
+                return super().result(0)
+
+        def finish_old(waited):
+            clock.monotonic.return_value = 9  # The first read expires at 10, the waiter at 19.
+            self.assertIs(cache.shared_patches(key, self.fail, recheck, timeout=10), new)
+            self.assertEqual(clock.monotonic.return_value, 10)
+            recheck.assert_called_once_with()
+            return old
+
+        with patch.object(diff_cache, "time") as clock, patch.object(diff_cache, "Future", ExpiringFuture):
+            clock.monotonic.return_value = 0
+            self.assertIs(cache.shared_patches(key, finish_old, self.fail, timeout=10), old)
+        self.assertIs(cache.get(key, "patches"), new)
+
     def test_release_during_a_git_read_preserves_a_newer_fill(self) -> None:
         cache = diff_cache.ReviewDiffCache()
         key = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 3001)

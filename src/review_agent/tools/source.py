@@ -33,6 +33,7 @@ from ..review.source_initialization import (
     initialize_review,
     load_changed_files,
     registered_git_changes,
+    require_matching_pull_counts,
 )
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.jobs import ReviewJobLeaseLost
@@ -615,15 +616,16 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
     if (cached := cache.get(key, "patches")) is not None:
         return cached
     if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT:
-        def recheck() -> JsonObject:
-            return _validate_diff_fill(source, key)
+        def recheck() -> None:
+            require_matching_pull_counts(pull, _validate_diff_fill(source, key))
 
         def load_git(waited: bool) -> DiffSnapshot | GitReadFailure | None:
             try:
                 if waited:
                     recheck()
                 files = registered_git_changes(
-                    source, postgres_runtime(), reported=key.reported_files, pull=pull, recheck=recheck,
+                    source, postgres_runtime(), reported=key.reported_files, pull=pull,
+                    recheck=lambda: _validate_diff_fill(source, key),
                 )
             except RetryableSourceError as exc:
                 if exc.retry_at is None:

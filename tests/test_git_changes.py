@@ -21,11 +21,20 @@ EDIT = (
 
 class GitChangesTests(unittest.TestCase):
     def test_edited_rename_keeps_exact_path_modes_and_hunks(self) -> None:
-        (file,) = parse_changes(EDIT, reported=1, additions=1, deletions=1)
+        first = EDIT.replace(b"1\t1\t", b"2\t2\t")
+        last = (
+            "@@ -11,2 +11,2 @@ row 10\n row 11\n"
+            "-prior\n\\ No newline at end of file\n"
+            "+current\n\\ No newline at end of file\n"
+        )
+        raw = first + last.encode()
+        (file,) = parse_changes(raw, reported=1, additions=2, deletions=2)
         self.assertEqual((file["previous_path"], file["path"]), ("old", "new\nname"))
         self.assertEqual(file["blob_sha"], NEW)
-        self.assertEqual(file["patch"], "@@ -1,2 +1,2 @@\n--- prior\n+++ current\n last\n")
-        self.assertEqual(synthesize_file_diff(file), EDIT.split(b"\0\0")[1].decode())
+        self.assertEqual(file["patch"], "@@ -1,2 +1,2 @@\n--- prior\n+++ current\n last\n" + last)
+        self.assertEqual(synthesize_file_diff(file), raw.split(b"\0\0")[1].decode())
+        with self.assertRaises(ValueError):
+            parse_changes(first, reported=1, additions=2, deletions=2)
 
     def test_removed_and_added_files_keep_the_blob_on_the_existing_side(self) -> None:
         zero = "0" * 40

@@ -281,6 +281,8 @@ def fail_claimed_job_in_transaction(
         retryable=retryable,
         retry_delay=retry_delay,
     )
+    if outcome.job.part and outcome.job.status is postgres_jobs.ReviewJobStatus.QUEUED:
+        attempt_failure_code = attempt_failure_code or failure_code
     if attempt_failure_code is not None:
         postgres_jobs.record_attempt_failure(
             connection,

@@ -547,7 +547,7 @@ def claim_next_job(
                 WHERE admission_team_id IS NOT NULL GROUP BY admission_team_id
             ),
             ready_jobs AS MATERIALIZED (
-                SELECT job.id, job.review_run_id, job.priority, job.available_at,
+                SELECT job.id, job.review_run_id, job.part, job.priority, job.available_at,
                        pull_request.repository_id, run.review_subject_id, run.pull_request_id
                 FROM review_agent.review_jobs AS job
                 -- Resolve the unique run by ID before filtering its status. Otherwise
@@ -569,6 +569,21 @@ def claim_next_job(
                         WHERE part_job.review_run_id = job.review_run_id
                           AND part_job.part > 0 AND part_job.status <> 'succeeded'))
             ),
+            -- A part yields on a report or failed attempt. A returned lease
+            -- and a future retry deadline cannot move its siblings back.
+            -- Materialize once per ready split to avoid repeating the lookup.
+            part_turns AS MATERIALIZED (
+                SELECT pending.review_run_id, last_turn.ended_at
+                FROM (SELECT DISTINCT review_run_id FROM ready_jobs WHERE part > 0) pending
+                CROSS JOIN LATERAL (
+                    SELECT max(GREATEST(sibling.completed_at, failure.recorded_at)) AS ended_at
+                    FROM review_agent.review_jobs sibling
+                    LEFT JOIN review_agent.review_attempt_failures failure
+                      ON failure.job_id = sibling.id
+                    WHERE sibling.review_run_id = pending.review_run_id
+                      AND sibling.part > 0 AND sibling.attempt_count > 0
+                ) last_turn
+            ),
             candidate AS MATERIALIZED (
                 SELECT job.id, subject.admission_team_id
                 FROM ready_jobs AS job
@@ -581,6 +596,7 @@ def claim_next_job(
                 LEFT JOIN review_agent.model_accounts AS model_account
                   ON model_account.connection_id = model_connection.id
                  AND model_account.provider = subject.model_provider
+                LEFT JOIN part_turns ON job.part > 0 AND part_turns.review_run_id = job.review_run_id
                 LEFT JOIN connection_usage ON connection_usage.model_connection_id = model_connection.id
                 LEFT JOIN team_usage ON team_usage.admission_team_id = subject.admission_team_id
                 LEFT JOIN review_agent.team_model_policies policy ON policy.team_id = subject.admission_team_id
@@ -625,7 +641,7 @@ def claim_next_job(
                         THEN (SELECT last_claimed_at FROM review_agent.review_dispatch_turns WHERE team_id IS NULL)
                         ELSE turn.last_claimed_at END NULLS FIRST,
                     subject.admission_team_id NULLS FIRST,
-                    job.available_at - (%s * job.priority),
+                    GREATEST(job.available_at, part_turns.ended_at) - (%s * job.priority),
                     job.available_at,
                     job.id
                 FOR UPDATE OF repository SKIP LOCKED
@@ -1214,6 +1230,18 @@ def recover_expired_leases(
                 failure_codes.JOB_LEASE_EXPIRED,
             ),
         ).fetchall()
+    # A recovered part has consumed a turn just like a worker-reported
+    # failure. Keep that time even when the next claim clears failure_code.
+    expired_parts = [row.id for row in rows if row.part and row.status == ReviewJobStatus.QUEUED]
+    if expired_parts:
+        connection.execute(
+            """INSERT INTO review_agent.review_attempt_failures
+                   (job_id, lease_generation, failure_code, recorded_at)
+               SELECT id, lease_generation, failure_code, available_at
+               FROM review_agent.review_jobs WHERE id = ANY(%s)
+               ON CONFLICT (job_id, lease_generation) DO NOTHING""",
+            (expired_parts,),
+        )
     jobs = tuple(
         sorted(
             (

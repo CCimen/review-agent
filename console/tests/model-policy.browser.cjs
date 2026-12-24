@@ -29,7 +29,7 @@ async function verify(browser, width) {
   let logouts = 0;
   let releaseSave;
   const reasons = [];
-  const refreshSettings = Promise.withResolvers();
+  let refreshSettings = Promise.withResolvers();
   const settingsPage = {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
     revision: 1, startup_loads: [], history: [],
@@ -80,7 +80,7 @@ async function verify(browser, width) {
       settingsPage.revision++;
       return route.fulfill({ json: { id: settingsPage.revision, settings: saved } });
     }
-    if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision === 2)
+    if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision > 1)
       return refreshSettings.promise.then(() => route.fulfill({ json: settingsPage }));
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
       await releaseSave.promise;
@@ -519,7 +519,13 @@ async function verify(browser, width) {
       assert.equal(await jobs.inputValue(), "1000");
       const users = page.getByRole("link", { name: "Users & roles" });
       await click(users);
-      await click(btn("Keep editing"));
+      const keepEditing = btn("Keep editing");
+      if (touch) await keepEditing.tap();
+      else {
+        // Let the dialog capture its opener before confirming with the keyboard.
+        await keepEditing.and(page.locator(":focus")).waitFor();
+        await page.keyboard.press("Enter");
+      }
       await guard.waitFor({ state: "hidden" });
       if (!touch) await users.and(page.locator(":focus")).waitFor();
       assert.equal(new URL(page.url()).pathname, "/settings");
@@ -566,11 +572,29 @@ async function verify(browser, width) {
       await click(btn("Load into editor"));
       await page.getByText(/Revision 1 loaded/).waitFor();
       assert(await submit.isEnabled());
+      await click(btn("Newest"));
+      refreshSettings = Promise.withResolvers();
       await jobs.fill("120");
       await click(submit);
       await page.getByText("Review settings saved.").waitFor();
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 120, 5]]);
       assert.equal(reasons.at(-1), "Settings edited after loading revision 1");
+
+      // A late post-save refresh can invalidate a comparison already on screen.
+      await jobs.fill("350");
+      await click(compare);
+      await comparison.getByText("120", { exact: true }).waitFor();
+      settingsPage.settings.active_job_limit = 260;
+      settingsPage.revision++;
+      refreshSettings.resolve();
+      await comparison.getByRole("alert").waitFor();
+      assert(await btn("Replace draft").isDisabled());
+      await click(btn("Cancel"));
+      await click(compare);
+      for (const value of ["260", "350"]) await comparison.getByText(value, { exact: true }).waitFor();
+      await click(btn("Cancel"));
+      assert.equal(await jobs.inputValue(), "350");
+      assert.equal(writes.length, 0);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");

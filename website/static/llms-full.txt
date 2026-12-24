@@ -331,7 +331,7 @@ Follow the section for your platform:
 > `review-postgres`. Admission and the optional authenticated admin panel are
 > the only services on the ingress network.
 
-4. Route the review hostname to `review-admission:8644`.
+4. Route the exact path `/webhooks/github-app` on the review hostname to `review-admission:8644`. Keep `/health` and `/ready` inside the deployment.
 
    In Dokploy **Advanced > Networks**:
 
@@ -349,7 +349,7 @@ Follow the section for your platform:
    docker compose exec hermes-review hermes model
    docker compose exec hermes-review /opt/review-agent-bootstrap/install.sh
    docker compose restart hermes-review
-   curl -fsS https://review.example.org/ready
+   docker compose exec review-admission curl -fsS http://127.0.0.1:8644/ready
    ```
 
    `hermes model` is Hermes' provider setup wizard for OAuth and API-key
@@ -359,7 +359,7 @@ Follow the section for your platform:
    after replacing that volume or when Hermes reports an authorization failure.
 
 Dokploy reads `compose.yaml` as a Compose application. Add one HTTPS domain to
-admission and keep the generated Traefik settings. The checked-in health checks
+the admission webhook path. The checked-in health checks
 cover admission, the private gateway, Hermes, and PostgreSQL.
 
 Use the matching container for operator commands:
@@ -526,6 +526,13 @@ overlay, hostname, and post-upgrade version check. The Compose and Dokploy
 procedures below cover every installed service, including `review-admin` and
 the other overlay services; the Helm chart deploys the main runtime only.
 
+If you use [Dokploy container state](ADMIN_PANEL.md#dokploy-container-state),
+check `REVIEW_AGENT_DOKPLOY_URL` before upgrading `review-admin`. A remote HTTP
+origin now prevents the service from starting. Use an HTTPS origin unless the
+host is `localhost`, `127.0.0.1` or `[::1]`. To disable this optional integration,
+clear `REVIEW_AGENT_DOKPLOY_URL`, `REVIEW_AGENT_DOKPLOY_API_KEY` and
+`REVIEW_AGENT_DOKPLOY_COMPOSE_ID` before the upgrade.
+
 The review worker requires the private GitHub gateway at startup, even when
 documentation review is disabled. In Compose, its `REVIEW_AGENT_GITHUB_GATEWAY_URL`
 is `http://review-github-gateway:8646` and it is attached to
@@ -652,11 +659,13 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Migrations 040 and 041
+#### Migrations 040 through 045
 
 Drain review and publication work and stop all application writers, including
-the GitHub App workers. Apply both migrations in order and upgrade all
-services to the same revision before resuming work.
+the GitHub App workers. Apply migrations 040 through 045 in order. Upgrade all
+services to the same revision before resuming work. Start the new GitHub gateway
+before the workers and publisher. An older gateway cannot restore a cancelled
+check after an interrupted GitHub response.
 
 Migration 040 links each retained run to its original request and recovers
 unambiguous promotions of automatic documentation reviews. Older shared
@@ -664,6 +673,22 @@ comments without a stored link cannot be recovered. Redelivering one under
 a new delivery ID can start a review of a later commit. Migration 041 indexes
 unresolved reruns. Follow the [rollback boundary](#rollback-boundary) after
 the request migration.
+
+Migration 042 stores repository concurrency on the settings revision. Existing
+settings and older clients default to one active review per repository. Keep
+that default until workers have been upgraded and capacity has been checked.
+
+Migration 043 gives each new job claim its own source credentials. If a
+lease expires, the worker can reclaim the job through normal recovery.
+With migration 044, the publisher obtains a grant for each pending historical
+comment rewrite on its first attempt. A successful rewrite retires the grant.
+
+Migration 045 indexes stored check IDs for reruns. Allow time for an index
+build over the publication history during the same maintenance window.
+Only a check with one known owner can narrow the scheduling lock to a
+single pull request. The gateway rechecks the owner and requester before
+admission. Older deliveries with no recorded pull request keep the
+repository-wide lock for documentation until they finish or expire.
 
 #### 0.5.0-rc.1 to 0.5.0-rc.2
 
@@ -2435,7 +2460,9 @@ private database and gateway, which the chart does not supply.
    deployment, include both Compose files in its command.
 
 3. In Dokploy Domains, route a separate HTTPS hostname to service `review-admin`,
-   container port `8090`, path `/`, with the HTTPS redirect enabled. Admission
+   container port `8090`, path `/`, with the HTTPS redirect enabled. Set
+   the reverse proxy’s maximum request body to 1 MiB for this hostname. The
+   console additionally enforces a 64 KiB limit on SCIM requests. Admission
    keeps its own hostname and port `8644`. Only admission and the console join
    the ingress network; the database, gateway and Hermes stay private.
 
@@ -3187,7 +3214,7 @@ configured, container state.
 
 ### Dokploy container state
 
-Set `REVIEW_AGENT_DOKPLOY_URL` to the Dokploy origin,
+Set `REVIEW_AGENT_DOKPLOY_URL` to the Dokploy HTTPS origin (loopback also accepts HTTP),
 `REVIEW_AGENT_DOKPLOY_COMPOSE_ID` to this stack's ID, and
 `REVIEW_AGENT_DOKPLOY_API_KEY` to a server-side API key with the narrowest read
 access your Dokploy installation supports, then restart `review-admin`. The
@@ -3275,8 +3302,8 @@ The connector never writes passwords, platform roles or team memberships.
 SCIM cannot adopt existing local accounts or change privileged accounts.
 Duplicates return `409` with `scimType: uniqueness`. `DELETE` revokes sessions,
 disables the account and hides it from SCIM, keeping its audit and team history;
-deleted identifiers and emails are not reused. Requests are limited to 64 KiB
-and 100 PATCH operations. The contract follows
+deleted identifiers and emails are not reused. Console requests are limited to
+1 MiB. SCIM requests are limited to 64 KiB and 100 PATCH operations. The contract follows
 [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html),
 [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html) and
 [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html).
@@ -3331,8 +3358,11 @@ address receives a link to choose a password. Links expire after 30 minutes,
 work once, and carry the token in the URL fragment; the server stores only its
 hash and checks the allowlist again before creating the account. One request
 per address per minute; a new link replaces the old one. The console sends at
-most 30 emails per minute and holds at most 1,000 pending addresses. Responses
-do not reveal whether an address is allowed or registered.
+most 30 emails per minute and holds at most 1,000 pending addresses. When
+registration is available, every valid address receives the same HTTP 202
+response before the console checks the recipient or contacts SMTP. Reaching a
+delivery limit suppresses the email. After a delivery failure, the recipient
+can request another link after one minute.
 
 A configured OIDC provider can also register allowed addresses without SMTP when
 its identity carries a verified email. Both methods create Members without team
@@ -3847,6 +3877,15 @@ The feedback commands and what each records are in
 [Feedback and design decisions](./FEEDBACK_AND_DECISIONS.md).
 
 ## Runbook
+
+### Admission at capacity
+
+Each accepted connection occupies a slot, even while the server waits for
+headers. At the connection limit, both `/ready` and `/health` can return 503.
+The Helm chart stops routing traffic to an unready pod and uses a separate
+TCP liveness probe. A sustained 503 warrants checking proxy timeouts, open
+connections and database availability before adding capacity. Keep probes
+internal and set request deadlines at the reverse proxy.
 
 ### Queue
 
@@ -4538,7 +4577,7 @@ Services read these values at startup.
 | `REVIEW_AGENT_GITHUB_APP_PRIVATE_KEY_PATH` | `./secrets/github-app-private-key.pem` | Secret mounted in `review-github-gateway`, `review-admin` | Host path of the App private key. Never put the PEM contents in the environment. |
 | `REVIEW_AGENT_GITHUB_APP_WEBHOOK_SECRET` | required | `review-admission` | Webhook signature secret. |
 | `REVIEW_AGENT_GITHUB_APP_MAX_BODY_BYTES` | `2097152` | `review-admission`, `review-admin` | Maximum webhook body; 2,097,152 is also the protocol maximum. |
-| `REVIEW_AGENT_ADMISSION_MAX_CONCURRENT_REQUESTS` | `8` | `review-admission`, `review-admin` | Concurrent signed requests per admission process. |
+| `REVIEW_AGENT_ADMISSION_MAX_CONCURRENT_REQUESTS` | `8` | `review-admission`, `review-admin` | Maximum concurrent HTTP connections per admission process, including health probes. |
 | `REVIEW_AGENT_ADMISSION_REQUEST_TIMEOUT_SECONDS` | `30` | `review-admission`, `review-admin` | Admission request timeout. |
 | `REVIEW_AGENT_GITHUB_GATEWAY_MAX_CONCURRENT_REQUESTS` | `8` | `review-github-gateway`, `review-admin` | Concurrent GitHub responses per gateway process. |
 | `API_SERVER_KEY` | required | `hermes-review`, `review-worker`, `review-github-gateway`, `review-provider-control` | Key for the private Hermes API. |
@@ -4889,6 +4928,11 @@ Review output reaches GitHub only through a two-stage deterministic path.
 comment parts and validated suggestions in PostgreSQL, and queues that immutable
 publication. A separate publisher writes only those stored parts through the
 lease-bound App gateway, records each GitHub ID, and completes the run.
+The gateway matches each write to the current frozen part and verifies the
+App-owned comment on the same pull request before editing or deleting it.
+After posting, the publisher can obtain a grant for one pending historical
+rewrite. Its stored GitHub comment IDs and render budget determine the allowed
+replacement bodies. Recording successful completion revokes the grant.
 Suggestions are grouped in one non-blocking GitHub `COMMENT` review. The model
 never receives a GitHub mutation tool or a write token.
 
@@ -4938,11 +4982,19 @@ No other service receives the key.
 
 The gateway mints short-lived installation tokens restricted to one repository
 and one purpose. For lease-bound review, feedback and publication operations,
-callers supply a durable lease identity, never a repository, URL, HTTP method
-or credential. The gateway derives authority from PostgreSQL and checks the
+callers supply a durable lease identity. The gateway resolves the repository
+and the GitHub operation, uses its own installation token and checks the
 lease before and after provider I/O. The operator smoke test is different: its
 caller names a repository and pull request, must present `API_SERVER_KEY`, and
 is accepted only for a repository that is already enabled.
+
+Each review-job claim generates a fresh secret in PostgreSQL. The worker and
+Hermes obtain source credentials for their live job, run and lease generation.
+The gateway checks both the credential and current repository access before
+reading GitHub. The optional graph service receives a credential for its
+subject, archive and embeddings. It gives its parser an embedding credential
+only for indexing vectors or semantic queries. A reclaimed or expired lease
+loses all three permissions.
 
 | Token purpose | Permissions | Used for |
 | --- | --- | --- |

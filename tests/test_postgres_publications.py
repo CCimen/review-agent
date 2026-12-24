@@ -49,6 +49,7 @@ from review_agent.domain.review import (  # noqa: E402
 from review_agent.github.publication import (  # noqa: E402
     CheckRun,
     CheckRunScan,
+    CommentPageSizing,
     PUBLICATION_REQUEST_MAX_PAGES,
     GitHubPublicationError,
     InlineReviewComment,
@@ -58,9 +59,11 @@ from review_agent.github.publication import (  # noqa: E402
     PullRequestState,
 )
 from review_agent.github.gateway import GitHubGatewayRejected  # noqa: E402
+from review_agent.github.gateway_client import ReviewGitHubGatewayClient  # noqa: E402
 from review_agent.github.publication_gateway import (  # noqa: E402
     PublicationGatewayRequest,
     ReviewPublicationGateway,
+    result_mapping,
 )
 from review_agent.postgres import feedback, publications, quality_report, reporting  # noqa: E402
 from review_agent.postgres import findings as finding_store  # noqa: E402
@@ -96,6 +99,7 @@ class FakePostgresPublicationGitHub:
         self.next_review_id = 800
         self.kill_after_create = False
         self.fail_on_call = False
+        self.base_sha = "b" * 40
         self.head_sha = "a" * 40
         self.pull_state = "open"
         self.issue_comments_newest_first = False
@@ -157,7 +161,7 @@ class FakePostgresPublicationGitHub:
         return self
 
     def for_posted_publication(
-        self, *, publication_id: int
+        self, *, publication_id: int, finalization_token: str
     ) -> FakePostgresPublicationGitHub:
         self.posted_publications.append(publication_id)
         return self
@@ -182,7 +186,7 @@ class FakePostgresPublicationGitHub:
         return PullRequestState(
             state=self.pull_state,
             draft=False,
-            base_sha="b" * 40,
+            base_sha=self.base_sha,
             head_sha=self.head_sha,
         )
 
@@ -193,6 +197,7 @@ class FakePostgresPublicationGitHub:
         *,
         max_pages: int = 3,
         newest_first: bool = False,
+        sizing: CommentPageSizing | None = None,
     ) -> list[IssueComment]:
         self._outside_transaction()
         self.list_issue_comments_calls += 1
@@ -225,6 +230,13 @@ class FakePostgresPublicationGitHub:
             return list(reversed(self.comments))
         tail_capacity = (max_pages - 1) * page_size
         return list(reversed(self.comments[-tail_capacity:]))
+
+    def verify_issue_comment(self, repository: str, pr_number: int, comment_id: int) -> IssueComment:
+        self._outside_transaction()
+        for item in self.comments:
+            if item.comment_id == comment_id:
+                return item
+        raise GitHubPublicationError("github_comment_recovery_unconfirmed", retryable=True)
 
     def create_issue_comment(
         self, repository: str, issue_number: int, body: str
@@ -2269,13 +2281,21 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 posted_github=direct_github,
             )
 
+        with self.runtime.transaction() as connection:
+            history = publications.publication_for_supersession(
+                connection, superseding_publication_id=second.id, claim_max_comment_bytes=60_000,
+            )
+        assert history is not None and history.finalization_token is not None
+        canonical = publication_publish.supersession_bodies(history)[0]
         tokens = Mock()
+        tokens.app_bot_login.return_value = "review-agent[bot]"
         tokens.token_for.return_value = Mock(value="installation-token")
         provider = Mock()
-        provider.list_issue_comments.return_value = []
+        provider.list_issue_comments.return_value = list(direct_github.comments)
+        provider.issue_comment_on_pull.return_value = direct_github.comments[0]
         provider.update_issue_comment.return_value = IssueComment(
             direct_github.comments[0].comment_id,
-            "superseded",
+            canonical,
             "review-agent[bot]",
         )
         gateway = ReviewPublicationGateway(
@@ -2296,6 +2316,7 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         posted = PublicationGatewayRequest.from_mapping(
             {
                 "scope_kind": "posted_publication",
+                "finalization_token": history.finalization_token,
                 "scope_id": int(second.id),
                 "operation": "list_issue_comments",
                 "max_pages": 1,
@@ -2305,6 +2326,7 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         arbitrary_update = PublicationGatewayRequest.from_mapping(
             {
                 "scope_kind": "posted_publication",
+                "finalization_token": history.finalization_token,
                 "scope_id": int(second.id),
                 "operation": "update_issue_comment",
                 "comment_id": 999_999,
@@ -2314,10 +2336,11 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         authorized_update = PublicationGatewayRequest.from_mapping(
             {
                 "scope_kind": "posted_publication",
+                "finalization_token": history.finalization_token,
                 "scope_id": int(second.id),
                 "operation": "update_issue_comment",
                 "comment_id": direct_github.comments[0].comment_id,
-                "body": "superseded",
+                "body": canonical,
             }
         )
 
@@ -2326,7 +2349,13 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         ):
             with self.assertRaises(GitHubGatewayRejected) as rejected:
                 gateway.execute(active)
-            self.assertEqual(gateway.execute(posted), [])
+            with self.assertRaises(GitHubGatewayRejected):
+                gateway.execute(replace(posted, finalization_token="00000000-0000-4000-8000-000000000001"))
+            with self.assertRaises(GitHubGatewayRejected):
+                gateway.execute(replace(authorized_update, body="unplanned historical summary"))
+            self.assertEqual(gateway.execute(posted), [
+                item for item in direct_github.comments if item.comment_id in history.comment_ids
+            ])
             with self.assertRaises(GitHubGatewayRejected) as arbitrary:
                 gateway.execute(arbitrary_update)
             result = gateway.execute(authorized_update)
@@ -2337,6 +2366,10 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                     publication_id=first.id,
                     failure_code=None,
                 )
+                late = publications.record_supersession_result(
+                    connection, publication_id=first.id, failure_code="earlier_attempt_failed",
+                )
+                self.assertIsNone(late.failure_code)
             with self.assertRaises(GitHubGatewayRejected) as completed:
                 gateway.execute(posted)
 
@@ -2638,11 +2671,15 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 )
             return created
 
-        with patch.object(github, "create_issue_comment", side_effect=create_then_fail):
+        with (
+            patch.object(github, "create_issue_comment", side_effect=create_then_fail),
+            patch.object(github, "verify_issue_comment", wraps=github.verify_issue_comment) as verify,
+        ):
             result = publication_publish.publish_publication(
                 self.runtime, publication_id=int(prepared.id), github=github,
                 max_comment_bytes=60_000,
             )
+        verify.assert_called_once_with("team/service", 41, github.comments[0].comment_id)
         self.assertEqual(result.status, "posted")
         self.assertEqual(result.recovered_parts, 1)
         self.assertEqual(github.create_calls, 2)
@@ -2654,6 +2691,34 @@ class PostgreSQLPublicationTests(unittest.TestCase):
             self.assertIsNone(postgres_review_runs.claim_next_failure_status(
                 connection, lease_owner="test-publisher", lease_duration=timedelta(seconds=30)
             ))
+
+    def test_deleted_exact_marker_is_neither_acknowledged_nor_reposted_in_the_same_attempt(self) -> None:
+        run_id, batch = self.start_recorded_run()
+        with self.runtime.transaction() as connection:
+            prepared = publications.prepare_publication(connection, run_id=run_id, plan=self.plan(batch))
+        github = FakePostgresPublicationGitHub(self.runtime)
+        deleted = IssueComment(127, prepared.parts[0].delivery.body, github.current_user_login())
+        with patch.object(github, "list_issue_comments", return_value=[deleted]):
+            result = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+                retry_delay=timedelta(0),
+            )
+        self.assertEqual(result.status, "publish_failed")
+        self.assertEqual(result.recovered_parts, 0)
+        self.assertEqual(github.create_calls, 0)
+        with self.runtime.transaction() as connection:
+            stored = publications.get_publication(connection, prepared.id)
+            self.assertIsNone(stored.parts[0].external_id)
+
+        # A match can also disappear during the gateway's pre-write scan.
+        # No POST occurred, so the publisher must not start lost-POST recovery.
+        github.create_error = GitHubPublicationError("github_comment_recovery_unconfirmed", retryable=True)
+        retried = publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000
+        )
+        self.assertEqual(retried.status, "publish_failed")
+        self.assertEqual(retried.published_parts, ())
+        self.assertEqual(github.list_issue_comments_calls, 1)
 
     def test_ambiguous_create_does_not_adopt_another_authors_comment(self) -> None:
         run_id, batch = self.start_recorded_run()
@@ -3263,8 +3328,19 @@ class PostgreSQLPublicationTests(unittest.TestCase):
         github.kill_after_check_create = False
         with self.runtime.transaction() as connection:
             connection.execute("UPDATE review_agent.publications SET delivery_lease_expires_at = statement_timestamp() - interval '1 second' WHERE id = %s", (prepared.id,))
+        # The gateway detects a newer head just before the recovered check update.
+        with patch.object(github, "update_check_run", side_effect=[
+            GitHubPublicationError("head_sha_changed"),
+            GitHubPublicationError("github_http_502_update_check_run", retryable=True),
+        ]) as update:
+            failed = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github,
+                max_comment_bytes=60_000, recover_posting=True, retry_delay=timedelta(0),
+            )
+        self.assertEqual(failed.status, "publish_failed")
+        update.assert_called_with("team/service", github.checks[0].check_run_id, cancelled=True)
         result = publication_publish.publish_publication(self.runtime,
-            publication_id=int(prepared.id), github=github, max_comment_bytes=60_000, recover_posting=True)
+            publication_id=int(prepared.id), github=github, max_comment_bytes=60_000)
         self.assertEqual(result.status, "posted")
         self.assertEqual(len(github.checks), 1)
         self.assertEqual(github.create_calls, 2)
@@ -3290,11 +3366,77 @@ class PostgreSQLPublicationTests(unittest.TestCase):
                 plan=self.documentation_plan(self.plan(batch)))
         github = FakePostgresPublicationGitHub(self.runtime)
         github.move_head_after_check = True
+        # If the head moves back before cancellation, the gateway refuses the write.
+        with patch.object(github, "update_check_run", side_effect=GitHubPublicationError("publication_check_not_stale")):
+            failed = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github,
+                max_comment_bytes=60_000, retry_delay=timedelta(0),
+            )
+        self.assertEqual(failed.status, "publish_failed")
         result = publication_publish.publish_publication(self.runtime,
             publication_id=int(prepared.id), github=github, max_comment_bytes=60_000)
         self.assertEqual(result.status, "stale")
         self.assertEqual(github.checks[0].conclusion, "cancelled")
         self.assertEqual(github.checks[0].head_sha, "a" * 40)
+
+    def test_base_change_during_notice_scan_keeps_prior_documentation_failure(self) -> None:
+        github = FakePostgresPublicationGitHub(self.runtime)
+        prior, _ = self.start_recorded_run(request_key="failed-docs", purpose=ReviewPurpose.DOCUMENTATION)
+        with self.runtime.transaction() as connection:
+            postgres_review_runs.fail_run(connection, prior, failure_code="review_deliver_error")
+        receipt = publication_publish.publish_failure_status(self.runtime, run_id=int(prior), github=github)
+
+        run_id, batch = self.start_recorded_run(purpose=ReviewPurpose.DOCUMENTATION)
+        with self.runtime.transaction() as connection:
+            prepared = publications.prepare_publication(connection, run_id=run_id,
+                plan=self.documentation_plan(self.plan(batch)))
+
+        def scan(*args: object, **kwargs: object) -> list[IssueComment]:
+            github.base_sha = "c" * 40
+            return list(github.comments)
+
+        with patch.object(github, "list_issue_comments", side_effect=scan):
+            result = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+            )
+        self.assertEqual(result.status, "stale")
+        self.assertEqual(github.checks[0].conclusion, "cancelled")
+        self.assertEqual([comment.comment_id for comment in github.comments], [receipt.comment_id])
+        with self.runtime.transaction() as connection:
+            self.assertEqual(postgres_review_runs.failure_status_target(connection, prior).comment_id, receipt.comment_id)
+
+    def test_reopened_documentation_review_restores_check_after_lost_cancellation_response(self) -> None:
+        class ReopenedPullRequest(FakePostgresPublicationGitHub):
+            def create_check_run(self, repository: str) -> CheckRun:
+                check = super().create_check_run(repository)
+                self.pull_state = "closed"
+                return check
+
+            def update_check_run(self, repository: str, check_run_id: int, *, cancelled: bool = False) -> CheckRun:
+                check = super().update_check_run(repository, check_run_id, cancelled=cancelled)
+                if cancelled:
+                    self.pull_state = "open"
+                    raise GitHubPublicationError("github_http_502_update_check_run", retryable=True)
+                self.checks = [replace(check, conclusion="neutral")]
+                return self.checks[0]
+
+        run_id, batch = self.start_recorded_run(purpose=ReviewPurpose.DOCUMENTATION)
+        with self.runtime.transaction() as connection:
+            prepared = publications.prepare_publication(connection, run_id=run_id,
+                plan=self.documentation_plan(self.plan(batch)))
+        github = ReopenedPullRequest(self.runtime)
+        failed = publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github,
+            max_comment_bytes=60_000, retry_delay=timedelta(0),
+        )
+        self.assertEqual(failed.status, "publish_failed")
+        cancelled, = github.checks
+        self.assertEqual(cancelled.conclusion, "cancelled")
+        result = publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+        )
+        self.assertEqual(result.status, "posted")
+        self.assertEqual(github.checks, [replace(cancelled, conclusion="neutral")])
 
     def test_publications_findings_and_feedback_are_isolated_by_purpose(self) -> None:
         github = FakePostgresPublicationGitHub(self.runtime)
@@ -4065,7 +4207,7 @@ class PostgreSQLPublicationTests(unittest.TestCase):
             failure = postgres_review_runs.failure_status_target(connection, failed_run)
         self.assertEqual(publication.status.value, "posted")
         self.assertEqual(failure.delivery_status, "posted")
-        self.assertEqual(github.posted_publications, [int(prepared.id)])
+        self.assertEqual(github.posted_publications, [])
 
     def test_newer_success_suppresses_older_pending_failure_status(self) -> None:
         failed_run, _ = self.start_recorded_run(request_key="older-pending-failure")
@@ -4160,13 +4302,26 @@ class PostgreSQLPublicationTests(unittest.TestCase):
             max_comment_bytes=60_000,
         )
         github = FakePostgresPublicationGitHub(self.runtime)
-
-        result = publication_publish.publish_publication(
-            self.runtime,
-            publication_id=int(prepared.id),
-            github=github,
-            max_comment_bytes=60_000,
-        )
+        with self.runtime.transaction() as connection:
+            claim = publications.claim_publication(connection, prepared.id, lease_owner="publisher")
+        generation = claim.publication.delivery_lease_generation
+        tokens = Mock()
+        tokens.app_bot_login.return_value = "review-agent[bot]"
+        gateway = ReviewPublicationGateway(postgres=self.runtime, tokens=tokens, profile="default-standard",
+                                           github_factory=Mock(return_value=github))
+        client = ReviewGitHubGatewayClient("http://gateway.invalid")
+        with (
+            patch.object(github_app, "authorize_review_publication", return_value=Mock()),
+            patch.object(client, "execute_publication_operation",
+                         side_effect=lambda payload: result_mapping(gateway.execute(PublicationGatewayRequest.from_mapping(payload)))),
+        ):
+            result = publication_publish.publish_publication(
+                self.runtime, publication_id=int(prepared.id),
+                github=client.for_publication(publication_id=int(prepared.id), lease_owner="publisher",
+                                              lease_generation=generation),
+                lease_owner="publisher", lease_generation=generation, posted_github=client,
+                max_comment_bytes=60_000,
+            )
 
         self.assertEqual(repeated.suggestions_count, 1)
         self.assertEqual(

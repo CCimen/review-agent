@@ -27,8 +27,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.base import RequestResponseEndpoint
+from starlette.datastructures import MutableHeaders
 from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .api import (
     audit as audit_api,
@@ -79,6 +80,61 @@ Repository = Annotated[
 ]
 
 
+class ConsoleBodyLimit:
+    """Bound the HTTP body before FastAPI parses JSON or forms."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        scim = scope["path"].startswith("/scim/v2/")
+        limit = 65_536 if scim else 1_048_576
+
+        async def reject() -> None:
+            response = (
+                console_scim.SCIMError(
+                    413, "SCIM requests may contain at most 64 KiB"
+                ).response()
+                if scim
+                else JSONResponse({"detail": "Request exceeds 1 MiB"}, status_code=413)
+            )
+            await response(scope, receive, send)
+
+        for name, value in scope["headers"]:
+            if name.lower() == b"content-length" and value.isdigit():
+                digits = value.lstrip(b"0") or b"0"
+                if len(digits) > len(str(limit)) or int(digits) > limit:
+                    await reject()
+                    return
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > limit:
+                await reject()
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        delivered = False
+
+        async def receive_body() -> Message:
+            nonlocal delivered
+            if delivered:
+                return await receive()
+            delivered = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, receive_body, send)
+
+
 def create_app(
     runtime: PostgreSQLRuntime,
     *,
@@ -112,26 +168,37 @@ def create_app(
     )
     router = APIRouter(dependencies=[Depends(auth.current_user)])
 
-    async def response_headers(
-        request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        if (
-            request.method not in ("GET", "HEAD", "OPTIONS")
-            and request.headers.get("origin") != auth.origin
-            and not request.url.path.startswith("/scim/v2/")
-        ):
-            response = JSONResponse(
-                status_code=403, content={"detail": "Request origin is not allowed"}
-            )
-        else:
-            response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
-        return response
+    def response_headers(app: ASGIApp) -> ASGIApp:
+        async def middleware(scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] != "http":
+                await app(scope, receive, send)
+                return
+
+            async def send_with_headers(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    headers = MutableHeaders(scope=message)
+                    headers["Cache-Control"] = "no-store"
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    headers["Referrer-Policy"] = "no-referrer"
+                    headers["Content-Security-Policy"] = (
+                        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+                    )
+                await send(message)
+
+            request = Request(scope)
+            if (
+                request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.headers.get("origin") != auth.origin
+                and not request.url.path.startswith("/scim/v2/")
+            ):
+                response = JSONResponse(
+                    status_code=403, content={"detail": "Request origin is not allowed"}
+                )
+                await response(scope, receive, send_with_headers)
+                return
+            await app(scope, receive, send_with_headers)
+
+        return middleware
 
     def database_unavailable(_request: Request, error: Exception) -> JSONResponse:
         cause = error.orig if isinstance(error, DBAPIError) else error
@@ -358,11 +425,11 @@ def create_app(
     def api_docs() -> FileResponse:
         return FileResponse(static_dir / "api-docs.html")
 
+    app.add_middleware(ConsoleBodyLimit)
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=[auth.hostname, "127.0.0.1", "localhost"]
     )
-    app.add_middleware(console_scim.SCIMBodyLimit)
-    app.middleware("http")(response_headers)
+    app.add_middleware(response_headers)
     app.add_exception_handler(PostgreSQLRuntimeError, database_unavailable)
     app.add_exception_handler(LockNotAvailable, database_unavailable)
     app.add_exception_handler(SQLAlchemyError, database_unavailable)

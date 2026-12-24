@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 import os
 import sys
 import tempfile
@@ -51,6 +52,33 @@ class AdminAPITests(unittest.TestCase):
         self.client = self.enterContext(
             TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
         )
+
+    def test_registration_rejects_oversized_declared_and_streamed_bodies(self) -> None:
+        for content, headers in (
+            (b"{}", {"Content-Length": "1048577"}),
+            (iter([b" " * 524288, b" " * 524288, b"{}"]), {}),
+        ):
+            with self.subTest(headers=headers):
+                response = self.client.post(
+                    "/api/auth/register",
+                    content=content,
+                    headers={"Content-Type": "application/json", **headers},
+                )
+                self.assertEqual(response.status_code, 413, response.text)
+                self.assertEqual(response.json(), {"detail": "Request exceeds 1 MiB"})
+
+    def test_disconnect_during_registration_upload_ends_without_a_response(self) -> None:
+        receive = AsyncMock(side_effect=[
+            {"type": "http.request", "body": b"{", "more_body": True},
+            {"type": "http.disconnect"},
+        ])
+        send = AsyncMock()
+        asyncio.run(self.app({
+            "type": "http", "method": "POST", "scheme": "https",
+            "path": "/api/auth/register", "query_string": b"",
+            "headers": [(b"origin", ORIGIN.encode()), (b"host", ORIGIN.split("//")[1].encode())],
+        }, receive, send))
+        send.assert_not_awaited()
 
     def login(self, email: str = "admin@example.com", password: str = PASSWORD) -> None:
         self.assertEqual(

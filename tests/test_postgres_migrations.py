@@ -325,6 +325,10 @@ class PostgreSQLMigrationRunnerTests(unittest.TestCase):
                 }
             with psycopg.connect(DSN) as connection:
                 self.assertEqual(runner.apply_migrations(connection), tuple(range(29, LATEST + 1)))
+                # Legacy publications start without a pending rewrite grant.
+                for (publication,) in before["publications"]:
+                    publication["supersession_token"] = None
+                    publication["supersession_max_comment_bytes"] = None
                 for table in tables:
                     rows = connection.execute(
                         psycopg.sql.SQL("SELECT to_jsonb(record) - 'purpose' - 'failure_detail', to_jsonb(record)->>'purpose' FROM review_agent.{} record ORDER BY id").format(

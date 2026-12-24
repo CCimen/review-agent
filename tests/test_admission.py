@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 import hmac
 import http.client
 import json
 from pathlib import Path
+import socket
 import sys
 import threading
 import unittest
@@ -138,9 +140,14 @@ class AdmissionTests(unittest.TestCase):
                 "load_packaged_contract",
                 return_value=replace(self.contract, profile="other-profile"),
             ),
-            self.assertRaisesRegex(admission.AdmissionError, "configured profile"),
+            admission.AdmissionServer(
+                ("127.0.0.1", 0), config=self.config, runtime=self.runtime,
+                github_app_max_body_bytes=100, max_concurrent_requests=1,
+                request_timeout_seconds=2,
+            ) as server,
         ):
-            admission.ready_check(self.config, self.runtime)
+            self.assertFalse(server.is_ready())
+            self.runtime.readiness.assert_not_called()
 
     def test_configuration_requires_the_app_webhook_secret(self) -> None:
         environment = {
@@ -177,9 +184,13 @@ class AdmissionHttpBoundaryTests(unittest.TestCase):
             ),
             profile="default-standard",
             github_app_secret="app-webhook-secret",
-            contract_environment={"REVIEW_AGENT_MODEL": "test-review-model"},
+            contract_environment={
+                "REVIEW_AGENT_MODEL": "test-review-model",
+                "REVIEW_AGENT_HERMES_IMAGE": "review/fixture@sha256:" + "a" * 64,
+            },
         )
         self.runtime = MagicMock()
+        self.runtime.database_url = config.database_url
         self.server = admission.AdmissionServer(
             ("127.0.0.1", 0),
             config=config,
@@ -406,12 +417,71 @@ class AdmissionHttpBoundaryTests(unittest.TestCase):
                 self.assertIn(category, diagnostics)
                 self.assertIn(type(failure).__name__, diagnostics)
 
+    def test_health_probe_shares_admission_connection_limit(self) -> None:
+        started = threading.Barrier(3, timeout=2)
+        finished = threading.Barrier(3, timeout=2)
+        handle = self.server.process_request_thread
+
+        def observe(request: socket.socket, address: tuple[str, int]) -> None:
+            started.wait()
+            try:
+                handle(request, address)
+            finally:
+                finished.wait()
+
+        # Leave both clients idle before a handler can read any HTTP headers.
+        address = ("127.0.0.1", self.server.server_port)
+        with patch.object(self.server, "process_request_thread", side_effect=observe) as handlers:
+            with socket.create_connection(address, timeout=2), socket.create_connection(address, timeout=2):
+                started.wait()
+                status, headers, body = self._get("/health")
+                self.assertEqual((status, json.loads(body)), (503, {"status": "busy"}))
+                self.assertEqual(headers["Retry-After"], "5")
+                self.assertEqual(handlers.call_count, 2)
+            finished.wait()
+        self.assertEqual(self._get("/health")[0], 200)
+
+    def test_expired_readiness_is_not_served_during_refresh(self) -> None:
+        probing = threading.Event()
+        release = threading.Event()
+
+        def probe() -> None:
+            probing.set()
+            release.wait(timeout=2)
+            raise PostgreSQLUnavailable("database unavailable")
+
+        with patch.object(admission, "monotonic", return_value=10) as clock, ThreadPoolExecutor(1) as pool:
+            self.assertEqual(self._get("/ready")[0], 200)
+            clock.return_value = 15
+            self.runtime.readiness.side_effect = probe
+            refresh = pool.submit(self._get, "/ready")
+            try:
+                self.assertTrue(probing.wait(timeout=2))
+                self.assertEqual(self._get("/ready")[0], 503)
+                self.assertEqual(self.runtime.readiness.call_count, 2)
+            finally:
+                release.set()
+            self.assertEqual(refresh.result()[0], 503)
+            self.runtime.readiness.side_effect = None
+            clock.return_value = 20
+            self.assertEqual(self._get("/ready")[0], 200)
+
+    def test_readiness_reuses_probe_and_recovers_after_database_failure(self) -> None:
+        self.runtime.readiness.side_effect = [RuntimeError("unavailable"), None]
+        with patch.object(admission, "monotonic", return_value=10) as clock:
+            self.assertEqual(self._get("/ready")[0], 503)
+            self.assertEqual(self._get("/ready")[0], 503)
+            clock.return_value = 15
+            self.assertEqual(self._get("/ready")[0], 200)
+            self.assertEqual(self._get("/ready")[0], 200)
+        self.assertEqual(self.runtime.readiness.call_count, 2)
+
     def test_readiness_failure_uses_secret_safe_diagnostics(self) -> None:
         failure = RuntimeError("readiness secret")
         with (
             patch.object(
-                admission,
-                "ready_check",
+                self.runtime,
+                "readiness",
                 side_effect=failure,
             ),
             patch("builtins.print") as logged,

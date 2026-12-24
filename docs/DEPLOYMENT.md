@@ -212,7 +212,7 @@ Follow the section for your platform:
 > `review-postgres`. Admission and the optional authenticated admin panel are
 > the only services on the ingress network.
 
-4. Route the review hostname to `review-admission:8644`.
+4. Route the exact path `/webhooks/github-app` on the review hostname to `review-admission:8644`. Keep `/health` and `/ready` inside the deployment.
 
    In Dokploy **Advanced > Networks**:
 
@@ -230,7 +230,7 @@ Follow the section for your platform:
    docker compose exec hermes-review hermes model
    docker compose exec hermes-review /opt/review-agent-bootstrap/install.sh
    docker compose restart hermes-review
-   curl -fsS https://review.example.org/ready
+   docker compose exec review-admission curl -fsS http://127.0.0.1:8644/ready
    ```
 
    `hermes model` is Hermes' provider setup wizard for OAuth and API-key
@@ -240,7 +240,7 @@ Follow the section for your platform:
    after replacing that volume or when Hermes reports an authorization failure.
 
 Dokploy reads `compose.yaml` as a Compose application. Add one HTTPS domain to
-admission and keep the generated Traefik settings. The checked-in health checks
+the admission webhook path. The checked-in health checks
 cover admission, the private gateway, Hermes, and PostgreSQL.
 
 Use the matching container for operator commands:
@@ -407,6 +407,13 @@ overlay, hostname, and post-upgrade version check. The Compose and Dokploy
 procedures below cover every installed service, including `review-admin` and
 the other overlay services; the Helm chart deploys the main runtime only.
 
+If you use [Dokploy container state](ADMIN_PANEL.md#dokploy-container-state),
+check `REVIEW_AGENT_DOKPLOY_URL` before upgrading `review-admin`. A remote HTTP
+origin now prevents the service from starting. Use an HTTPS origin unless the
+host is `localhost`, `127.0.0.1` or `[::1]`. To disable this optional integration,
+clear `REVIEW_AGENT_DOKPLOY_URL`, `REVIEW_AGENT_DOKPLOY_API_KEY` and
+`REVIEW_AGENT_DOKPLOY_COMPOSE_ID` before the upgrade.
+
 The review worker requires the private GitHub gateway at startup, even when
 documentation review is disabled. In Compose, its `REVIEW_AGENT_GITHUB_GATEWAY_URL`
 is `http://review-github-gateway:8646` and it is attached to
@@ -533,11 +540,13 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Migrations 040 and 041
+#### Migrations 040 through 045
 
 Drain review and publication work and stop all application writers, including
-the GitHub App workers. Apply both migrations in order and upgrade all
-services to the same revision before resuming work.
+the GitHub App workers. Apply migrations 040 through 045 in order. Upgrade all
+services to the same revision before resuming work. Start the new GitHub gateway
+before the workers and publisher. An older gateway cannot restore a cancelled
+check after an interrupted GitHub response.
 
 Migration 040 links each retained run to its original request and recovers
 unambiguous promotions of automatic documentation reviews. Older shared
@@ -545,6 +554,22 @@ comments without a stored link cannot be recovered. Redelivering one under
 a new delivery ID can start a review of a later commit. Migration 041 indexes
 unresolved reruns. Follow the [rollback boundary](#rollback-boundary) after
 the request migration.
+
+Migration 042 stores repository concurrency on the settings revision. Existing
+settings and older clients default to one active review per repository. Keep
+that default until workers have been upgraded and capacity has been checked.
+
+Migration 043 gives each new job claim its own source credentials. If a
+lease expires, the worker can reclaim the job through normal recovery.
+With migration 044, the publisher obtains a grant for each pending historical
+comment rewrite on its first attempt. A successful rewrite retires the grant.
+
+Migration 045 indexes stored check IDs for reruns. Allow time for an index
+build over the publication history during the same maintenance window.
+Only a check with one known owner can narrow the scheduling lock to a
+single pull request. The gateway rechecks the owner and requester before
+admission. Older deliveries with no recorded pull request keep the
+repository-wide lock for documentation until they finish or expire.
 
 #### 0.5.0-rc.1 to 0.5.0-rc.2
 

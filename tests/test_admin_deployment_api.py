@@ -81,6 +81,30 @@ class AdminDeploymentTests(unittest.TestCase):
                 "https://user:password@example.test", "test-key", "approved-compose"
             )
 
+    def test_api_key_requires_https_outside_loopback(self) -> None:
+        with self.assertRaisesRegex(DokployError, "require HTTPS"):
+            DokployDeployment("http://deploy.example.test", "test-key", "approved")
+        for origin in ("http://127.0.0.1:3000", "http://[::1]:3000", "http://localhost"):
+            with self.subTest(origin=origin):
+                self.assertEqual(DokployDeployment(origin, "test-key", "approved").origin, origin)
+
+    def test_loopback_status_connects_directly_even_with_an_http_proxy(self) -> None:
+        proxy = {"http": "http://127.0.0.1:8080"}
+        ok = b"HTTP/1.0 200 OK\r\n\r\n"
+        with (
+            patch("urllib.request.getproxies", return_value=proxy),
+            patch("urllib.request.proxy_bypass", return_value=False),
+            patch("socket.create_connection") as connect,
+        ):
+            connect.return_value.makefile.side_effect = [
+                io.BytesIO(ok + b'{"appName":"reviews","composeType":"stack"}'),
+                io.BytesIO(ok + b"[]"),
+            ]
+            DokployDeployment("http://127.0.0.1:3000", "test-key", "approved").status()
+        self.assertEqual(
+            [call.args[0] for call in connect.call_args_list], [("127.0.0.1", 3000)] * 2
+        )
+
     def test_missing_configuration_is_explicit_and_viewers_are_denied(self) -> None:
         class Auth:
             def current_owner(self) -> object:

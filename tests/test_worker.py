@@ -297,10 +297,12 @@ class WorkerBoundaryTests(unittest.TestCase):
         self.assertTrue(user.startswith("Continue the assigned durable pull-request review."))
         self.assertTrue(part_system.startswith(system))
         self.assertIn("This session reviews one part", part_system)
+        self.assertRegex(" ".join(part_system.split()), r"part_notes.*contracts.*`findings` is empty")
         self.assertIn("part 3 of 11", part_user)
         self.assertIn("review_agent_memory_record", part_user)
         self.assertTrue(final_system.startswith(system))
         self.assertIn("review_agent_part_report", final_system)
+        self.assertRegex(" ".join(final_system.split()), r"contract notes.*unchanged callers")
         self.assertNotIn("This session reviews one part", final_system)
         self.assertIn("11 part reports", final_user)
         for message in (user, part_user, final_user):

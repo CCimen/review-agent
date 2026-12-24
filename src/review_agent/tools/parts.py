@@ -92,10 +92,11 @@ def briefing_payload(briefing: review_parts.PartBriefing) -> JsonObject:
         "changed_files": briefing.assigned_files,
         "report_max_chars": capacity.current().part_report_max_chars(briefing.parts),
         "instruction": (
-            "Review only this part. review_agent_pr_files lists its changed "
-            "files; read every one of their diffs. Finish with "
-            "review_agent_memory_record, which stores this part's candidates for "
-            "the final session; their serialized text must fit report_max_chars. "
+            "Read the diff for every path review_agent_pr_files lists for this part. "
+            "Follow relevant callers beyond this part. Finish with review_agent_memory_record. "
+            "Use part_notes for changed contracts across parts and open checks, even "
+            "with no findings or when local callers work. "
+            "Keep candidates and notes within report_max_chars. "
             "Do not call review_agent_deliver."
         ),
         "earlier_parts_untrusted": shown,
@@ -130,8 +131,8 @@ def unread_reports_payload(run_id: int, unread: Sequence[int]) -> JsonObject:
         ),
         "next_action": (
             "Call review_agent_part_report for each of those parts and reconcile "
-            "their candidates. Then record the surviving findings and deliver "
-            "with this same run_id."
+            "their candidates and notes. Then record the surviving findings and "
+            "deliver with this same run_id."
         ),
     }
 
@@ -206,8 +207,8 @@ def stage_part(
                     "Page review_agent_pr_files with diff_state unseen, then with "
                     "diff_state truncated. Read those diffs with review_agent_pr_diff, "
                     "following continuation and exact-path outcomes, and examine what "
-                    "they show. Then call review_agent_memory_record again with every "
-                    "candidate of this part."
+                    "they show. Then call review_agent_memory_record again with "
+                    "all candidates and part_notes for this part."
                 ),
             }
         )

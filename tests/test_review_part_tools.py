@@ -336,6 +336,7 @@ class ReviewPartToolTests(unittest.TestCase):
         )
 
         self.assertEqual((payload["part"], payload["parts"], payload["changed_files"]), (3, 11, 62))
+        self.assertRegex(payload["instruction"], r"part_notes .*no findings")
         self.assertEqual(
             payload["report_max_chars"], capacity.current().part_report_max_chars(11)
         )

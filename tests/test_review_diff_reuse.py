@@ -356,7 +356,7 @@ class DiffCacheBoundsTests(unittest.TestCase):
         second = replace(first, run_id=92, head_sha="c" * 40)
 
         def block(run: int, index: int) -> str:
-            body = ("x" * 1019 + f"漢{run}") * 11
+            body = ("x" * 1019 + f"漢{run}") * (22 if index % 2 else 11)
             return f"diff --git a/{index} b/{index}\n@@ -0,0 +1 @@\n+{run} {body}\n"
 
         values = {
@@ -365,18 +365,27 @@ class DiffCacheBoundsTests(unittest.TestCase):
             ))
             for key in (first, second)
         }
-        cache = tools.ReviewDiffCache(max_bytes=values[first].diff.retained_bytes + 8192)
+        budget = values[first].diff.retained_bytes + 8192
+        cache = tools.ReviewDiffCache(max_bytes=budget)
         cache.put(first, "patches", values[first])
         self.assertIs(cache.get(first, "patches"), values[first])
         cache.put(second, "patches", values[second])
-        cache.put(first, "patches", values[first])
+        self.assertIs(cache.get(second, "patches"), values[second])
+        for key in values:
+            if cache.get(key, "patches") is None:
+                cache.put(key, "patches", values[key])
+
+        retained = 0
         for key in values:
             snapshot = cache.get(key, "patches")
             self.assertIsNotNone(snapshot)
-            text = block(key.run_id, 799)
-            page = snapshot.diff.assemble(only_path="799", start_char=1000, max_chars=500)
-            self.assertEqual(page.text, text[1000:1500])
-            self.assertEqual(page.page.content_sha256, hashlib.sha256(text.encode()).hexdigest())
+            retained += snapshot.diff.retained_bytes
+            for index, start in ((798, 1000), (799, 16_200)):
+                text = block(key.run_id, index)
+                page = snapshot.diff.assemble(only_path=str(index), start_char=start, max_chars=500)
+                self.assertEqual(page.text, text[start:start + 500])
+                self.assertEqual(page.page.content_sha256, hashlib.sha256(text.encode()).hexdigest())
+        self.assertLessEqual(retained, budget)
 
     def test_concurrent_runs_remain_isolated_while_evicting(self) -> None:
         cache = tools.ReviewDiffCache(max_entries=3)

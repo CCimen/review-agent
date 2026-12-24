@@ -7,7 +7,7 @@ the source. Coverage and review completion remain owned by the application.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import logging
@@ -56,6 +56,9 @@ class ReviewDiffCache:
         self._entries: OrderedDict[
             tuple[DiffSnapshotKey, Literal["rendered", "patches"]], tuple[DiffSnapshot, int]
         ] = OrderedDict()
+        # A returning run signals contention. One-off sequential reviews
+        # can evict each other without spending CPU on compression.
+        self._evicted: deque[int] = deque(maxlen=max_entries)
         self._bytes = 0
         self._lock = Lock()
 
@@ -94,7 +97,8 @@ class ReviewDiffCache:
             with self._lock:
                 existing = self._entries.get(cache_key)
                 other_bytes = self._bytes - (existing[1] if existing else 0)
-            if other_bytes + charge > self._max_bytes:
+                returning = key.run_id in self._evicted
+            if returning and other_bytes + charge > self._max_bytes:
                 compact = value.diff.compressed()
                 compact_charge = overhead + compact.retained_bytes
                 if compact_charge < charge:
@@ -110,7 +114,9 @@ class ReviewDiffCache:
             while self._entries and (
                 len(self._entries) >= self._max_entries or self._bytes + charge > self._max_bytes
             ):
-                _, (_, removed_bytes) = self._entries.popitem(last=False)
+                (old_key, _), (_, removed_bytes) = self._entries.popitem(last=False)
                 self._bytes -= removed_bytes
+                if removed_bytes >= _MIN_COMPRESS_BYTES:
+                    self._evicted.append(old_key.run_id)
             self._entries[cache_key] = (value, charge)
             self._bytes += charge

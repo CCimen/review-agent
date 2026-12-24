@@ -79,7 +79,22 @@ class AssembledBatch:
 _UTF8_BLOCK_CHARS = 16 * 1024
 
 
-def _storage_bytes(data: str | bytes | tuple[bytes, ...]) -> int:
+@dataclass(frozen=True, slots=True)
+class _PackedPages:
+    blocks: tuple[bytes, ...]
+
+
+_BlockData = str | bytes | tuple[bytes, ...] | _PackedPages
+
+
+def _utf8_blocks(text: str) -> Iterable[bytes]:
+    for i in range(0, len(text), _UTF8_BLOCK_CHARS):
+        yield text[i:i + _UTF8_BLOCK_CHARS].encode("utf-8")
+
+
+def _storage_bytes(data: _BlockData) -> int:
+    if isinstance(data, _PackedPages):
+        return sys.getsizeof(data) + _storage_bytes(data.blocks)
     return sys.getsizeof(data) + (sum(map(sys.getsizeof, data)) if isinstance(data, tuple) else 0)
 
 
@@ -87,7 +102,7 @@ def _storage_bytes(data: str | bytes | tuple[bytes, ...]) -> int:
 class _DiffChunk:
     path: str
     # Bare bytes are one locally compressed block. Tuples hold uncompressed UTF-8.
-    data: str | bytes | tuple[bytes, ...]
+    data: _BlockData
     chars: int
     content_sha256: bytes
 
@@ -98,10 +113,7 @@ class _DiffChunk:
 
         # One wide character can quadruple the storage of the whole Python string.
         # Split by character, never by byte, and hash the same UTF-8 bytes we keep.
-        blocks = tuple(
-            text[i:i + _UTF8_BLOCK_CHARS].encode("utf-8")
-            for i in range(0, len(text), _UTF8_BLOCK_CHARS)
-        )
+        blocks = tuple(_utf8_blocks(text))
         digest = hashlib.sha256()
         for block in blocks:
             digest.update(block)
@@ -109,12 +121,14 @@ class _DiffChunk:
         return cls(path, data, len(text), digest.digest())
 
     def compressed(self) -> _DiffChunk:
-        # Keep paging large files without inflating the whole file per read.
-        if isinstance(self.data, bytes) or not 512 <= self.chars <= _UTF8_BLOCK_CHARS:
+        if isinstance(self.data, (bytes, _PackedPages)) or self.chars < 512:
             return self
-        raw = self.data.encode("utf-8") if isinstance(self.data, str) else self.data[0]
-        packed = zlib.compress(raw, level=1)
-        if sys.getsizeof(packed) >= _storage_bytes(self.data):
+        # Compress in character blocks so even a short page in a very large
+        # file can be read without inflating the entire file.
+        blocks = _utf8_blocks(self.data) if isinstance(self.data, str) else self.data
+        pages = tuple(zlib.compress(block, level=1) for block in blocks)
+        packed = pages[0] if len(pages) == 1 else _PackedPages(pages)
+        if _storage_bytes(packed) >= _storage_bytes(self.data):
             return self
         return _DiffChunk(self.path, packed, self.chars, self.content_sha256)
 
@@ -126,7 +140,11 @@ class _DiffChunk:
         end = self.chars if end is None else end
         first, skip = divmod(start, _UTF8_BLOCK_CHARS)
         stop = (end - 1) // _UTF8_BLOCK_CHARS + 1
-        text = b"".join(self.data[first:stop]).decode("utf-8")
+        if isinstance(self.data, _PackedPages):
+            raw = b"".join(map(zlib.decompress, self.data.blocks[first:stop]))
+        else:
+            raw = b"".join(self.data[first:stop])
+        text = raw.decode("utf-8")
         return text[skip:skip + end - start]
 
 

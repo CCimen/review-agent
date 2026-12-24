@@ -128,7 +128,7 @@ class ChangedFilePagerTests(unittest.TestCase):
         master = _files(4)
         master[0].update(patch=patch)
         master[1].update(patch=patch, additions=2, changes=3)
-        master[2].update(patch="")
+        master[2].update(patch="", additions=None, deletions=None)
         master[3].update(status="renamed", previous_filename="old.py", deletions=2)
         del master[3]["changes"]
 

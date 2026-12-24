@@ -7,7 +7,7 @@ import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { read } from "./api";
+import { APIError, isTemporaryFailure, read } from "./api";
 import { useScope } from "./scope";
 import {
   changes, disableDocumentation, fieldLabels,
@@ -68,37 +68,69 @@ function newerSettings(known: Page, candidate: Page) {
   return known;
 }
 
-export function useSettingsKey() {
-  const { current } = useScope();
-  return ["deployment-settings", current.id, current.access_revision] as const;
-}
-
-export function useSettingsHistory(first: Page) {
+export function useSettingsHistory() {
   const client = useQueryClient();
-  const queryKey = useSettingsKey();
+  const { current } = useScope();
+  const access = current.access_revision;
+  const ownerKey = ["deployment-settings", current.id] as const;
+  const queryKey = [...ownerKey, access] as const;
+  // Every history page carries the live settings. A denied read or save
+  // invalidates all of them, even if the account recheck is unavailable.
+  function onDenied(error: unknown, failedCursor?: number | null) {
+    if (!(error instanceof APIError) || ![401, 403].includes(error.status)) return;
+    for (const page of client.getQueryCache().findAll({ queryKey })) {
+      // Let the failing request report its own error and recheck the account.
+      if (failedCursor != null && page.queryKey[queryKey.length] === failedCursor) continue;
+      page.reset();
+      page.setState({ status: "error", error });
+    }
+  }
+  const query = useQuery({
+    queryKey,
+    networkMode: "always",
+    refetchOnReconnect: true,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => read<Page>("/api/settings", signal),
+  });
+  const [newest, setNewest] = useState<{ access: number; page: Page }>();
+  const denied = query.error && !isTemporaryFailure(query.error);
+  // A failed refetch retains cached data. A later outage cannot undo a denial.
+  const first = denied || (query.error && newest?.access !== access) ? undefined : query.data;
   const [before, setBefore] = useState<number | null>(null);
   const older = useQuery({
-    enabled: before !== null,
+    enabled: !!first && before !== null,
     networkMode: "always",
     refetchOnReconnect: true,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     queryKey: [...queryKey, before],
-    queryFn: ({ signal }) =>
-      read<Page>(`/api/settings?before_id=${before}`, signal),
+    queryFn: async ({ signal }) => {
+      try {
+        return await read<Page>(`/api/settings?before_id=${before}`, signal);
+      } catch (error) {
+        if (!signal.aborted) onDenied(error, before);
+        throw error;
+      }
+    },
   });
   // The cursor applies only to history rows. Every page includes the live settings.
   // Returning to General can remount the editor while the first page is still cached.
   const history = before === null ? first : older.data;
-  const [newest, setNewest] = useState(() =>
-    client.getQueriesData<Page>({ queryKey }).reduce(
-      (known, [, page]) => page ? newerSettings(known, page) : known, first,
-    ),
-  );
-  const current = newerSettings(newest, first);
-  const latest = history && history !== first ? newerSettings(current, history) : current;
-  if (latest !== newest) setNewest(latest);
-  return { latest, history, before, setBefore, older };
+  if (first) {
+    const saved = newest?.access === access
+      ? newerSettings(newest.page, first)
+      : client.getQueriesData<Page>({ queryKey }).reduce(
+          (known, [, page]) => page ? newerSettings(known, page) : known, first,
+        );
+    const latest = history && history !== first ? newerSettings(saved, history) : saved;
+    if (newest?.page !== latest || newest.access !== access) setNewest({ access, page: latest });
+  } else if (newest && denied) {
+    // Keep the same owner's editor mounted during revalidation, never after denial.
+    setNewest(undefined);
+    setBefore(null);
+  }
+  return { query, ownerKey, onDenied, access, ready: !!first, latest: newest?.page, history, before, setBefore, older };
 }
 
 export function SettingsHistory({ pages, data, draft, disabled, onLoad }: {

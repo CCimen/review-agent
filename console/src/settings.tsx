@@ -40,19 +40,12 @@ import {
   advancedGroups, changes, disableDocumentation, numericFields,
   type NumericField, type Page, type Revision, type Settings, type SettingsDraft,
 } from "./settingsFields";
-import { SettingsChanges, SettingsHistory, useSettingsHistory, useSettingsKey } from "./settingsHistory";
+import { SettingsChanges, SettingsHistory, useSettingsHistory } from "./settingsHistory";
 
 type ModelPage = components["schemas"]["ProviderModelPage"];
 
 export function SettingsPage() {
-  const query = useQuery({
-    queryKey: useSettingsKey(),
-    networkMode: "always",
-    refetchOnReconnect: true,
-    refetchInterval: false,
-    refetchOnWindowFocus: false,
-    queryFn: ({ signal }) => read<Page>("/api/settings", signal),
-  });
+  const pages = useSettingsHistory();
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
@@ -68,16 +61,26 @@ export function SettingsPage() {
       <Collapsible trigger="Email delivery (SMTP)" defaultIsOpen={false}>
         <EmailDelivery />
       </Collapsible>
-      <Freshness query={query} interval={false} />
-      {query.data && (
-        <SettingsEditor
-          data={query.data}
-          reload={async () => {
-            const result = await query.refetch({ throwOnError: true });
-            if (!result.data) throw new Error("Could not reload settings.");
-            return result.data;
-          }}
+      {pages.query.error instanceof APIError && pages.query.error.status === 403 ? (
+        <Banner
+          status="error"
+          title="Settings access denied"
+          description="Review settings are hidden. Check your access and try again."
+          endContent={
+            <Button
+              label="Retry"
+              ref={button => {
+                if (button && document.activeElement === document.body) button.focus();
+              }}
+              onClick={() => void pages.query.refetch()}
+            />
+          }
         />
+      ) : (
+        <Freshness query={pages.query} interval={false} showingData={!!pages.latest} />
+      )}
+      {pages.latest && (
+        <SettingsEditor data={pages.latest} pages={pages} />
       )}
     </>
   );
@@ -108,15 +111,13 @@ function SettingsGroup({
 }
 
 function SettingsEditor({
-  data: firstPage,
-  reload,
+  data,
+  pages,
 }: {
   data: Page;
-  reload: () => Promise<Page>;
+  pages: ReturnType<typeof useSettingsHistory>;
 }) {
   const client = useQueryClient();
-  const pages = useSettingsHistory(firstPage);
-  const data = pages.latest;
   const { compact, ref } = useTableLayout(760);
   const policyStatus = (revision: number | null) =>
     (revision ?? 0) === data.revision ? "Current at startup" : "Older settings loaded";
@@ -153,14 +154,29 @@ function SettingsEditor({
               ? `Settings edited after loading revision ${restored.id}`
               : `Settings restored from revision ${restored.id}`,
       }),
-    onSuccess: (revision) => {
-      apply({ ...data, settings: revision.settings, revision: revision.id });
-      void client.invalidateQueries({ queryKey: ["deployment-settings"] });
+    // A denial applies to the access revision used to submit this request.
+    onMutate: () => pages.onDenied,
+    onError: (error: Error, _, deny) => deny?.(error),
+    onSuccess: async (revision) => {
+      const saved = { settings: revision.settings, revision: revision.id };
+      apply(data.revision > revision.id ? data : { ...data, ...saved });
+      // Invalidation alone would join an initial read started before this save.
+      const queryKey = pages.ownerKey;
+      await client.cancelQueries({ queryKey });
+      client.setQueriesData<Page>(
+        { queryKey, type: "active", predicate: page => page.state.status === "success" },
+        page => page && page.revision < revision.id ? { ...page, ...saved } : undefined,
+      );
+      void client.invalidateQueries({ queryKey });
     },
   });
   const refresh = useMutation({
     networkMode: "always",
-    mutationFn: reload,
+    mutationFn: async () => {
+      const result = await pages.query.refetch({ throwOnError: true });
+      if (!result.data) throw new Error("Could not reload settings.");
+      return result.data;
+    },
     onSuccess: (saved) => {
       apply(saved);
       save.reset();
@@ -204,7 +220,7 @@ function SettingsEditor({
   }
   const canSave =
     dirty && !!draft.model.trim() && !Object.values(draft).includes(null) &&
-    !pending && !conflict;
+    pages.ready && !pending && !conflict;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
@@ -453,6 +469,26 @@ function SettingsEditor({
           </HStack>
         </VStack>
       </Form>
+      {pages.ready && serviceStarts()}
+      {pages.ready && (
+        <SettingsHistory
+          key={pages.access}
+          pages={pages}
+          data={original.revision > data.revision ? original : data}
+          draft={dirty ? draft : undefined}
+          disabled={pending || save.isError}
+          onLoad={(saved, target) => {
+            setOriginal(saved);
+            setDraft(target.settings);
+            setRestored({ ...target });
+          }}
+        />
+      )}
+    </>
+  );
+
+  function serviceStarts() {
+    return (
       <VStack gap={4} as="section" ref={ref}>
         <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
           <Heading level={2}>Settings loaded by services</Heading>
@@ -518,17 +554,6 @@ function SettingsEditor({
           )}
         </VStack>
       </VStack>
-      <SettingsHistory
-        pages={pages}
-        data={original.revision > data.revision ? original : data}
-        draft={dirty ? draft : undefined}
-        disabled={pending || save.isError}
-        onLoad={(saved, target) => {
-          setOriginal(saved);
-          setDraft(target.settings);
-          setRestored({ ...target });
-        }}
-      />
-    </>
-  );
+    );
+  }
 }

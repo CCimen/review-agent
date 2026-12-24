@@ -16,6 +16,7 @@ import {
   createPath,
   parsePath,
   useLocation,
+  useMatch,
   useNavigate,
 } from "react-router-dom";
 import type { Account, Team, TeamPage } from "./api";
@@ -133,6 +134,10 @@ export function ScopeProvider({
     (selected.error instanceof APIError &&
       [401, 403, 404, 422].includes(selected.error.status));
   const key = `${identity}:${teamId ?? "all"}:${selected.data?.role ?? ""}`;
+  // Only an explicit team switch can discard the same owner's settings draft.
+  const pageKey = useMatch("/settings") && current.role === "owner"
+    ? `settings:${current.id}:${requestedTeamId ?? "all"}`
+    : key;
   useEffect(() => {
     // Cancel requests as well as discarding results after an access revision changes.
     const predicate = (query: { queryKey: readonly unknown[] }) =>
@@ -219,7 +224,7 @@ export function ScopeProvider({
           </Center>
         </main>
       ) : (
-        <div key={key}>{children}</div>
+        <div key={pageKey}>{children}</div>
       )}
     </ScopeContext>
   );

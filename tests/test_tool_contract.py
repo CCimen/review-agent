@@ -24,6 +24,7 @@ import review_agent  # noqa: E402
 from review_agent import capacity  # noqa: E402
 from review_agent.review import (  # noqa: E402
     contract as review_contract,
+    diff_cache,
     runs as review_runs,
     source_initialization as review_source_initialization,
     tool_runtime as review_tool_runtime,
@@ -106,7 +107,7 @@ WINDOW = ModelWindow(
 
 class ToolContractTests(unittest.TestCase):
     def setUp(self) -> None:
-        cache_patch = patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache())
+        cache_patch = patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache())
         cache_patch.start()
         self.addCleanup(cache_patch.stop)
         # The execution admitted for the lease these tests' sessions carry.
@@ -1033,7 +1034,7 @@ class ToolContractTests(unittest.TestCase):
             )
             with (
                 self.subTest(state=state),
-                patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
+                patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
                 patch.object(
                     source_tools, "gateway_source_session", return_value=source
                 ),
@@ -1100,7 +1101,7 @@ class ToolContractTests(unittest.TestCase):
             index = SimpleNamespace(files=[], index_state=index_state)
             with (
                 self.subTest(index_state=index_state, registered=item is not None),
-                patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
+                patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
                 patch.object(source_tools, "_validate_diff_fill"),
                 patch.object(
                     source_tools,
@@ -1133,7 +1134,7 @@ class ToolContractTests(unittest.TestCase):
                         path="missing.py",
                         max_chars=10_000,
                         start_char=0,
-                        key=source_tools.DiffSnapshotKey(self.repository, 1, 41, 7, 3, "a" * 40, "b" * 40, 1),
+                        key=diff_cache.DiffSnapshotKey(self.repository, 1, 41, 7, 3, "a" * 40, "b" * 40, 1),
                     )
                 )
 
@@ -1441,6 +1442,8 @@ class ToolContractTests(unittest.TestCase):
         self.assertIn("do not put fingerprints in the visible review body", result["instruction"])
 
     def test_delivery_retries_a_recoverable_changed_path_coverage_gap(self) -> None:
+        key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
+        diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
         runtime = self._runtime()
         source = SimpleNamespace(
             run_id=41,
@@ -1499,6 +1502,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result["changed_paths_registered"], 2)
         self.assertEqual(result["changed_paths_with_complete_diff"], 1)
         self.assertEqual(result["changed_paths_unseen"], 1)
+        self.assertIsNotNone(diff_cache.snapshots.get(key, "patches"))
         self.assertIn("diff_state unseen", result["next_action"])
         self.assertIn("review_agent_pr_files", result["next_action"])
         self.assertIn("review_agent_pr_diff", result["next_action"])
@@ -1524,6 +1528,8 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(deliver_tool._recoverable_diff_gap(coverage), 0)
 
     def test_delivery_publishes_after_one_coverage_recovery_attempt(self) -> None:
+        key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
+        diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
         runtime = self._runtime()
         source = SimpleNamespace(
             run_id=41,
@@ -1596,6 +1602,7 @@ class ToolContractTests(unittest.TestCase):
 
         self.assertEqual(result["stage"], "queued_for_publication")
         self.assertEqual(result["publication_id"], 81)
+        self.assertIsNone(diff_cache.snapshots.get(key, "patches"))
         summarize.assert_not_called()
         prepare.assert_called_once()
         self.assertEqual(prepare.call_args.kwargs["review_job_id"], 7)

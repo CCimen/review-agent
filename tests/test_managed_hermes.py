@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import unittest
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from review_agent.hermes import (
     window as hermes_window,
 )
 from review_agent.review import tool_runtime as review_tool_runtime
+from review_agent.review import diff_cache
 from review_agent.domain.model_execution import ModelWindow
 from review_agent.review import contract as review_contract
 from review_agent.hermes.control import MANAGED_REVIEW_PATH
@@ -308,11 +310,22 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(remote.call_count, 1)
 
     async def test_rejected_native_handler_releases_execution_reservation(self) -> None:
+        cache = diff_cache.ReviewDiffCache()
+        self.enterContext(patch.object(diff_cache, "snapshots", cache))
+        key = diff_cache.DiffSnapshotKey(
+            "example/project", 1, 41, self.session.job_id, self.session.lease_generation,
+            "a" * 40, "b" * 40, 1,
+        )
+        successor = replace(key, lease_generation=self.session.lease_generation + 1)
+        for lease_key in (key, successor):
+            cache.put(lease_key, "rendered", diff_cache.DiffSnapshot(None))
         self.reject_handler = True
         response = await self.client.post(
             MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
         )
         self.assertEqual(response.status, 400)
+        self.assertIsNone(cache.get(key, "rendered"))
+        self.assertIsNotNone(cache.get(successor, "rendered"))
         with self.fixture.runtime.transaction() as connection:
             self.assertEqual(self.fixture.shared_reservations(connection), 0)
 

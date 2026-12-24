@@ -713,6 +713,10 @@ class ReviewGitHubGateway:
         self._comparison_lock = Lock()
         self._graph_policy = graph_policy
 
+    def expire_idle_sources(self) -> None:
+        self._file_cache.expire_idle()
+        self._comparisons.expire_idle()
+
     def authorize_review_delivery(
         self,
         *,
@@ -850,21 +854,24 @@ class ReviewGitHubGateway:
 
         return self._provider_feedback(command.provider_repository_id, operation)
 
+    @staticmethod
+    def _current_large_pull(scope: review_runs.ReviewRunScope, pull: ReviewPullSource) -> bool:
+        payload = pull.payload
+        return (
+            changed_files.GITHUB_PR_FILES_LIMIT < payload["changed_files"] <= git_snapshot.MAX_FILES
+            and payload["state"] == "open" and payload["base"]["sha"] == scope.base_sha
+            and payload["head"]["sha"] == scope.head_sha
+        )
+
     def _large_diff(
         self, github: GitHubReadClient, scope: review_runs.ReviewRunScope, *, deadline: float,
     ) -> bytes:
         # Even a cache hit passes through installation, run and lease checks.
-        key = ReviewComparisonKey(scope.run.id, scope.provider_repository_id,
-                                  scope.repository, scope.base_sha, scope.head_sha)
+        key = ReviewComparisonKey.from_scope(scope)
         cached = self._comparisons.get(key)
         if cached is not None:
             return cached
-        pull = read_review_pull(github, scope).payload
-        if (
-            pull["state"] != "open" or pull["base"]["sha"] != scope.base_sha
-            or pull["head"]["sha"] != scope.head_sha
-            or not changed_files.GITHUB_PR_FILES_LIMIT < pull["changed_files"] <= git_snapshot.MAX_FILES
-        ):
+        if not self._current_large_pull(scope, read_review_pull(github, scope)):
             raise GitHubGatewayRejected("large_diff_unavailable")
         # No DB connection is held while downloading. Coalesce simultaneous
         # misses for the same run and keep scratch space bounded across teams.
@@ -1019,6 +1026,10 @@ class ReviewGitHubGateway:
             job_id=request.job_id,
             lease_generation=request.lease_generation,
         )
+        if isinstance(result, ReviewPullSource) and self._current_large_pull(scope, result):
+            # Workers also check the live pull on local diff hits. Keep this
+            # comparison warm for the next part without another provider call.
+            self._comparisons.get(ReviewComparisonKey.from_scope(scope))
         if request.operation in {"documentation_comparison", "documentation_file"}:
             try:
                 with self._postgres.transaction() as connection:

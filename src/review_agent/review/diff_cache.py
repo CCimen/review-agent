@@ -8,7 +8,7 @@ immutable text across leases of the same run. The application owns coverage.
 from __future__ import annotations
 
 from collections import OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 import logging
 import sys
@@ -61,6 +61,25 @@ class ReviewDiffCache:
         self._evicted: deque[int] = deque(maxlen=max_entries)
         self._bytes = 0
         self._lock = Lock()
+
+    def release_lease(self, job_id: int, lease_generation: int) -> None:
+        """Drop only one finished execution's private reads, keeping shared Git blocks."""
+        self._release(lambda key: key.job_id == job_id and key.lease_generation == lease_generation)
+
+    def release_run(self, run_id: int) -> None:
+        """A frozen publication no longer needs local source snapshots."""
+        self._release(lambda key: key.run_id == run_id)
+
+    def _release(self, matches: Callable[[DiffSnapshotKey], bool]) -> None:
+        # Keep references until we leave the lock. Dropping thousands of blocks
+        # can take longer than scanning the bounded list of keys.
+        released: list[DiffSnapshot] = []
+        with self._lock:
+            for entry in list(self._entries):
+                if matches(entry[0]):
+                    snapshot, charge = self._entries.pop(entry)
+                    self._bytes -= charge
+                    released.append(snapshot)
 
     def get(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"]) -> DiffSnapshot | None:
         with self._lock:
@@ -120,3 +139,6 @@ class ReviewDiffCache:
                     self._evicted.append(old_key.run_id)
             self._entries[cache_key] = (value, charge)
             self._bytes += charge
+
+
+snapshots = ReviewDiffCache()

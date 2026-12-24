@@ -6,7 +6,7 @@ from dataclasses import replace
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
@@ -216,6 +216,24 @@ class ReviewSourceFilePageTests(unittest.TestCase):
                         max_lines=1, max_chars=100, cache=cache,
                     )
                 self.assertEqual(github.request_json.call_count, 6 if max_bytes == 1 else 4)
+
+    def test_idle_sources_expire_without_evicting_recent_reads(self) -> None:
+        cache = source.ReviewFileCache(max_bytes=4)
+        active = source.ReviewFileKey(1, "a" * 40, "a.py")
+        idle = source.ReviewComparisonKey(41, 1, "example/project", "a" * 40, "b" * 40)
+        with patch.object(source, "monotonic", return_value=0) as clock:
+            cache.put(active, b"aa")
+            cache.put(idle, b"bb")
+            clock.return_value = 800
+            self.assertEqual(cache.get(active), b"aa")
+            clock.return_value = 901
+            cache.expire_idle()
+            # Check retained bytes before a lookup could lazily expire the entry.
+            self.assertEqual(cache._bytes, 2)
+            self.assertIsNone(cache.get(idle))
+            self.assertEqual(cache.get(active), b"aa")
+            clock.return_value += 900
+            self.assertIsNone(cache.get(active))
 
     def test_raw_file_within_the_gateway_memory_budget_is_pageable(self) -> None:
         github = Mock()

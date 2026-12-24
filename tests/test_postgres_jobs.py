@@ -24,6 +24,7 @@ from review_agent.domain import failure_codes  # noqa: E402
 from review_agent.operations import inspection  # noqa: E402
 from review_agent.review import (  # noqa: E402
     contract as review_contract,
+    diff_cache,
     parts as review_parts,
     runs as review_runs,
     source_initialization as review_source_initialization,
@@ -1799,7 +1800,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             patch.object(source_tools, "gateway_source_session", return_value=bind()) as gateway,
             patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
             patch.object(tool_runtime, "postgres_runtime", return_value=self.runtime),
-            patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
+            patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
         ):
             read(3 * size)
             self.assertEqual(truncated()[0]["resume_start_char"], 0)

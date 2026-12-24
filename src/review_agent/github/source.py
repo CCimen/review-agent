@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections import OrderedDict
 from threading import Lock
+from time import monotonic
 import base64
 import binascii
 import hashlib
@@ -28,6 +29,7 @@ _GITHUB_RAW_FILE_MAX_BYTES = 2_000_000
 # budget, separate from concurrent request allocations. Entry count bounds keys.
 _FILE_CACHE_MAX_BYTES = 2 * _GITHUB_RAW_FILE_MAX_BYTES
 _FILE_CACHE_MAX_ENTRIES = 32
+_FILE_CACHE_IDLE_SECONDS = 15 * 60
 
 
 # A patch built for an added file GitHub sent without one: whole UTF-8 files
@@ -116,12 +118,16 @@ class ReviewComparisonKey:
     base_sha: str
     head_sha: str
 
+    @classmethod
+    def from_scope(cls, scope: ReviewRunScope) -> "ReviewComparisonKey":
+        return cls(scope.run.id, scope.provider_repository_id, scope.repository, scope.base_sha, scope.head_sha)
+
 
 class ReviewFileCache:
     """Process-local immutable bytes shared by concurrent gateway requests.
 
     Every access still requires fresh gateway authority and token checks.
-    Eviction or process exit releases entries; misses may fetch concurrently.
+    Idle or displaced entries are released. Misses may fetch concurrently.
     """
 
     def __init__(
@@ -133,15 +139,36 @@ class ReviewFileCache:
         self._max_bytes = max_bytes
         self._max_entries = max_entries
         self._bytes = 0
-        self._entries: OrderedDict[ReviewFileKey | ReviewComparisonKey, bytes] = OrderedDict()
+        self._entries: OrderedDict[ReviewFileKey | ReviewComparisonKey, tuple[bytes, float]] = OrderedDict()
         self._lock = Lock()
 
     def get(self, key: ReviewFileKey | ReviewComparisonKey) -> bytes | None:
         with self._lock:
-            raw = self._entries.get(key)
-            if raw is not None:
-                self._entries.move_to_end(key)
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return None
+            raw, last_read = entry
+            now = monotonic()
+            if now - last_read >= _FILE_CACHE_IDLE_SECONDS:
+                self._bytes -= len(raw)
+                return None
+            self._entries[key] = (raw, now)
             return raw
+
+    def expire_idle(self) -> None:
+        # Called by the server's accept loop. Skip busy caches until the next sweep.
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            cutoff = monotonic() - _FILE_CACHE_IDLE_SECONDS
+            while self._entries:
+                _, last_read = next(iter(self._entries.values()))
+                if last_read > cutoff:
+                    break
+                _, (raw, _) = self._entries.popitem(last=False)
+                self._bytes -= len(raw)
+        finally:
+            self._lock.release()
 
     def put(self, key: ReviewFileKey | ReviewComparisonKey, raw: bytes) -> None:
         if len(raw) > self._max_bytes:
@@ -149,11 +176,11 @@ class ReviewFileCache:
         with self._lock:
             previous = self._entries.pop(key, None)
             if previous is not None:
-                self._bytes -= len(previous)
-            self._entries[key] = raw
+                self._bytes -= len(previous[0])
+            self._entries[key] = (raw, monotonic())
             self._bytes += len(raw)
             while self._bytes > self._max_bytes or len(self._entries) > self._max_entries:
-                _, evicted = self._entries.popitem(last=False)
+                _, (evicted, _) = self._entries.popitem(last=False)
                 self._bytes -= len(evicted)
 
 

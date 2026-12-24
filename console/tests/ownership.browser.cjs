@@ -383,8 +383,14 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   // A rejected retry cannot settle the original assignment.
   owner = null;
   dropAssignment = true;
+  await page.route("**/api/teams?search=&after_id=0", route => route.fulfill({ json: {
+    items: [{ ...team, name: "Billing", repository_count: owner === 7 ? 1 : 0 },
+      { ...team, id: 8, name: "Sales", repository_count: 0 }], total: 2,
+  } }));
   await page.goto("/teams?assign_repository=41");
-  await press(assign);
+  const empty = page.getByText("No team owns a repository yet");
+  await empty.waitFor();
+  await press(assign.first());
   await form.getByText(/Move org\/updated and its history to Billing/).waitFor();
   const pending = page.waitForRequest(r => r.method() === "PUT");
   await press(submit);
@@ -400,12 +406,20 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   assert(await submit.isDisabled());
   assert(await form.getByText("Could not confirm the assignment").isVisible());
   await form.evaluate(node => node.requestSubmit());
+  if (touch) {
+    await press(assign.last());
+    await page.getByText("The earlier move to Billing may still complete.").waitFor();
+  }
   owner = 7;
   repository = "org/confirmed";
   await press(refresh);
   await page.getByText("org/confirmed now belongs to Billing", { exact: true }).waitFor();
   await form.waitFor({ state: "hidden" });
   await page.waitForURL(url => !url.searchParams.has("assign_repository"));
+  const billing = page.getByRole("row").filter({ hasText: "Billing" });
+  // The receipt must refresh counts before the ten-second poll.
+  await billing.getByText(touch ? /1 repository/ : /^1$/).waitFor({ timeout: 3000 });
+  assert(!(await empty.isVisible()));
   assert.deepEqual(writes.slice(7), [payload("v2"), payload("v2")]);
   await page.close();
 };

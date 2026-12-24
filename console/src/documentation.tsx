@@ -22,7 +22,7 @@ import {
 } from "@astryxdesign/core/Table";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import documentationStarter from "../../examples/repository-context/.review-agent/documentation.toml?raw";
@@ -282,6 +282,19 @@ function DeploymentPaused({ enabled }: { enabled: boolean }) {
     />
   ) : null;
 }
+function refreshPolicyLists(client: QueryClient) {
+  return Promise.all([
+    "team-documentation",
+    "repository-documentation",
+    "team-repositories",
+    "repositories",
+    "teams",
+    "team",
+    "audit",
+    "me",
+  ].map((key) => client.invalidateQueries({ queryKey: [key] })));
+}
+
 function usePolicyRefresh() {
   const client = useQueryClient();
   return (completed?: OwnershipPreview) =>
@@ -293,16 +306,7 @@ function usePolicyRefresh() {
         predicate: ({ queryKey: [, repo, team] }) =>
           !completed || repo !== completed.repository_id || team !== completed.destination_team_id,
       }),
-      ...[
-        "team-documentation",
-        "repository-documentation",
-        "team-repositories",
-        "repositories",
-        "teams",
-        "team",
-        "audit",
-        "me",
-      ].map((key) => client.invalidateQueries({ queryKey: [key] })),
+      refreshPolicyLists(client),
     ]);
 }
 
@@ -1187,6 +1191,11 @@ export function RecheckMove({
   const verified = !pending && query.isSuccess && query.fetchStatus === "idle" &&
     matchesAssignment(preview, repositoryId, destinationTeamId);
   const confirmed = verified && preview.previous_team_id === destinationTeamId;
+  const client = useQueryClient();
+  // A lost write can commit after the lists loaded. Do not restart ownership checks.
+  useEffect(() => {
+    if (confirmed && uncertain) void refreshPolicyLists(client);
+  }, [client, confirmed, uncertain]);
   useEffect(() => {
     if (confirmed) onConfirmed?.();
   }, [confirmed, onConfirmed]);

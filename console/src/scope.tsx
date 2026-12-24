@@ -184,10 +184,12 @@ export function ScopeProvider({
     if (from && from !== entry && navigation === "PUSH" && directoryReturns.current.get(from) !== routeTeamId)
       directoryReturns.current.delete(from);
   }, [entry, navigation, routeTeamId]);
+  // A missing workspace invalidates list data, not an admin's create draft.
+  const directoryPage = isAdmin(current.role) ? selection : directoryKey;
   // Only an explicit team switch can discard the same owner's settings draft.
   const pageKey = useMatch("/settings") && current.role === "owner"
     ? `settings:${current.id}:${requestedTeamId ?? "all"}`
-    : directory ? directoryKey : key;
+    : directory ? directoryPage : key;
   useEffect(() => {
     // Cancel requests as well as discarding results after an access revision changes.
     const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) => {

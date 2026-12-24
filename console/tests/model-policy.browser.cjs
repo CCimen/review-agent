@@ -1470,11 +1470,28 @@ async function verify(browser, width) {
   await page.evaluate(() => window.expireRead());
   await click(btn("Retry"));
   await btn("Edit details").waitFor();
-  await page.goto("/teams");
+  // A missing selected team refreshes the list without discarding a new draft.
+  const directory = "**/api/teams?search=*";
+  const missingTeam = Promise.withResolvers();
+  await page.route("**/api/teams/999", r => missingTeam.promise.then(() => r.fulfill({ status: 404, json: {} })));
+  await page.goto("/teams?team_id=999");
+  await page.getByRole("link", { name: team.name, exact: true }).waitFor();
   await click(btn("Create team"));
-  await page.route("**/api/teams", route => route.request().method() === "POST"
-    ? route.fulfill({ status: 409, json: { detail: duplicate } }) : route.fallback());
+  let submissions = 0;
+  await page.route("**/api/teams", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    submissions++;
+    return route.fulfill({ status: 409, json: { detail: duplicate } });
+  });
   await teamName.fill("Taken");
+  await description.fill("Billing");
+  await page.route(directory, r => r.fulfill({ json: { items: [], total: 0 } }), { times: 1 });
+  missingTeam.resolve();
+  await page.getByText("No teams yet", { exact: true }).waitFor();
+  await page.keyboard.type(" automation");
+  assert.equal(await teamName.inputValue(), "Taken");
+  assert.equal(await description.inputValue(), "Billing automation");
+  assert.equal(submissions, 0);
   await click(btn("Create team"));
   await page.getByText(duplicate, { exact: true }).waitFor();
   await teamName.fill("Available");
@@ -1486,7 +1503,6 @@ async function verify(browser, width) {
   const teamHeading = page.getByRole("heading", { name: team.name, level: 1, exact: true });
   const remaining = { ...team, id: 2, name: "Other workspace", role: "viewer" };
   const otherLink = page.getByRole("link", { name: remaining.name, exact: true });
-  const directory = "**/api/teams?search=*";
   const focused = el => el.evaluate(node => node === document.activeElement);
   const teamsHeading = page.getByRole("heading", { name: "Teams", level: 1, exact: true });
 
@@ -1597,6 +1613,23 @@ async function verify(browser, width) {
   await page.getByText("No matching teams", { exact: true }).waitFor();
   assert(await focused(teamsHeading));
 
+  // Search can start before an evicted list has any row to restore.
+  await page.goForward();
+  await teamHeading.waitFor();
+  const firstResults = Promise.withResolvers();
+  await page.route(directory, r => firstResults.promise.then(() =>
+    r.fulfill({ json: { items: [team], total: 1 } })), { times: 1 });
+  await page.goBack();
+  const findTeam = page.getByRole("combobox", { name: "Find a team", exact: true });
+  await findTeam.focus();
+  assert.equal(await teamLink.count(), 0);
+  firstResults.resolve();
+  await teamLink.waitFor();
+  assert(await focused(findTeam));
+  await page.keyboard.press("End");
+  await page.keyboard.type("X");
+  assert.equal(await findTeam.inputValue(), team.name + "X");
+
   // A member can start using the directory before their only workspace loads.
   const workspace = Promise.withResolvers();
   let directoryReads = 0;
@@ -1700,12 +1733,9 @@ async function verify(browser, width) {
   await page.goForward();
   await teamHeading.waitFor();
   const removeWhileTyping = await returnToStaleList();
-  const findTeam = page.getByRole("combobox", { name: "Find a team", exact: true });
   await findTeam.focus();
   await removeWhileTyping();
   assert(await focused(findTeam));
-  await page.keyboard.type("Other");
-  assert.equal(await findTeam.inputValue(), "Other");
 
   // A single workspace resolving on the detail page adds team_id on Back.
   const sole = Promise.withResolvers();

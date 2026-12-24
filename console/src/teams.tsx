@@ -473,7 +473,7 @@ function usePageMoves(tracker: MoveTracker, key: string) {
 
 export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
   const scope = useScope();
-  const { view, interruptedMoves } = usePageMoves(tracker, scope.key);
+  const { view, interruptedMoves } = usePageMoves(tracker, `${scope.directoryKey}:${scope.team?.role ?? ""}`);
   const recheck = interruptedMoves?.rechecks[0];
   const location = useLocation();
   const restored = useRef<typeof location | null>(null);

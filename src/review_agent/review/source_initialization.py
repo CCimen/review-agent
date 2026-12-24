@@ -222,9 +222,18 @@ def initialize_review(
 
     file_index = persisted.file_index
     files: list[JsonObject] | None = None
-    if not file_index.registration_complete and phase in {
-        "fetching_pr",
-        "collecting_diff",
+    # Once planning is over, another listing cannot extend a capped inventory.
+    # A shorter pass can still recover. Neither case proves complete coverage.
+    reported_count = file_index.changed_files_reported
+    capped = (
+        phase == "collecting_diff"
+        and file_index.changed_files_registered == changed_files.GITHUB_PR_FILES_LIMIT
+        and reported_count is not None
+        and reported_count > file_index.changed_files_registered
+        and pull.get("changed_files") == reported_count
+    )
+    if not file_index.registration_complete and not capped and phase in {
+        "fetching_pr", "collecting_diff",
     }:
         files = load_changed_files(source)
         try:
@@ -239,7 +248,7 @@ def initialize_review(
             changed_files_reported=changed_files_reported,
         )
     else:
-        changed_files_reported = file_index.changed_files_reported or 0
+        changed_files_reported = reported_count or 0
 
     if phase == "fetching_pr":
         # A split releases the calling session's lease, so nothing may follow it.

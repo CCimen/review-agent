@@ -1870,8 +1870,10 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
         self.assertEqual(
             review_parts.load_report(self.runtime, run_id=run_id, part=1),
-            {"findings": [], "notes": ["note from part 1"]},
+            (2, {"findings": [], "notes": ["note from part 1"]}),
         )
+        with self.assertRaisesRegex(review_parts.ReviewPartError, "no report"):
+            review_parts.load_report(self.runtime, run_id=run_id, part=3)
         review_parts.confirm_report_read(
             self.runtime, run_id=run_id, lease=final_lease, part=1
         )

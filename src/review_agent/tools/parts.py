@@ -238,16 +238,8 @@ def review_part_report(args: dict[str, Any], **context: Any) -> str:
             raise ToolInputError("part must be a positive integer")
         runtime = postgres_runtime()
         run_id = ReviewRunId(source.run_id)
-        response = output_json(
-            _report_payload(
-                source.run_id,
-                raw_part,
-                review_parts.planned_parts(runtime, run_id=run_id),
-                review_parts.load_report(
-                    runtime, run_id=run_id, part=raw_part
-                ),
-            )
-        )
+        count, report = review_parts.load_report(runtime, run_id=run_id, part=raw_part)
+        response = output_json(_report_payload(source.run_id, raw_part, count, report))
         if len(response) > capacity.current().result_max_chars:
             return error_output("part report exceeded the configured result_max_chars")
         # The receipt covers only a report this response actually carries.

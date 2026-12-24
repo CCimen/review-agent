@@ -157,6 +157,22 @@ def store_report(
         raise ReviewPartError("this part has already reported")
 
 
+def report(
+    connection: psycopg.Connection[TupleRow], *, run_id: ReviewRunId, part: int
+) -> JsonObject:
+    """Fetch only the requested payload when reconciling one part at a time."""
+    row = connection.execute(
+        """
+        SELECT report FROM review_agent.review_parts
+        WHERE review_run_id = %s AND part = %s AND report IS NOT NULL
+        """,
+        (run_id, part),
+    ).fetchone()
+    if row is None:
+        raise ReviewPartError("this review has no report for that part")
+    return cast(JsonObject, row[0])
+
+
 def reports(
     connection: psycopg.Connection[TupleRow], *, run_id: ReviewRunId
 ) -> tuple[PartReport, ...]:

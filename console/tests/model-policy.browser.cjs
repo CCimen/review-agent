@@ -663,10 +663,10 @@ async function verify(browser, width) {
       timer.abort(new DOMException("Deadline", "TimeoutError"));
     };
   });
-  const stalled = touch ? "**/api/me" : "**/api/teams/1";
+  const stalledReadUrl = touch ? "**/api/me" : "**/api/teams/1";
   await page.route("**/api/teams/1", route => route.fulfill({ json: team }));
-  await page.route(stalled, () => {}, { times: 1 });
-  const loading = page.waitForRequest(stalled);
+  await page.route(stalledReadUrl, () => {}, { times: 1 });
+  const loading = page.waitForRequest(stalledReadUrl);
   await page.goto(teamUrl);
   await loading;
   await page.evaluate(() => window.expireRead());

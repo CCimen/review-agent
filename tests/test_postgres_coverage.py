@@ -10,10 +10,11 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import psycopg
 
@@ -41,6 +42,7 @@ from review_agent.domain.review import (  # noqa: E402
 from review_agent.github.client import GitHubReadError
 from review_agent.github.source import ReviewSourceBytes, read_review_file_page
 from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
+from review_agent.postgres import jobs  # noqa: E402
 from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
 from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
 from review_agent.postgres.migrations import runner  # noqa: E402
@@ -392,6 +394,21 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
+    def test_delivery_retry_after_database_timeout_still_requests_unseen_diffs(self) -> None:
+        run_id, _, source = self.run_reaching(ReviewPhase.REVIEWING)
+        with (
+            patch.object(deliver_tool, "gateway_source_session", return_value=source),
+            patch.object(deliver_tool, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+            patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
+        ):
+            with patch.object(review_runs, "summarize_coverage", side_effect=psycopg.errors.QueryCanceled()):
+                busy = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            retried = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+        self.assertTrue(busy["retryable"])
+        prepare.assert_not_called()
+        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 1))
+
     def test_delivery_after_a_push_supersedes_instead_of_failing_the_run(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING)
         pull["head"] = {"sha": "c" * 40}
@@ -430,22 +447,97 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual((run.status, run.failure_code), (ReviewStatus.FAILED, "pr_not_open"))
 
-    def test_live_inventory_persists_classifications_and_returns_summary(self) -> None:
+    def test_inventory_rechecks_expiry_after_waiting_on_the_job(self) -> None:
         run_id = self.start_run()
+        with self.runtime.transaction() as connection:
+            jobs.enqueue_run(
+                connection, review_run_id=run_id, priority=0, max_attempts=3, active_job_limit=8,
+            )
+            job = jobs.claim_next_job(
+                connection, lease_owner="worker", lease_duration=timedelta(minutes=1),
+                priority_aging_interval=timedelta(minutes=1),
+            )
+            assert job is not None
 
-        summary = review_runs.register_live_changed_files(
-            self.runtime,
-            review_runs.RunSubject(
-                repository="team/coverage",
-                pr_number=21,
-                run_id=run_id,
-            ),
-            files=(
-                {"path": "backend/app.py", "status": "modified"},
-                {"path": ".github/workflows/ci.yml", "status": "added"},
-            ),
-            changed_files_reported=2,
-        )
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.runtime.transaction() as holder:
+                holder.execute("SELECT id FROM review_agent.review_jobs WHERE id = %s FOR UPDATE", (job.id,))
+                result = pool.submit(
+                    review_runs.register_live_changed_files, self.runtime,
+                    review_runs.RunSubject(repository="team/coverage", pr_number=21, run_id=run_id),
+                    lease=jobs.WorkerLeaseSession(job.id, job.lease_generation),
+                    files=({"path": "stale.py", "status": "modified"},), changed_files_reported=1,
+                )
+                deadline = time.monotonic() + 5
+                while not holder.execute(
+                    "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+                ).fetchone():
+                    if result.done() or time.monotonic() > deadline:
+                        self.fail("registration did not wait for the job")
+                    time.sleep(0.01)
+                # Same generation, expired between the start of the wait and its release.
+                holder.execute(
+                    "UPDATE review_agent.review_jobs SET lease_expires_at = statement_timestamp() WHERE id = %s",
+                    (job.id,),
+                )
+            with self.assertRaises(jobs.ReviewJobLeaseLost):
+                result.result(timeout=5)
+        self.assertEqual(review_runs.summarize_coverage(self.runtime, run_id).changed_files_registered, 0)
+
+    def test_only_the_current_worker_can_register_the_live_inventory(self) -> None:
+        run_id = self.start_run()
+        subject = review_runs.RunSubject(repository="team/coverage", pr_number=21, run_id=run_id)
+        with self.runtime.transaction() as connection:
+            jobs.enqueue_run(
+                connection, review_run_id=run_id, priority=0, max_attempts=3, active_job_limit=8,
+            )
+
+            def claim(owner: str) -> jobs.WorkerLeaseSession:
+                job = jobs.claim_next_job(
+                    connection, lease_owner=owner, lease_duration=timedelta(minutes=1),
+                    priority_aging_interval=timedelta(minutes=1),
+                )
+                assert job is not None
+                return jobs.WorkerLeaseSession(job.id, job.lease_generation)
+
+            old = claim("first")
+            jobs.requeue_unstarted_job(
+                connection, job_id=old.job_id, lease_owner="first", lease_generation=old.lease_generation,
+            )
+            current = claim("second")
+
+        with self.assertRaises(jobs.ReviewJobLeaseLost):
+            review_runs.register_live_changed_files(
+                self.runtime, subject, lease=old,
+                files=({"path": "stale.py", "status": "modified"},), changed_files_reported=1,
+            )
+        self.assertFalse(review_runs.fail_live_run(
+            self.runtime, subject, lease=old, failure_code="review_failed",
+        ))
+
+        def check_job_lock(*_args: object, **_kwargs: object) -> object:
+            # Try to take over at the exact write, without timing a thread.
+            with self.assertRaises(psycopg.errors.LockNotAvailable), psycopg.connect(DSN) as probe:
+                probe.execute(
+                    "SELECT id FROM review_agent.review_jobs WHERE id = %s FOR UPDATE NOWAIT",
+                    (current.job_id,),
+                )
+            return DEFAULT
+
+        with patch.object(
+            postgres_coverage, "insert_changed_files",
+            wraps=postgres_coverage.insert_changed_files, side_effect=check_job_lock,
+        ):
+            summary = review_runs.register_live_changed_files(
+                self.runtime,
+                subject,
+                lease=current,
+                files=(
+                    {"path": "backend/app.py", "status": "modified"},
+                    {"path": ".github/workflows/ci.yml", "status": "added"},
+                ),
+                changed_files_reported=2,
+            )
 
         self.assertEqual(summary.changed_files_registered, 2)
         self.assertTrue(summary.registration_complete)
@@ -457,6 +549,15 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             summary.by_review_mode,
             (("configuration", 1), ("normal", 1)),
         )
+
+        with patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime):
+            review_tool_runtime.mark_run_failed(
+                repository=subject.repository, pr_number=subject.pr_number, run_id=int(run_id), lease=current,
+            )
+        with self.runtime.transaction() as connection:
+            run = postgres_review_runs.get_run(connection, run_id)
+            self.assertEqual((run.status, run.failure_code), (ReviewStatus.FAILED, "review_failed"))
+            self.assertEqual(jobs.get_job(connection, current.job_id).status, jobs.ReviewJobStatus.FAILED)
 
     def test_resume_surfaces_unread_diffs_beyond_the_first_sample(self) -> None:
         run_id, _, _ = self.run_reaching(ReviewPhase.REVIEWING, file_count=43, reported=44)

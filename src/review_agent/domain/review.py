@@ -375,25 +375,21 @@ def plan_review_parts(
         if candidate == parts:
             return original
         alternative = filled(candidate)
+
+        # A better prefix can still leave more files out after filling gaps.
+        if len(alternative.unassigned) > len(original.unassigned):
+            return original
         missing = priority.intersection(original.unassigned)
         other_missing = priority.intersection(alternative.unassigned)
-
-        # Filling gaps can give path order more priority files at the same
-        # coverage or better, or more files with the same priority paths.
-        path_order_gain = len(alternative.unassigned) - len(original.unassigned)
-        if (path_order_gain >= 0 and missing < other_missing) or (
-            path_order_gain > 0 and missing == other_missing
-        ):
+        if len(other_missing) >= len(missing):
             return original
-        if (
+
+        # A shorter or tied prefix can catch up only if it keeps every
+        # priority file the filled path-order plan would have covered.
+        if other_missing < missing or (
             assigned_priority(candidate) > assigned
             and sum(map(len, candidate)) >= sum(map(len, parts))
         ):
-            return alternative
-
-        # A shorter or tied prefix can catch up. Only switch if it keeps every
-        # priority file the filled path-order plan would have covered.
-        if path_order_gain <= 0 and other_missing < missing:
             return alternative
         return original
 

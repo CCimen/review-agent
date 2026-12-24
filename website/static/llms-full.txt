@@ -1469,9 +1469,9 @@ larger than the largest part, are together larger than that part
 1. The model's context window sets the size of each part. Files are packed in
    path order. If they need more than twelve parts, the planner also tries
    putting [migration and infrastructure paths](./OPERATIONS.md#split-reviews)
-   first. It switches only when more of those files fit in twelve parts
-   without dropping the total number of files assigned. Then it checks whether
-   smaller files still fit in gaps, keeping every earlier assignment.
+   first. The planner fills gaps in each arrangement with smaller files
+   before comparing them. It switches only if more migration and infrastructure
+   files fit without reducing the total number of assigned files.
 2. Each part runs as its own job and session. A part cannot report while a diff
    assigned to it is unread or only partly read; a diff GitHub cannot provide
    is recorded as unavailable.

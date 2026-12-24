@@ -662,6 +662,12 @@ class GitHubIssueCommentGateway:
             available = remaining - reserved
             hint = split_hints.get(number) if size == page_size else None
             small = 50 if hint == 50 else smaller[size]
+            # On the discovery recheck, one oversized quarter would cost
+            # four probes plus five reads. Save a probe by reading the newer
+            # half together and splitting the known oversized half directly.
+            if (number < last and hint == quarter_size
+                    and available == chunks_per_page - 1 + quarter_size // smaller[quarter_size]):
+                small = page_size // 2
             # A capped first quarter can take a probe plus five reads.
             # If that cannot fit, pick a divisor of 100 covered by the prefix.
             if number == last and hint is not None and 5 <= hint < 25 and available <= 5:
@@ -671,6 +677,7 @@ class GitHubIssueCommentGateway:
             tail = first + count - 1
             chunks: list[list[IssueComment]] = []
             oversized_probe = None
+            end = tail
             if number == last:
                 # When every read counts, start at the last affordable chunk.
                 # Otherwise probe chunk two, so short windows that need
@@ -689,10 +696,12 @@ class GitHubIssueCommentGateway:
                     # reverse order so changes cannot hide a shifted marker.
                     oversized_probe = probe_number
             for part in range(tail - len(chunks), first - 1, -1):
-                if number == last and part == first and hint is not None and hint < small:
-                    # The first quarter already exceeded the cap. Empty probes
-                    # past the end may have no link to the last real quarter.
-                    chunk, end = None, tail if any(chunks) else first
+                if part == first and hint is not None and hint < small:
+                    # Preserve the last page reported by the newer chunk.
+                    # Only an empty tail probe can lack that boundary.
+                    chunk = None
+                    if number == last:
+                        end = tail if any(chunks) else first
                 elif part == oversized_probe:
                     chunk, end = None, tail
                 else:

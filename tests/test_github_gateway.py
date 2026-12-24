@@ -433,6 +433,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([medium] * 200, 0, [medium] * 79), ([large] * 100, 300, [medium] * 79),
             ([""] * 50 + [large] * 50, 300, [medium] * 79),
             ([""] * 50 + [large] * 50, 300, ["界" * 26_333] * 25),
+            ([""] * 25 + ["界" * 40_000] * 25 + [""] * 50, 0, []),
             ([], 200, ["界" * 27_500] * 24), ([], 700, ["界" * 27_500] * 24),
             ([medium] * 100, 0, ["界" * 27_500] * 24),
             ([medium] * 100, 0, ["界" * 27_500] * 24 + ["x" * 40_000] + [""] * 34),
@@ -465,6 +466,11 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     )
                     self.assertEqual([item.comment_id for item in comments], list(range(len(items), 0, -1)))
                     self.assertLessEqual(opener.open.call_count, 10)
+                    if summary and not tail:
+                        opener.open.reset_mock()
+                        cold = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
+                        self.assertEqual(cold, comments)
+                        self.assertLessEqual(opener.open.call_count, 10)
 
     def test_cold_scan_can_retry_a_tail_with_only_two_or_three_reads_left(self) -> None:
         for prefix, tail in (

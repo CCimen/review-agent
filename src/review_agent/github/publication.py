@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
-from typing import Literal, Protocol, cast
+from typing import Literal, NamedTuple, Protocol, cast
 
 from ..domain.publication import CHECK_OUTPUT_MAX_BYTES, CheckConclusion, CheckRunDelivery
 from ..https import SameOriginHttpsRedirectHandler
@@ -334,15 +334,22 @@ def _review_comment_from_json(value: object) -> PullRequestReviewComment:
     )
 
 
+class _TailSplit(NamedTuple):
+    page: int
+    width: int
+    reads: int
+    measured: bool = False
+
+
 @dataclass(slots=True)
 class CommentPageSizing:
     """Optional scheduling hint between scans of one publication."""
 
-    tail_split: tuple[int, int] | None = None  # Page and rows per request.
+    tail_split: _TailSplit | None = None
 
 
 def _short_tail_width(prefix: int) -> int:
-    return next(width for width in (20, 10, 5) if width <= prefix)
+    return next(width for width in (25, 20, 10, 5) if width <= prefix)
 
 
 class GitHubIssueCommentGateway:
@@ -745,10 +752,11 @@ class GitHubIssueCommentGateway:
             )
             halves = tail and remaining - page in (first_minimum, first_page_reads)
             plan = sizing.tail_split if can_plan and sizing is not None else None
-            width = plan[1] if plan is not None and plan[0] == page else None
-            if width is not None and (halves or width == quarter_size):
+            if plan is not None and (plan.page != page or not (halves or plan.width == quarter_size)):
+                plan = None
+            if plan is not None:
                 used_hint = True
-                split_hints[page] = width
+                split_hints[page] = plan.width
                 items, last = None, last_page
             elif halves:
                 # Skip a full probe if two halves and the recheck fit exactly.
@@ -774,8 +782,10 @@ class GitHubIssueCommentGateway:
                 reserved = page - lowest if newest_first else 0
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
-                if width == quarter_size:
-                    reserved = remaining - quarter_budget
+                if plan is not None and plan.width == quarter_size:
+                    # The first half of page one may fit while the second needs
+                    # splitting. Probe the measured tail, not all spare quarters.
+                    reserved = remaining - min(quarter_budget, plan.reads)
                 before_split = remaining
                 items = split(page, page_size, last, reserved)
                 # Only predict a new quarter after seeing a real split.
@@ -791,19 +801,21 @@ class GitHubIssueCommentGateway:
                 )
                 if quarters:
                     if tail and quarter_budget >= 3:
-                        next_split = page, quarter_size
+                        next_split = _TailSplit(page, quarter_size, quarter_budget)
                     if can_plan and sizing is not None and reads >= chunks_per_page:
-                        measured_split = page, quarter_size
+                        measured_split = _TailSplit(page, quarter_size, quarter_budget)
                 elif halves and can_plan and sizing is not None:
-                    # Keep normal short tails on halves. A new review part can
-                    # overflow a nearly full response even before row 25.
-                    if reads == 2 and 5 <= len(items) < quarter_size:
+                    # A near-full half can overflow on the next write. Never
+                    # widen a measured split based on body bytes: that ignores
+                    # the JSON overhead that already exceeded the cap.
+                    if (reads == 2 and 5 <= len(items) <= quarter_size
+                            and (plan is None or (not plan.measured and len(items) >= 2 * plan.width))):
                         length = sum(len(item.body.encode(errors="replace")) for item in items)
                         if 0 <= PROVIDER_RESPONSE_MAX_BYTES - length < MAX_PUBLISH_MAX_BYTES:
-                            next_split = page, _short_tail_width(len(items))
-                    elif reads == 4 and hint is not None and 5 <= hint < quarter_size:
+                            next_split = _TailSplit(page, _short_tail_width(len(items)), 2)
+                    elif reads == 4 and hint is not None and 5 <= hint <= quarter_size:
                         # Two failed half probes followed by two complete chunks.
-                        measured_split = page, _short_tail_width(hint)
+                        measured_split = _TailSplit(page, _short_tail_width(hint), 2, measured=True)
                 if tail and not items:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             comments.extend(reversed(items) if newest_first else items)

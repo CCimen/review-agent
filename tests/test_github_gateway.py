@@ -432,6 +432,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([medium] * 100, 200, [medium] * 79), ([medium] * 100, 400, [medium] * 79),
             ([medium] * 200, 0, [medium] * 79), ([large] * 100, 300, [medium] * 79),
             ([""] * 50 + [large] * 50, 300, [medium] * 79),
+            ([""] * 50 + [large] * 50, 300, ["界" * 26_333] * 25),
             ([], 200, ["界" * 27_500] * 24), ([], 700, ["界" * 27_500] * 24),
             ([medium] * 100, 0, ["界" * 27_500] * 24),
             ([medium] * 100, 0, ["界" * 27_500] * 24 + ["x" * 40_000] + [""] * 34),
@@ -466,11 +467,14 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     self.assertLessEqual(opener.open.call_count, 10)
 
     def test_cold_scan_can_retry_a_tail_with_only_two_or_three_reads_left(self) -> None:
-        for middle, tail in (
-            (700, ["界" * 27_500] * 24), (700, ["界" * 26_333] * 25), (600, ["x" * 61_500] * 50),
+        for prefix, tail in (
+            ([""] * 700, ["界" * 27_500] * 24), ([""] * 700, ["界" * 26_333] * 25),
+            ([""] * 700, ["界" * 34_384] * 19),
+            ([""] * 600, ["x" * 61_500] * 50),
+            ([""] * 50 + ["x" * 61_500] * 50 + [""] * 300, ["界" * 26_333] * 25),
         ):
-            with self.subTest(middle=middle, count=len(tail)):
-                bodies = [""] * middle + tail + ["s" * 40_000]
+            with self.subTest(prefix=len(prefix), count=len(tail)):
+                bodies = prefix + tail + ["s" * 40_000]
                 items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
                 opener = Mock(spec=urllib.request.OpenerDirector)
                 opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
@@ -480,10 +484,12 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True, sizing=sizing)
                 self.assertTrue(caught.exception.retryable)
                 self.assertEqual(opener.open.call_count, 10)
-                opener.open.reset_mock()
-                result = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True, sizing=sizing)
-                self.assertEqual([item.comment_id for item in result], list(range(len(items), 0, -1)))
-                self.assertLessEqual(opener.open.call_count, 10)
+                # Both the retry and the pre-write recheck must fit.
+                for _ in range(2):
+                    opener.open.reset_mock()
+                    result = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True, sizing=sizing)
+                    self.assertEqual([item.comment_id for item in result], list(range(len(items), 0, -1)))
+                    self.assertLessEqual(opener.open.call_count, 10)
 
     def test_retry_replans_a_cold_or_stale_comment_scan_without_reusing_rows(self) -> None:
         opener = Mock(spec=urllib.request.OpenerDirector)

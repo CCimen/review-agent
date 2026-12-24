@@ -468,19 +468,26 @@ async function verify(browser, width) {
   await page.getByRole("heading", { name: "Renamed", exact: true }).waitFor();
   selector.resolve();
   if (!touch) assert(await btn("Edit details").evaluate(el => document.activeElement === el));
-  assert.deepEqual(writes, [update]);
+  assert.deepEqual(writes.splice(0), [update]);
   assert.equal(await limit.inputValue(), "9");
 
   // A later poll must win over the delayed response to our next edit.
   await click(btn("Edit details"));
-  await teamName.fill("Delayed");
-  const saved = { ...team, name: "Delayed", revision: team.revision + 1 };
+  await description.fill("Delayed");
+  team.name = "Renamed elsewhere";
+  team.revision++;
+  await page.clock.fastForward(10_001);
+  await click(btn("Keep my team edits"));
+  assert.equal(writes.length, 0);
+  const saved = { ...team, description: "Delayed", revision: team.revision + 1 };
   const delayed = Promise.withResolvers();
   await page.route("**/api/teams/1", r => patch(r.request())
     ? delayed.promise.then(() => r.fulfill({ json: saved })) : r.fallback());
   const saving = page.waitForRequest(patch);
   await click(btn("Save team"));
-  await saving;
+  assert.deepEqual((await saving).postDataJSON(), {
+    ...update, name: team.name, description: saved.description, expected_revision: team.revision,
+  });
   team.name = "Latest";
   team.revision = saved.revision + 1;
   await page.clock.fastForward(10_001);

@@ -103,8 +103,36 @@ class ReviewDiffReuseTests(unittest.TestCase):
     def test_a_lost_lease_while_building_a_patch_stops_the_turn(self) -> None:
         self.patchless()
         self.client.get_added_file_patch.side_effect = GitHubGatewayRejected("review_job_lease_lost")
-        self.assertIn("stop this review turn", str(self.read("c.py")["error"]))
+        self.assertIn("stop this review turn", str(self.read("a.py")["error"]))
         self.record.assert_not_called()
+
+    def test_patchless_additions_wait_for_the_requested_path_and_reuse_its_pages(self) -> None:
+        paths = [f"file{i}.py" for i in range(6)]
+        self.use_files({**dict.fromkeys(paths), "ready.py": "@@ -0,0 +1 @@\n+ready"})
+        for i, entry in enumerate(self.files):
+            entry["sha"] = f"{i:040x}"
+        self.client.get_changed_files_page.return_value.body = json.dumps(self.files).encode()
+        self.client.get_added_file_patch.return_value = SimpleNamespace(
+            state="ok", patch="@@ -0,0 +1 @@\n+" + "x" * 1400
+        )
+
+        overview = self.read("")
+        self.assertTrue(overview["more_paths_available"])
+        self.assertEqual(self.record.call_args.args[2].unavailable_paths, ())
+        batch = self.read_batch(["ready.py", *paths])
+        self.assertEqual(batch["paths_returned"], ["ready.py"])
+        self.assertEqual(batch["exact_path_required"], paths)
+        self.assertEqual(self.record.call_args.args[2].unavailable_paths, ())
+        self.client.get_added_file_patch.assert_not_called()
+
+        first = self.read(paths[-1])
+        rest = self.read(paths[-1], 1000)
+        self.assertEqual(first["next_start_char"], 1000)
+        self.assertIsNone(rest["next_start_char"])
+        self.assertIn("x" * 1400, str(first["diff"]) + str(rest["diff"]))
+        self.client.get_added_file_patch.assert_called_once_with(
+            run_id=91, job_id=7, lease_generation=3, path=paths[-1], blob_sha=f"{5:040x}"
+        )
 
     def test_a_page_over_the_session_result_budget_records_no_exposure(self) -> None:
         # The 1,000-character page fits the text page but not this session's

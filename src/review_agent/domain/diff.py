@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
@@ -515,22 +515,33 @@ def synthesize_file_diff(changed_file: ChangedFile) -> str | None:
     path = changed_file["path"]
     previous = changed_file["previous_path"] or path
     status = changed_file["status"]
-    header = f"diff --git a/{previous} b/{path}\n"
-
     if changed_file["patch_state"] == "rename_only":
+        header = f"diff --git a/{previous} b/{path}\n"
         return f"{header}rename from {previous}\nrename to {path}\n"
 
     patch = changed_file["patch"]
     if changed_file["patch_state"] != "available" or patch is None:
         return None
 
+    return _frame_patch(path, previous, status, patch)
+
+
+def _frame_patch(path: str, previous: str, status: str, patch: str) -> str:
+    header = f"diff --git a/{previous} b/{path}\n"
     old_marker = "/dev/null" if status == "added" else f"a/{previous}"
     new_marker = "/dev/null" if status == "removed" else f"b/{path}"
     body = patch if patch.endswith("\n") else patch + "\n"
     return f"{header}--- {old_marker}\n+++ {new_marker}\n{body}"
 
 
-def prepare_fallback_diff(files: list[ChangedFile]) -> PreparedDiff:
+def prepare_added_diff(path: str, patch: str | None) -> PreparedDiff:
+    if patch is None:
+        return PreparedDiff([], [path])
+    text = _frame_patch(path, path, "added", patch)
+    return PreparedDiff([_DiffChunk.create(path, text)], [])
+
+
+def prepare_fallback_diff(files: Iterable[ChangedFile]) -> PreparedDiff:
     """Frame per-file patches once for the 406 fallback.
 
     Files whose patch GitHub omitted are kept as explicit unavailable paths and

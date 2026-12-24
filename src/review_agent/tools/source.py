@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 from typing import Any, Literal, cast
@@ -586,71 +587,60 @@ def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> N
     )
 
 
-# GitHub sends no patch for a large file. An added file's patch is its exact head
-# text, which the gateway builds; every other patchless file stays unavailable.
-# Each request is bounded by the gateway's GitHub reads, and a fill makes at most
-# this many, so rebuilding an evicted snapshot stays affordable.
-_ADDED_PATCHES_PER_FILL = 5
-# Refusals that end the review turn rather than leave one file unavailable.
 _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_authorized"})
-
-
-def _with_added_file_patches(
-    source: GatewaySourceSession, files: list[domain_diff.ChangedFile]
-) -> list[domain_diff.ChangedFile]:
-    """Fill the patches GitHub omitted for large added files.
-
-    A transient failure is raised as retryable, like any other source read, so
-    the file is never recorded as unavailable for a temporary reason.
-    """
-    filled: list[domain_diff.ChangedFile] = []
-    attempts = 0
-    for entry in files:
-        eligible = (
-            entry["status"] == "added"
-            and entry["patch_state"] == "missing"
-            and entry["changes"] > 0
-            and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"]) is not None
-        )
-        if not eligible or attempts >= _ADDED_PATCHES_PER_FILL:
-            filled.append(entry)
-            continue
-        attempts += 1
-        try:
-            result = source.client.get_added_file_patch(
-                run_id=source.run_id,
-                job_id=source.lease.job_id,
-                lease_generation=source.lease.lease_generation,
-                path=entry["path"],
-                blob_sha=entry["blob_sha"],
-            )
-        except GitHubGatewayRejected as exc:
-            if exc.reason in _STOPPING_REJECTIONS:
-                raise source_error(exc) from exc
-            # Any other refusal leaves this file without a patch, as GitHub did.
-            filled.append(entry)
-            continue
-        except GitHubGatewayError as exc:
-            raise source_error(exc) from exc
-        if result.state == "ok" and result.patch is not None:
-            entry = cast(
-                domain_diff.ChangedFile,
-                {**entry, "patch": result.patch, "patch_available": True, "patch_state": "available"},
-            )
-        filled.append(entry)
-    return filled
 
 
 def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey) -> DiffSnapshot:
     snapshot = _diff_cache.get(key, "patches")
     if snapshot is None:
         index = _enumerate_changed_file_index(source, reported=key.reported_files)
-        files = _with_added_file_patches(source, index.files)
-        snapshot = DiffSnapshot(domain_diff.prepare_fallback_diff(files), index.index_state)
+        # Keep recoverable paths out of the unavailable set. A batch then asks
+        # for an exact read, without making unrelated requests on this fill.
+        added = {
+            entry["path"]: entry["blob_sha"]
+            for entry in index.files
+            if entry["status"] == "added" and entry["patch_state"] == "missing"
+            and entry["changes"] > 0 and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"])
+        }
+        diff = domain_diff.prepare_fallback_diff(
+            entry for entry in index.files if entry["path"] not in added
+        )
+        snapshot = DiffSnapshot(diff, index.index_state, added)
         _validate_diff_fill(source, key)
         if index.index_state != "incomplete":
             _diff_cache.put(key, "patches", snapshot)
     return snapshot
+
+
+def _added_diff(
+    source: GatewaySourceSession, key: DiffSnapshotKey, path: str, blob_sha: str
+) -> domain_diff.PreparedDiff:
+    """Recover one exact head blob. Reuse its pages without replacing the index."""
+    file_key = replace(key, added_path=path, blob_sha=blob_sha)
+    cached = _diff_cache.get(file_key, "patches")
+    if cached is not None and cached.diff is not None:
+        return cached.diff
+    patch = None
+    try:
+        result = source.client.get_added_file_patch(
+            run_id=source.run_id,
+            job_id=source.lease.job_id,
+            lease_generation=source.lease.lease_generation,
+            path=path,
+            blob_sha=blob_sha,
+        )
+        if result.state == "ok":
+            patch = result.patch
+    except GitHubGatewayRejected as exc:
+        if exc.reason in _STOPPING_REJECTIONS:
+            raise source_error(exc) from exc
+    except GitHubGatewayError as exc:
+        raise source_error(exc) from exc
+    _validate_diff_fill(source, key)
+    diff = domain_diff.prepare_added_diff(path, patch)
+    if patch is not None:
+        _diff_cache.put(file_key, "patches", DiffSnapshot(diff))
+    return diff
 
 
 _DEFERRED_GUIDANCE = "Request deferred_paths first in a later paths call."
@@ -765,7 +755,10 @@ def _pr_diff_from_patches(
     """Render the diff from per-file patches when GitHub refuses the whole-PR diff."""
     snapshot = _patch_snapshot(source, key)
     assert snapshot.diff is not None
-    assembled = snapshot.diff.assemble(
+    diff = snapshot.diff
+    if blob_sha := snapshot.added_blobs.get(path):
+        diff = _added_diff(source, key, path, blob_sha)
+    assembled = diff.assemble(
         only_path=path or None,
         max_chars=max_chars,
         start_char=start_char,
@@ -822,6 +815,11 @@ def _pr_diff_from_patches(
             next_action=next_action,
         )
     handoff = bool(path and assembled.unavailable_paths)
+    pending = not path and bool(snapshot.added_blobs)
+    guidance = (
+        "Use review_agent_pr_files to find unseen paths. Request missing "
+        "added-file patches with one exact path at a time."
+    )
     # A page over the result budget is refused before anything is recorded.
     response = None if handoff else bounded_page(
         {
@@ -833,7 +831,8 @@ def _pr_diff_from_patches(
             "path_total_chars": assembled.path_total_chars,
             "diff_source": "per_file_patch",
             "truncated": bool(assembled.truncated_paths),
-            "more_paths_available": assembled.more_paths_available,
+            "more_paths_available": assembled.more_paths_available or pending,
+            **({"next_action": guidance} if pending else {}),
             # The run records every unavailable path. The response returns the
             # list only for an exact-path request; changed paths remain pageable
             # through review_agent_pr_files without duplicating up to 3,000 names.

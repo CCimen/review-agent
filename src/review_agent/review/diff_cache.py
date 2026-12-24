@@ -8,7 +8,8 @@ the source. Coverage and review completion remain owned by the application.
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 import logging
 import sys
 from threading import Lock
@@ -29,6 +30,8 @@ class DiffSnapshotKey:
     base_sha: str
     head_sha: str
     reported_files: int
+    added_path: str = ""
+    blob_sha: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,8 @@ class DiffSnapshot:
     # failures are never stored. Missing rendered paths still use patch fallback.
     diff: PreparedDiff | None
     index_state: IndexState = "incomplete"
+    # Omitted added-file patches can be recovered individually at the exact head.
+    added_blobs: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 class ReviewDiffCache:
@@ -70,7 +75,12 @@ class ReviewDiffCache:
         # Include key strings, records, and an allowance for the LRU node/tuple.
         charge = (
             1024 + sys.getsizeof(key) + sys.getsizeof(value)
-            + sum(sys.getsizeof(s) for s in (key.repository, key.base_sha, key.head_sha))
+            + sum(sys.getsizeof(s) for s in (
+                key.repository, key.base_sha, key.head_sha, key.added_path, key.blob_sha
+            ))
+            + sys.getsizeof(value.added_blobs)
+            + sum(sys.getsizeof(path) + sys.getsizeof(sha)
+                  for path, sha in value.added_blobs.items())
             + (value.diff.retained_bytes if value.diff is not None else 0)
         )
         if charge > self._max_bytes:

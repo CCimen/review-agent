@@ -1,5 +1,6 @@
 """Authenticated HTTP transport and static frontend for operator reports."""
 
+import logging
 import os
 from datetime import datetime
 from uuid import UUID
@@ -20,9 +21,10 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
+from psycopg.errors import LockNotAvailable
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
@@ -131,7 +133,10 @@ def create_app(
         )
         return response
 
-    def database_unavailable(_request: Request, _error: Exception) -> JSONResponse:
+    def database_unavailable(_request: Request, error: Exception) -> JSONResponse:
+        cause = error.orig if isinstance(error, DBAPIError) else error
+        if isinstance(cause, LockNotAvailable):
+            logging.getLogger(__name__).warning("LockNotAvailable")
         if _request.url.path.startswith("/scim/v2/"):
             return console_scim.SCIMError(
                 503, "Account data is temporarily unavailable"
@@ -359,6 +364,7 @@ def create_app(
     app.add_middleware(console_scim.SCIMBodyLimit)
     app.middleware("http")(response_headers)
     app.add_exception_handler(PostgreSQLRuntimeError, database_unavailable)
+    app.add_exception_handler(LockNotAvailable, database_unavailable)
     app.add_exception_handler(SQLAlchemyError, database_unavailable)
     app.add_exception_handler(RequestValidationError, invalid_request)
     app.add_exception_handler(console_scim.SCIMError, console_scim.error_response)

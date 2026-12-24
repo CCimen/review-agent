@@ -300,10 +300,12 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         slot = self.server.acquire_transfer(archive=False)
         self.assertTrue(slot)
         try:
-            with self.assertRaises(GitHubGatewayRetryable):
+            with self.assertRaises(GitHubGatewayRetryable) as archive_busy:
                 client.get_code_graph_archive(identity)
-            with self.assertRaises(GitHubGatewayRetryable):
+            self.assertEqual(archive_busy.exception.reason, "code_graph_archive_busy")
+            with self.assertRaises(GitHubGatewayRetryable) as comparison_busy:
                 comparison()
+            self.assertEqual(comparison_busy.exception.reason, "large_diff_busy")
             pull = client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
             self.assertEqual(pull.repository, "CCimen/review-agent")
         finally:

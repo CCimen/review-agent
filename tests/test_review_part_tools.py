@@ -315,7 +315,7 @@ class ReviewPartToolTests(unittest.TestCase):
         client.get_large_review_diff.side_effect = [
             GitHubGatewayRetryable("large_diff_interrupted"),
             b"\x1f\x8b",
-            GitHubGatewayRetryable("large_diff_interrupted"),
+            GitHubGatewayRetryable("large_diff_busy"),
             b"\x1f\x8b",
             GitHubGatewayRejected("large_diff_unavailable"),
         ]

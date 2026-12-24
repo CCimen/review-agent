@@ -410,10 +410,13 @@ def read_review_pull(
                 "full_name": _text(head_repository.get("full_name"), 260),
             },
         },
-        "changed_files": _nonnegative(pull.get("changed_files")),
         "additions": _nonnegative(pull.get("additions")),
         "deletions": _nonnegative(pull.get("deletions")),
     }
+    # Only an explicit zero can describe an empty PR.
+    count = pull.get("changed_files")
+    if type(count) is int and count >= 0:
+        payload["changed_files"] = count
     return ReviewPullSource(
         repository=scope.repository,
         pr_number=scope.pr_number,

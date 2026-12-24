@@ -352,8 +352,9 @@ class GitHubReadClient:
         try:
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            # A bounded read can return a short body without raising IncompleteRead.
             raise GitHubReadError(
-                "invalid_json", "GitHub returned invalid JSON"
+                "invalid_json", "GitHub returned invalid JSON", retryable=True
             ) from exc
 
 

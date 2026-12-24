@@ -27,6 +27,7 @@ from ..domain.review import (
     plan_review_parts,
 )
 from ..domain.model_execution import ModelWindow
+from ..domain.review_validation import ReviewValidationError
 from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected, GitHubGatewayRetryable
 from ..postgres.coverage import FileIndexSummary
 from ..postgres.runtime import PostgreSQLRuntime
@@ -308,6 +309,40 @@ def initialize_review(
         _check_counts(original, current)
         return current
 
+    def inventory(
+        original: JsonObject, phase: review_runs.RunPhase, git_files: list[ChangedFile] | None,
+    ) -> tuple[list[JsonObject], JsonObject]:
+        if git_files is not None:
+            return load_changed_files(source, git_files=git_files), original
+        # REST pages follow the PR number, not a pinned revision. Check the
+        # subject even on malformed data before blaming this review for it.
+        reported = original.get("changed_files")
+        if type(reported) is not int or reported < 0:
+            raise RetryableSourceError(retry_at=None)
+        try:
+            if reported == 0:
+                # The normal pager may skip an oversized entry. Require an
+                # explicit empty list before registering an empty review.
+                raw, truncated, _ = _page_reader(source)(1, 1)
+                empty = not truncated and json.loads(raw.decode("utf-8")) == []
+                current = recheck_counts(original, phase)
+                if not empty:
+                    raise RetryableSourceError(retry_at=None)
+                return [], current
+            files = load_changed_files(
+                source, maximum=min(reported + 1, changed_files.GITHUB_PR_FILES_LIMIT),
+            )
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            recheck_counts(original, phase)
+            raise RetryableSourceError(retry_at=None) from exc
+        except ReviewValidationError:
+            recheck_counts(original, phase)
+            raise
+        current = recheck_counts(original, phase)
+        if len(files) > reported:
+            raise RetryableSourceError(retry_at=None)
+        return files, current
+
     phase = persisted.phase
     pull = snapshot(phase)
     if phase == "accepted":
@@ -336,16 +371,11 @@ def initialize_review(
             and changed_files.GITHUB_PR_FILES_LIMIT < pull.get("changed_files", 0) <= git_snapshot.MAX_FILES
         ):
             git_files = _large_changes(source, pull, initial_registration=runtime)
-        files = load_changed_files(source, git_files=git_files)
+            # If Git declined a replacement head, do not list that head via REST.
+            pull = recheck_counts(pull, phase)
+        files, pull = inventory(pull, phase, git_files)
         del git_files
-        # A push during Git or any REST page must stop the run before
-        # registration freezes the inventory or planning enqueues parts.
-        pull = recheck_counts(pull, phase)
-        try:
-            reported = int(pull.get("changed_files") or 0)
-        except (TypeError, ValueError):
-            reported = 0
-        changed_files_reported = max(reported, len(files))
+        changed_files_reported = int(pull["changed_files"])
         file_index = review_runs.register_live_changed_files(
             runtime,
             subject,
@@ -365,9 +395,7 @@ def initialize_review(
                     source, runtime, reported=changed_files_reported, pull=pull,
                     recheck=lambda: snapshot("fetching_pr"),
                 )
-                files = load_changed_files(source, git_files=git_files)
-                if git_files is None:
-                    pull = recheck_counts(pull, phase)
+                files, pull = inventory(pull, phase, git_files)
                 del git_files
             planned = _split_large_review(source, runtime, files, split_window)
         if planned:

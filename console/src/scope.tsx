@@ -9,7 +9,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { To } from "react-router-dom";
 import {
   Link,
@@ -19,7 +19,7 @@ import {
   useNavigate,
 } from "react-router-dom";
 import type { Account, Team, TeamPage } from "./api";
-import { APIError, read } from "./api";
+import { APIError, isTemporaryFailure, read } from "./api";
 import { Empty, Freshness } from "./ui";
 
 export const roleLabels: Record<Account["role"], string> = {
@@ -36,7 +36,9 @@ interface Scope {
   allTeamsLabel: string;
   teamId: string | null;
   team: Team | undefined;
-  teamQuery: UseQueryResult<Team>;
+  teamKey: readonly (string | null)[];
+  teamQuery: UseQueryResult<Team | null>;
+  applyTeamUpdate: (saved: Team) => void;
   teams: TeamPage | undefined;
   key: string;
   path: (path: string) => string;
@@ -46,6 +48,12 @@ export function useScope() {
   const scope = useContext(ScopeContext);
   if (!scope) throw new Error("Console scope is required");
   return scope;
+}
+
+// The API returns decimal IDs. Share one cache entry for URLs such as
+// /history/024 and /history/24 without rounding IDs through Number.
+export function routeIdKey(id: string | undefined) {
+  return id && /^\d+$/.test(id) ? id.replace(/^0+(?=\d)/, "") : id;
 }
 
 /** Preserve the viewing context across console pages, while keeping page filters local. */
@@ -122,14 +130,15 @@ export function ScopeProvider({
   const teamId =
     routeTeamId ?? requestedTeamId ?? (onlyTeam ? String(onlyTeam.id) : null);
   const valid = teamId === null || /^[1-9]\d{0,18}$/.test(teamId);
-  const selected = useQuery({
-    queryKey: ["team", teamId, identity],
-    queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, signal),
+  const teamKey = useMemo(() => ["team", teamId, identity], [teamId, identity]);
+  const selected = useQuery<Team | null>({
+    queryKey: teamKey,
+    queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
     enabled: valid && teamId !== null,
     retry: false,
   });
   const denied =
-    !valid ||
+    !valid || selected.data === null ||
     (selected.error instanceof APIError &&
       [401, 403, 404, 422].includes(selected.error.status));
   const key = `${identity}:${teamId ?? "all"}:${selected.data?.role ?? ""}`;
@@ -179,14 +188,25 @@ export function ScopeProvider({
         current,
         allTeamsLabel: current.role === "member" ? "All my teams" : "All teams",
         teamId,
-        team: selected.data,
+        team: selected.data ?? undefined,
+        teamKey,
         teamQuery: selected,
+        applyTeamUpdate(saved) {
+          const current = client.getQueryState<Team | null>(teamKey);
+          if (
+            current?.data?.id === saved.id &&
+            (!current.error || isTemporaryFailure(current.error)) &&
+            current.data.revision < saved.revision
+          ) {
+            client.setQueryData(teamKey, saved);
+          }
+        },
         teams: teams.data,
         key,
         path,
       }}
     >
-      {denied && !globalPage ? (
+      {denied && (routeTeamId || !globalPage) ? (
         <main>
           <Center minHeight="100dvh" padding={6}>
             <Empty title="Team access is unavailable">

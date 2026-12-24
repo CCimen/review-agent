@@ -6,36 +6,51 @@ import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Section } from "@astryxdesign/core/Section";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import {
+  onlineManager,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
-import { useState } from "react";
-import { APIError, read, write } from "./api";
+import { useState, useSyncExternalStore } from "react";
+import { APIError, type HistoryItem, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { useScope } from "./scope";
-import { Form } from "./ui";
+import { Form, time } from "./ui";
 
 type RunControlsResponse = components["schemas"]["RunControls"];
 type RunAction = "release_retry" | "cancel" | "mark_stalled";
 
 const labels: Record<RunAction, string> = {
-  release_retry: "Retry now",
+  release_retry: "Remove retry delay",
   cancel: "Cancel review",
   mark_stalled: "Mark as stalled",
 };
 
 const summaries: Record<RunAction, string> = {
   release_retry:
-    "Release this delayed retry now. This keeps the same review request and attempt budget.",
+    "This keeps the same review request and attempt limit. Removing the delay does not bypass a pause, quota limit or the worker queue.",
   cancel:
     "Cancel this review and stop further processing of its queued or running job.",
   mark_stalled:
-    "Mark this review failed only if its heartbeat is older than the selected cutoff and no live worker lease remains.",
+    "Fail the entire review if its last heartbeat is older than the cutoff and no worker holds a live lease.",
 };
 
-export function RunControls({ runId }: { runId: number }) {
+// Switching steps removes the focused button, including after a conflict.
+function focusStep(heading: HTMLElement | null) {
+  if (heading && document.activeElement === document.body) heading.focus();
+}
+
+export function RunControls({
+  item,
+  historyError,
+  historyFetching,
+}: {
+  item: HistoryItem;
+  historyError: boolean;
+  historyFetching: boolean;
+}) {
+  const runId = item.id;
   const scope = useScope();
   const queryClient = useQueryClient();
   const [isOpen, setIsOpen] = useState(false);
@@ -43,15 +58,26 @@ export function RunControls({ runId }: { runId: number }) {
   const [snapshot, setSnapshot] =
     useState<RunControlsResponse["job"]>(null);
   const [staleAfterMinutes, setStaleAfterMinutes] = useState(15);
+  const online = useSyncExternalStore(
+    onlineManager.subscribe,
+    () => onlineManager.isOnline(),
+    () => true,
+  );
   const query = useQuery({
+    refetchOnReconnect: "always",
     queryKey: ["run-controls", runId, "scoped", scope.key],
     queryFn: ({ signal }) =>
       read<RunControlsResponse>(
         scope.path(`/api/history/${runId}/controls`),
-        signal,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       ),
   });
+  const refreshReview = () =>
+    queryClient.invalidateQueries({ queryKey: ["review", String(runId)] });
   const mutation = useMutation({
+    // Operator actions must never be replayed automatically on reconnect.
+    networkMode: "always",
+    retry: false,
     mutationFn: async () => {
       const job = snapshot;
       if (!action || !job)
@@ -70,6 +96,7 @@ export function RunControls({ runId }: { runId: number }) {
             ? { stale_after_minutes: staleAfterMinutes }
             : {}),
         },
+        AbortSignal.timeout(30_000),
       );
     },
     onSuccess: (data) => {
@@ -80,16 +107,16 @@ export function RunControls({ runId }: { runId: number }) {
       setSnapshot(null);
       setAction(null);
       setIsOpen(false);
-      void queryClient.invalidateQueries({
-        queryKey: ["review", String(runId)],
-      });
+      void refreshReview();
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
       void queryClient.invalidateQueries({ queryKey: ["activity"] });
     },
-    onError: async (error) => {
-      if (error instanceof APIError && error.status === 409) {
+    onError: (error) => {
+      if (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409)) {
         setAction(null);
-        await query.refetch();
+        setSnapshot(null);
+        void query.refetch();
+        void refreshReview();
       }
     },
   });
@@ -101,6 +128,24 @@ export function RunControls({ runId }: { runId: number }) {
   }
 
   const controls = query.data;
+  const checkingActions = !online || query.fetchStatus !== "idle";
+  // History may describe another part. Only the connection and quota
+  // apply to the whole review. The job snapshot owns the retry delay.
+  const waitReason = !online ? (
+    <Text as="p" role="alert">You’re offline. Reconnect to use review actions.</Text>
+  ) : (
+    !query.isError && controls?.job?.status === "queued" && item.state === "queued" && (
+      historyFetching ? (
+        <Text as="p">Checking the waiting reason…</Text>
+      ) : historyError ? (
+        <Text as="p">Could not refresh the waiting reason.</Text>
+      ) : item.model_connection_paused ? (
+        <Text as="p">The model connection is paused.</Text>
+      ) : item.quota_wait_until ? (
+        <Text as="p">The next quota check is due {time(item.quota_wait_until)}.</Text>
+      ) : null
+    )
+  );
   return (
     <>
       <Button
@@ -113,6 +158,7 @@ export function RunControls({ runId }: { runId: number }) {
           setAction(null);
           setIsOpen(true);
           void query.refetch();
+          if (item.state === "queued") void refreshReview();
         }}
       />
       <Dialog
@@ -133,7 +179,7 @@ export function RunControls({ runId }: { runId: number }) {
                   vAlign="center"
                   hAlign="between"
                 >
-                  <Heading level={2} id="run-action-heading">
+                  <Heading level={2} id="run-action-heading" ref={focusStep} tabIndex={-1}>
                     Review actions
                   </Heading>
                   <Button
@@ -164,24 +210,27 @@ export function RunControls({ runId }: { runId: number }) {
                 )}
                 {mutation.isError && (
                   <Text as="p" role="alert">
-                    {mutation.error.message}
+                    {isTemporaryFailure(mutation.error)
+                      ? "Could not confirm the action. It may have succeeded. Check the latest review status before trying again."
+                      : mutation.error.message}
                   </Text>
                 )}
                 {controls && !query.isError && (
                   <>
+                    {waitReason}
                     <HStack gap={3} wrap="wrap" vAlign="center">
                       {controls.actions.release_retry.available && (
                         <VStack gap={3}>
                           <Button
-                            label={"Retry now"}
+                            label={labels.release_retry}
                             variant="primary"
                             type="button"
-                            isDisabled={query.isFetching}
+                            isDisabled={checkingActions}
                             onClick={() => confirm("release_retry")}
                           />
                           <Text as="p">
-                            Start the delayed retry without waiting for its
-                            scheduled time.
+                            Remove the scheduled wait for this job. A pause or
+                            quota limit can still delay it.
                           </Text>
                         </VStack>
                       )}
@@ -191,7 +240,7 @@ export function RunControls({ runId }: { runId: number }) {
                             label={"Cancel review"}
                             variant="destructive"
                             type="button"
-                            isDisabled={query.isFetching}
+                            isDisabled={checkingActions}
                             onClick={() => confirm("cancel")}
                           />
                           <Text as="p">
@@ -218,7 +267,7 @@ export function RunControls({ runId }: { runId: number }) {
                             label={"Mark as stalled"}
                             variant="destructive"
                             type="button"
-                            isDisabled={query.isFetching}
+                            isDisabled={checkingActions}
                             onClick={() => confirm("mark_stalled")}
                           />
                         </VStack>
@@ -261,13 +310,19 @@ export function RunControls({ runId }: { runId: number }) {
                 method="dialog"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  mutation.mutate();
+                  if (online && !mutation.isPending) mutation.mutate();
                 }}
               >
-                <Heading level={2} id="run-action-heading">
+                <Heading level={2} id="run-action-heading" ref={focusStep} tabIndex={-1}>
                   {labels[action]}
                 </Heading>
                 <Text as="p">{summaries[action]}</Text>
+                {waitReason}
+                {action === "mark_stalled" && controls && !query.isError && (
+                  <Text as="p">
+                    Last review heartbeat: {time(controls.run.last_heartbeat_at)}
+                  </Text>
+                )}
                 {action === "mark_stalled" && (
                   <NumberInput
                     label="Stale after (minutes)"
@@ -299,10 +354,12 @@ export function RunControls({ runId }: { runId: number }) {
                     label={
                       mutation.isPending
                         ? "Saving…"
-                        : `Confirm ${labels[action].toLowerCase()}`
+                        : action === "mark_stalled"
+                          ? "Mark review as failed"
+                          : labels[action]
                     }
-                    variant="primary"
-                    isDisabled={mutation.isPending}
+                    variant={action === "release_retry" ? "primary" : "destructive"}
+                    isDisabled={!online || mutation.isPending}
                     type="submit"
                   />
                   <Button

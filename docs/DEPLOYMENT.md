@@ -673,6 +673,19 @@ name `review-agent-admin`, and the service `review-admin` are unchanged.
 Whether the previous release can run against the migrated database is decided
 as [Rollback boundary](#rollback-boundary) describes, not by these notes.
 
+#### Managed model connections
+
+Before restarting `review-admin`, check `REVIEW_AGENT_HERMES_CONTROL_URL` and
+the [connection catalog](ADMIN_PANEL.md#provision-another-connection).
+The console cannot start with invalid or duplicate control origins. Use
+literal hostnames without spaces, control characters or percent escapes.
+Use the ASCII (punycode) spelling if IDNA conversion changes the name.
+Omit the port and its colon, or use a number from 1 to 65535. An empty
+port such as `http://hermes.test:` is invalid. Hostname case, equivalent
+IPv6 spellings and explicit default ports (HTTP 80, HTTPS 443) do not
+distinguish origins. For scoped IPv6, use an address such as
+`http://[fe80::1%25eth0]:9120`.
+
 ### Rollback boundary
 
 Once the `review_requests` migration has run, **do not roll back to an

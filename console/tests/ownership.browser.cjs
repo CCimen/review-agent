@@ -47,13 +47,15 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       previews.push([searchParams.get("team_id"), searchParams.get("destination_team_id")]);
       return route.fulfill({ json: {
         repository_id: 42, repository: moved ? "org/renamed" : "org/service",
-        destination_team_id: 7, destination_team_name: "Payments", previous_team_id: moved ? 7 : 1,
+        destination_team_id: 7, destination_team_name: "Payments", previous_team_id: !moved ? 1 : touch ? null : 7,
         before: mode, after: mode, revision: moved ? "after" : "before",
       } });
     }
     if (pathname === transfer && req.method() === "PUT") {
       writes.push(req.postDataJSON());
-      return timeout.promise.then(() => route.abort("timedout"));
+      return timeout.promise.then(() => touch
+        ? route.fulfill({ status: 409, json: { detail: "Owner changed." } })
+        : route.abort("timedout"));
     }
     if (pathname === endpoint + "/preview") return route.fulfill({ json: {
       repository_id: 41, previous_team_id: owner, destination_team_id: Number(searchParams.get("destination_team_id")),
@@ -133,15 +135,28 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await started;
   assert(await page.getByRole("textbox", { name: "Find destination team" }).isDisabled());
   assert(await page.getByRole("combobox", { name: "Destination" }).isDisabled());
-  remounted = true;
-  await page.clock.fastForward(10_001);
-  await page.getByText(/Moving org\/service/).waitFor({ state: "hidden" });
-  await button("Move to another team").waitFor();
-  assert(await button("Move to another team").isDisabled());
-  moved = true;
-  timeout.resolve();
-  await page.getByText("No repositories assigned", { exact: true }).waitFor();
-  await page.getByText("org/renamed now belongs to Payments", { exact: true }).waitFor();
+  if (touch) {
+    // A non-member admin can lose the source owner without a scope change.
+    moved = true;
+    timeout.resolve();
+    await press(refresh);
+    await page.getByText("org/renamed is unassigned.", { exact: true }).waitFor();
+    assert(await button("Confirm move").isDisabled());
+    const recovery = page.getByRole("link", { name: "Assign to a team", exact: true });
+    const target = new URL(await recovery.getAttribute("href"), page.url());
+    assert.equal(target.pathname, "/teams");
+    assert.equal(target.searchParams.get("assign_repository"), "42");
+  } else {
+    remounted = true;
+    await page.clock.fastForward(10_001);
+    await page.getByText(/Moving org\/service/).waitFor({ state: "hidden" });
+    await button("Move to another team").waitFor();
+    assert(await button("Move to another team").isDisabled());
+    moved = true;
+    timeout.resolve();
+    await page.getByText("No repositories assigned", { exact: true }).waitFor();
+    await page.getByText("org/renamed now belongs to Payments", { exact: true }).waitFor();
+  }
   assert.deepEqual(previews, [[null, "7"], [null, "7"]]);
   assert.deepEqual(writes.slice(2), [{ ...payload("before"), expected_team_id: 1, reason: "Confirm move" }]);
   // A destination team member can also see a new revision before a late

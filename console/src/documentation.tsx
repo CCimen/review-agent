@@ -933,6 +933,12 @@ function ownershipMessage(confirmed: OwnershipPreview) {
   return `${confirmed.repository} now belongs to ${confirmed.destination_team_name}`;
 }
 
+function currentOwner(preview: OwnershipPreview) {
+  return preview.previous_team_id === null
+    ? `${preview.repository} is unassigned.`
+    : `${preview.repository} is assigned to team #${preview.previous_team_id}.`;
+}
+
 function matchesAssignment(
   preview: OwnershipPreview | undefined,
   repositoryId: number,
@@ -1163,11 +1169,7 @@ export function RecheckMove({
     <Banner
       status="warning"
       title={`Could not confirm the assignment for repository #${repositoryId}`}
-      description={!verified
-        ? "Check who owns the repository before trying again."
-        : preview.previous_team_id === null
-          ? `${preview.repository} is unassigned.`
-          : `${preview.repository} is assigned to team #${preview.previous_team_id}.`}
+      description={verified ? currentOwner(preview) : "Check who owns the repository before trying again."}
       isDismissable
       onDismiss={dismiss}
       endContent={<Button ref={focusIfLost} label="Refresh assignment preview" onClick={() => void query.refetch()} />}
@@ -1189,22 +1191,23 @@ function OwnershipDocumentationConfirmation({
   const pending = usePendingOwnershipIds().has(repositoryId);
   const uncertain = save.isError && isTemporaryFailure(save.error);
   const stale = needsOwnershipCheck(save.error);
-  const preview = save.isPending ? save.variables : query.data;
+  // Keep the last confirmed preview mounted during a background refresh,
+  // but never show another visit's cache or a failed read as current.
+  const confirmedHere = !pending && query.isSuccess && query.isFetchedAfterMount;
+  const settled = confirmedHere && query.fetchStatus === "idle";
+  const preview = save.isPending ? save.variables : confirmedHere ? query.data : undefined;
   const verified = matchesAssignment(preview, repositoryId, destinationTeamId);
   const ownershipChanged = verified && preview.previous_team_id !== expectedTeamId;
   const atDestination = ownershipChanged && preview.previous_team_id === destinationTeamId;
   const refresh = usePolicyRefresh();
-  // Only a new read for this mounted assignment can settle a lost response.
-  const recovered = atDestination && stale && query.isFetchedAfterMount &&
-    query.isSuccess && !query.isFetching;
+  const recovered = atDestination && stale && settled;
   useEffect(() => {
     if (!recovered) return;
     save.reset();
     done(ownershipMessage(preview));
     void refresh(preview);
   }, [recovered, preview, save, done, refresh]);
-  const canSave = verified && !ownershipChanged && !stale &&
-    !query.isError && !query.isFetching && !save.isPending && !pending;
+  const canSave = verified && !ownershipChanged && !stale && settled && !save.isPending;
   return (
     <Form
       onSubmit={(event) => {
@@ -1218,15 +1221,29 @@ function OwnershipDocumentationConfirmation({
         {preview && !verified && (
           <Text role="alert">Cannot verify the repository or destination team. Reload before assigning.</Text>
         )}
-        {atDestination && !stale && query.isSuccess && !query.isFetching && (
+        {atDestination && !stale && settled && (
           <OwnershipReceipt title={ownershipMessage(preview)} />
         )}
         {ownershipChanged && !atDestination && (
           <Banner
             status="warning"
-            title="The repository has moved"
-            description="Close this preview and reopen the repository from its current owning team before moving it again."
-          />
+            ref={focusIfLost}
+            tabIndex={-1}
+            title="Repository ownership changed"
+            description={currentOwner(preview)}
+            collapsible={false}
+          >
+            {preview.previous_team_id === null ? (
+              <Text>
+                In Repositories, choose{" "}
+                <Link to={`/teams?assign_repository=${repositoryId}`}>Assign to a team</Link>.
+              </Text>
+            ) : (
+              <Link to={`/teams/${preview.previous_team_id}?team_id=${preview.previous_team_id}`}>
+                Open team #{preview.previous_team_id}
+              </Link>
+            )}
+          </Banner>
         )}
         {verified && !ownershipChanged && (
           <>
@@ -1273,6 +1290,7 @@ function OwnershipDocumentationConfirmation({
             <Button
               ref={focusIfLost}
               label="Refresh assignment preview"
+              tooltip="Check current ownership without sending the assignment again."
               isDisabled={query.isFetching || save.isPending}
               onClick={async () => {
                 const result = await query.refetch();

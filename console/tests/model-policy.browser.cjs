@@ -200,7 +200,13 @@ async function verify(browser, width) {
       assert.equal(await jobs.inputValue(), "1000");
       const users = page.getByRole("link", { name: "Users & roles" });
       await click(users);
-      await click(btn("Keep editing"));
+      const keepEditing = btn("Keep editing");
+      if (touch) await keepEditing.tap();
+      else {
+        // Let the dialog capture its opener before confirming with the keyboard.
+        await keepEditing.and(page.locator(":focus")).waitFor();
+        await page.keyboard.press("Enter");
+      }
       await guard.waitFor({ state: "hidden" });
       if (!touch) await users.and(page.locator(":focus")).waitFor();
       assert.equal(new URL(page.url()).pathname, "/settings");
@@ -376,9 +382,9 @@ async function verify(browser, width) {
   assert.equal(await limit.inputValue(), "6");
   assert.match(await selected.innerText(), /Dedicated/);
   assert(await capacity.isVisible());
-  const retry = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/api/teams/1/model-policy"));
+  const policyRetry = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/api/teams/1/model-policy"));
   await click(save);
-  await retry;
+  await policyRetry;
   await stayWhileSaving();
   policyResponse.resolve();
   await page.getByText("Team model policy saved.").waitFor();

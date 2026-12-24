@@ -228,7 +228,8 @@ function SettingsEditor({
   }
   const canSave =
     dirty && !!draft.model.trim() && !Object.values(draft).includes(null) &&
-    pages.ready && !!original.defaults_revision && !pending && !conflict && !defaultsChanged;
+    pages.ready && !!original.defaults_revision && !!data.defaults_revision &&
+    !pending && !conflict && !defaultsChanged;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;

@@ -727,10 +727,13 @@ async function verify(browser, width) {
       await comparison.getByText("Saved · 9", { exact: true }).first().waitFor();
       settingsPage.settings.job_retry_seconds = previous.settings.job_retry_seconds = 47;
       settingsPage.defaults_revision = "c".repeat(64);
-      await page.context().setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
-      await page.clock.fastForward(6000);
-      await page.context().setOffline(false);
+      async function reconnect() {
+        await page.context().setOffline(true);
+        await page.waitForFunction(() => !navigator.onLine);
+        await page.clock.fastForward(6000);
+        await page.context().setOffline(false);
+      }
+      await reconnect();
       await comparison.getByRole("alert").filter({ hasText: "Settings changed." }).waitFor();
       assert(await btn("Replace draft").isDisabled());
       await click(btn("Cancel"));
@@ -745,30 +748,48 @@ async function verify(browser, width) {
       assert.equal(settingsPage.settings.job_retry_seconds, 47);
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 9]]);
 
-      // A denied PUT alone must remove the editor, even while /me still says owner.
+      // Reconnecting during an upgrade can return a newer revision from an older server.
       const methods = [];
+      let legacy = true;
       await page.route("**/api/settings", route => {
-        methods.push(route.request().method());
+        const method = route.request().method();
+        methods.push(method);
+        if (method === "GET") return route.fulfill({
+          json: legacy ? { ...settingsPage, defaults_revision: undefined } : settingsPage,
+        });
         return route.fulfill({ status: 403 });
       });
       await jobs.fill("320");
+      await submit.and(page.locator(":enabled")).waitFor();
+      settingsPage.revision++;
+      await reconnect();
+      const unavailable = page.getByText("Saving and restoring are unavailable");
+      await unavailable.waitFor();
+      assert.equal(await jobs.inputValue(), "320");
+      assert(await submit.isDisabled());
+      await jobs.evaluate(input => input.form.requestSubmit());
+      legacy = false;
+      await reconnect();
+      await submit.and(page.locator(":enabled")).waitFor();
+      assert.equal(await jobs.inputValue(), "320");
+      assert.deepEqual(methods.splice(0), ["GET", "GET"]);
+
+      // A denied PUT alone must remove the editor, even while /me still says owner.
       await click(submit);
       await checkDenied();
       assert.deepEqual(methods, ["PUT"]);
 
       // An older server cannot validate the environment defaults on save.
-      await page.route("**/api/settings", route => route.fulfill({
-        json: { ...settingsPage, defaults_revision: undefined },
-      }), { times: 1 });
+      legacy = true;
       await click(btn("Retry"));
-      await page.getByText("Saving and restoring are unavailable").waitFor();
+      await unavailable.waitFor();
       await jobs.fill("320");
       await btn("Discard edits").and(page.locator(":enabled")).waitFor();
       assert(await submit.isDisabled());
       assert.equal(await compare.count(), 0);
       await jobs.evaluate(input => input.form.requestSubmit());
       await click(btn("Discard edits"));
-      assert.deepEqual(methods, ["PUT"]);
+      assert.deepEqual(methods, ["PUT", "GET"]);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");

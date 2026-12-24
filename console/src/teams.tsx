@@ -5,6 +5,7 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
+import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import {
@@ -127,6 +128,7 @@ export function ConfirmAction({
   recovery?: string;
 }) {
   const refresh = useTeamRefresh(resetKey);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setVisible] = useState(false);
   function setOpen(value: boolean) {
     setVisible(value);
@@ -175,6 +177,7 @@ export function ConfirmAction({
           cell, so it is wrapped to size to its label instead. */}
       <HStack gap={3} wrap="wrap" align="center">
         <Button
+          ref={trigger}
           label={label}
           variant={variant}
           size={size}
@@ -241,7 +244,10 @@ export function ConfirmAction({
               variant="secondary"
               type="button"
               isDisabled={action.isPending}
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                setOpen(false);
+                trigger.current?.focus();
+              }}
             />
           </HStack>
         </Form>
@@ -1132,85 +1138,89 @@ function TeamRepositories({
     },
   });
   type TeamRepository = TeamRepositoryPage["items"][number];
-  const repositoryColumns: TableColumn<TeamRepository>[] = [
-    {
-      key: "repository",
-      header: "Repository",
-      width: proportional(2, { minWidth: 260 }),
-      renderCell: (repo) => (
-        <VStack gap={1}>
-          <Link
-            to={`/history?repository=${encodeURIComponent(repo.repository)}&team_id=${team.id}`}
-          >
-            {repo.repository}
-          </Link>
-          <Text color="secondary" type="supporting">
-            Assigned {time(repo.assigned_at)}
-          </Text>
-          <Link to={`/repositories?documentation_repository=${repo.repository_id}&team_id=${team.id}`}>Documentation settings</Link>
-          <Link to={`/repositories?review_requesters_repository=${repo.repository_id}&team_id=${team.id}`}>Who can request reviews</Link>
-        </VStack>
-      ),
-    },
-    {
-      key: "enabled",
-      header: "Review Agent",
-      width: pixel(120),
-      renderCell: (repo) => (repo.enabled ? "Enabled" : "Disabled"),
-    },
-    {
-      key: "access",
-      header: "GitHub access",
-      width: pixel(140),
-      renderCell: (repo) => repo.access?.replaceAll("_", " ") ?? "Not granted",
-    },
-    {
-      key: "profile",
-      header: "Profile",
-      width: pixel(110),
-      renderCell: (repo) => repo.profile ?? "—",
-    },
-    ...(admin
-      ? [
-          {
-            key: "actions",
-            header: "Actions",
-            width: pixel(200),
-            renderCell: (repo: TeamRepository) => (
-              <VStack gap={1} hAlign="start">
-                {moving?.repository_id === repo.repository_id ? (
-                  <Text type="supporting">{checking ? "Check the earlier move above" :
-                    destination ? "Confirm the move above" : "Choose a destination above"}</Text>
-                ) : (
-                  <Button
-                    label="Move to another team"
-                    isDisabled={transferring || pending.has(repo.repository_id)}
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setDestination("");
-                      setTeamSearch("");
-                      if (moved) interruptedMoves?.dismiss(moved.repositoryId);
-                      setMoved(null);
-                      setMoving({ ...repo, after });
-                    }}
-                  />
-                )}
-                <ConfirmAction
-                  label="Remove repository"
-                  canConfirm={!pending.has(repo.repository_id)}
-                  path={`/api/teams/${team.id}/repositories/${repo.repository_id}/remove`}
-                  resetKey={["ownership-documentation", repo.repository_id]}
-                  description={`Disable reviews for ${repo.repository} and remove its team ownership. Stored review history is retained for platform administrators.`}
-                  danger
-                  variant="ghost"
-                  size="sm"
-                />
-              </VStack>
-            ),
-          } satisfies TableColumn<TeamRepository>,
-        ]
-      : []),
+  const { compact, ref, textScale } = useTableLayout(admin ? 900 : 700);
+  const table = useRef<HTMLTableElement>(null);
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && table.current?.contains(active) && active.matches(":focus-visible")) {
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [compact]);
+  const reviewState = (repo: TeamRepository) => repo.enabled ? "Enabled" : "Disabled";
+  const githubAccess = (repo: TeamRepository) => repo.access?.replaceAll("_", " ") ?? "Not granted";
+  function identity(repo: TeamRepository) {
+    return (
+      <VStack gap={2}>
+        <Link to={`/history?repository=${encodeURIComponent(repo.repository)}&team_id=${team.id}`}>
+          <Text weight="medium" wordBreak="break-word">{repo.repository}</Text>
+        </Link>
+        <Text color="secondary" type="supporting">Assigned {time(repo.assigned_at)}</Text>
+        {compact && (
+          <MetadataList label={{ position: textScale > 1.25 ? "top" : "start" }}>
+            <MetadataListItem label="Review Agent">{reviewState(repo)}</MetadataListItem>
+            <MetadataListItem label="GitHub access">{githubAccess(repo)}</MetadataListItem>
+            <MetadataListItem label="Profile">
+              <Text wordBreak="break-word">{repo.profile ?? "—"}</Text>
+            </MetadataListItem>
+          </MetadataList>
+        )}
+        <Link to={`/repositories?documentation_repository=${repo.repository_id}&team_id=${team.id}`}>Documentation settings</Link>
+        <Link to={`/repositories?review_requesters_repository=${repo.repository_id}&team_id=${team.id}`}>Who can request reviews</Link>
+      </VStack>
+    );
+  }
+  function actions(repo: TeamRepository) {
+    return (
+      <VStack gap={1} hAlign="start">
+        {moving?.repository_id === repo.repository_id ? (
+          <Text type="supporting">{checking ? "Check the earlier move above" :
+            destination ? "Confirm the move above" : "Choose a destination above"}</Text>
+        ) : (
+          <Button
+            label="Move to team"
+            isDisabled={transferring || pending.has(repo.repository_id)}
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setDestination("");
+              setTeamSearch("");
+              if (moved) interruptedMoves?.dismiss(moved.repositoryId);
+              setMoved(null);
+              setMoving({ ...repo, after });
+            }}
+          />
+        )}
+        <ConfirmAction
+          label="Remove repository"
+          canConfirm={!pending.has(repo.repository_id)}
+          path={`/api/teams/${team.id}/repositories/${repo.repository_id}/remove`}
+          resetKey={["ownership-documentation", repo.repository_id]}
+          description={`Disable reviews for ${repo.repository} and remove its team ownership. Stored review history is retained for platform administrators.`}
+          danger
+          variant="ghost"
+          size="sm"
+        />
+      </VStack>
+    );
+  }
+  // Keep links and confirmations in the same cell when the panel changes width.
+  const repositoryColumn: TableColumn<TeamRepository> = {
+    key: "repository",
+    header: "Repository",
+    width: compact ? proportional(1) : proportional(2, { minWidth: admin ? 460 : 260 }),
+    renderCell: (repo) => (
+      <Grid columns={admin && !compact ? 2 : 1} gap={3} align="start">
+        {identity(repo)}
+        {admin && actions(repo)}
+      </Grid>
+    ),
+  };
+  const scaledWidth = (width: number) => pixel(Math.ceil(width * textScale));
+  const repositoryColumns: TableColumn<TeamRepository>[] = compact ? [repositoryColumn] : [
+    repositoryColumn,
+    { key: "enabled", header: "Review Agent", width: scaledWidth(120), renderCell: reviewState },
+    { key: "access", header: "GitHub access", width: scaledWidth(140), renderCell: githubAccess },
+    { key: "profile", header: "Profile", width: scaledWidth(144), renderCell: (repo) => repo.profile ?? "—" },
   ];
   return (
     <>
@@ -1389,11 +1399,12 @@ function TeamRepositories({
       {query.data?.items.length ? (
         <VStack
           gap={4}
-          tabIndex={0}
+          ref={ref}
           role="region"
           aria-label="Team repositories"
         >
           <Table
+            ref={table}
             aria-label="Team repositories"
             data={query.data.items}
             columns={repositoryColumns}

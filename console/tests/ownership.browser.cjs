@@ -172,7 +172,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const confirm = button("Confirm move");
   async function openMove(samePage = false) {
     if (!samePage) await page.goto("/teams/1?team_id=1");
-    await press(button("Move to another team").first());
+    await press(button("Move to team").first());
     await page.getByRole("textbox", { name: "Find destination team" }).fill("Ca");
     await press(page.getByRole("combobox", { name: "Destination" }));
     const option = page.getByRole("option", { name: team.name, exact: true });
@@ -183,7 +183,22 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   }
   async function removeRepository() {
     const remove = button("Remove repository");
+    if (!touch) {
+      // Reflow must preserve the keyboard target and the open confirmation.
+      const link = page.getByRole("link", { name: "Documentation settings", exact: true });
+      await link.focus();
+      await page.setViewportSize({ width: 390, height: 850 });
+      await page.getByRole("columnheader", { name: "Profile" }).waitFor({ state: "hidden" });
+      assert(await link.evaluate(el => el === document.activeElement));
+    }
     await press(remove);
+    if (!touch) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.getByRole("columnheader", { name: "Profile" }).waitFor();
+      await press(button("Cancel"));
+      assert(await remove.evaluate(el => el === document.activeElement));
+      await press(remove);
+    }
     const lost = dropRemoval && page.waitForEvent("requestfailed", r => r.method() === "POST");
     await press(remove.and(page.locator("form button")));
     if (lost) await lost;

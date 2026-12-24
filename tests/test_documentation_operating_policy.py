@@ -272,9 +272,21 @@ class DocumentationPolicyAPITests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404, response.text)
 
-    def test_waiting_former_maintainer_write_observes_committed_transfer(self) -> None:
-        from concurrent.futures import ThreadPoolExecutor, TimeoutError
-        from threading import Event
+    def wait_for_blocked_calls(self, connection, count: int) -> None:
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if connection.execute(
+                "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted "
+                "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            ).fetchone()[0] == count:
+                return
+            time.sleep(0.02)
+        self.fail(f"Expected {count} calls waiting for this transaction")
+
+    def test_waiting_preview_and_former_maintainer_observe_committed_transfer(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
         from uuid import UUID
         from review_agent.console import application as console_application
         from review_agent.postgres import repository_requests, team_access
@@ -298,10 +310,8 @@ class DocumentationPolicyAPITests(unittest.TestCase):
         runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
         runtime.open()
         self.addCleanup(runtime.close)
-        entered = Event()
 
         def save():
-            entered.set()
             return console_application.save_repository_documentation_policy(
                 runtime,
                 access=team_access.AccessRequest(UUID(user["id"])),
@@ -310,7 +320,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 expected_revision=revision,
             )
 
-        with ThreadPoolExecutor(max_workers=1) as executor:
+        with ThreadPoolExecutor(max_workers=2) as executor:
             with psycopg.connect(DSN) as connection, connection.transaction():
                 team_access.lock_access_change(connection)
                 owner_id = connection.execute(
@@ -319,10 +329,6 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 owner = team_access.resolve_scope(
                     connection, team_access.AccessRequest(owner_id)
                 )
-                pending = executor.submit(save)
-                self.assertTrue(entered.wait(2))
-                with self.assertRaises(TimeoutError):
-                    pending.result(timeout=0.05)
                 repository_requests.assign(
                     connection,
                     owner,
@@ -331,11 +337,20 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                     expected_team_id=self.team,
                     reason="Transfer",
                 )
+                pending = executor.submit(save)
+                preview = executor.submit(
+                    self.client.get,
+                    f"/api/repository-ownership/{repository_id}/preview",
+                    params={"destination_team_id": self.other},
+                )
+                self.wait_for_blocked_calls(connection, 2)
+            response = preview.result(timeout=3)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["previous_team_id"], self.other)
             with self.assertRaises(team_access.ResourceNotFound):
                 pending.result(timeout=3)
 
     def test_assignment_requires_a_fresh_preview_after_either_name_changes(self) -> None:
-        import time
         from concurrent.futures import ThreadPoolExecutor
 
         repository_id = self.repositories[2]
@@ -368,18 +383,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 ),
             )
             pending = executor.submit(assign, original["revision"])
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if connection.execute(
-                    "SELECT 1 FROM pg_locks WHERE NOT granted "
-                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1"
-                ).fetchone():
-                    break
-                if pending.done():
-                    self.fail(f"PUT did not wait: {pending.result().status_code}")
-                time.sleep(0.02)
-            else:
-                self.fail("Assignment did not wait for the repository rename")
+            self.wait_for_blocked_calls(connection, 1)
         response = pending.result(timeout=5)
         self.assertEqual(response.status_code, 409, response.text)
         renamed = preview()

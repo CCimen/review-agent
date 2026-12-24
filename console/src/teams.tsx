@@ -56,10 +56,12 @@ import { Empty, Form, Freshness, time, useLiveSearch } from "./ui";
 
 type TeamRole = components["schemas"]["TeamRole"];
 
-function useTeamRefresh() {
+function useTeamRefresh(resetKey?: readonly unknown[]) {
   const client = useQueryClient();
-  return () =>
-    Promise.all(
+  return () => {
+    // Invalidation alone can reuse an initial read started before the write.
+    if (resetKey) void client.resetQueries({ queryKey: resetKey });
+    return Promise.all(
       [
         "access",
         "teams",
@@ -73,6 +75,7 @@ function useTeamRefresh() {
         "overview",
       ].map((name) => client.invalidateQueries({ queryKey: [name] })),
     );
+  };
 }
 
 export function ConfirmAction({
@@ -81,6 +84,7 @@ export function ConfirmAction({
   body,
   description,
   done,
+  resetKey,
   method = "POST",
   danger = false,
   width,
@@ -99,6 +103,7 @@ export function ConfirmAction({
   body?: Record<string, unknown>;
   description: string;
   done?: () => void;
+  resetKey?: readonly unknown[];
   method?: "POST" | "PUT";
   danger?: boolean;
   /** Set when the trigger shares a column with another button, so the two
@@ -118,7 +123,7 @@ export function ConfirmAction({
   onError?: (error: Error) => void;
   recovery?: string;
 }) {
-  const refresh = useTeamRefresh();
+  const refresh = useTeamRefresh(resetKey);
   const [open, setVisible] = useState(false);
   function setOpen(value: boolean) {
     setVisible(value);
@@ -872,15 +877,14 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
 }
 
 function TeamRepositories({
-  interruptedMoves: tracker,
+  interruptedMoves,
   team,
   maintain,
 }: {
-  interruptedMoves: MoveTracker;
+  interruptedMoves: ReturnType<typeof usePageMoves>;
   team: Team;
   maintain: boolean;
 }) {
-  const interruptedMoves = usePageMoves(tracker);
   const scope = useScope();
   const refresh = useTeamRefresh();
   const [params] = useSearchParams();
@@ -996,6 +1000,7 @@ function TeamRepositories({
                   label="Remove repository"
                   canConfirm={!pending.has(repo.repository_id)}
                   path={`/api/teams/${team.id}/repositories/${repo.repository_id}/remove`}
+                  resetKey={["ownership-documentation", repo.repository_id]}
                   description={`Disable reviews for ${repo.repository} and remove its team ownership. Stored review history is retained for platform administrators.`}
                   danger
                   variant="ghost"
@@ -1010,7 +1015,6 @@ function TeamRepositories({
   return (
     <>
       <Heading level={2}>Repositories</Heading>
-      {interruptedMoves?.rechecks.map((move) => <RecheckMove key={move.repositoryId} {...move} />)}
       <Text as="p">Each repository belongs to one team.</Text>
       {maintain ? (
         <Collapsible
@@ -1435,7 +1439,8 @@ export function RepositoryRequests({
   );
 }
 
-export function TeamDetail({ interruptedMoves }: { interruptedMoves: MoveTracker }) {
+export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
+  const interruptedMoves = usePageMoves(tracker);
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params);
@@ -1449,6 +1454,8 @@ export function TeamDetail({ interruptedMoves }: { interruptedMoves: MoveTracker
     isAdmin(scope.current.role) || team?.role === "maintainer";
   return (
     <>
+      {tab === "repositories" && (!query.error || isTemporaryFailure(query.error)) &&
+        interruptedMoves?.rechecks.map((move) => <RecheckMove key={move.repositoryId} {...move} />)}
       {team ? (
         <>
           <VStack gap={3}>

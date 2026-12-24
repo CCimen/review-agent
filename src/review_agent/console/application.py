@@ -1210,7 +1210,9 @@ def repository_ownership_documentation_preview(
     repository_id: int,
     destination_team_id: int | None,
 ) -> docs_policy.OwnershipDocumentationPreview:
-    with _transaction(runtime, access) as (connection, scope):
+    # A recovery read must wait for an in-flight transfer before resolving
+    # access. Otherwise a pre-commit snapshot can report the previous owner.
+    with _transaction(runtime, access, write=True) as (connection, scope):
         return docs_policy.ownership_preview(
             connection,
             scope,

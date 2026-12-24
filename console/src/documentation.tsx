@@ -1184,6 +1184,10 @@ function OwnershipDocumentationConfirmation({
   const pending = usePendingOwnershipIds().has(repositoryId);
   const uncertain = save.isError && isTemporaryFailure(save.error);
   const stale = needsOwnershipCheck(save.error);
+  // A read can overtake a queued PUT. Permit an explicit retry for this
+  // attempt only, without clearing the warning or the refresh action.
+  const [checkedFailure, setCheckedFailure] = useState<Error | null>(null);
+  const canRetry = uncertain && checkedFailure === save.error;
   // Keep the last confirmed preview mounted during a background refresh,
   // but never show another visit's cache or a failed read as current.
   const confirmedHere = !pending && query.isSuccess && query.isFetchedAfterMount;
@@ -1200,7 +1204,7 @@ function OwnershipDocumentationConfirmation({
     done(ownershipMessage(preview));
     void refresh(preview);
   }, [recovered, preview, save, done, refresh]);
-  const canSave = verified && !ownershipChanged && !stale && settled && !save.isPending;
+  const canSave = verified && !ownershipChanged && (!stale || canRetry) && settled && !save.isPending;
   return (
     <Form
       onSubmit={(event) => {
@@ -1273,9 +1277,11 @@ function OwnershipDocumentationConfirmation({
                   ? "Ownership or policy changed"
                   : "Could not move the repository"
             }
-            description={uncertain
-              ? "The move may already have completed. Refresh the preview to check who owns the repository before trying again."
-              : save.error.message}
+            description={canRetry
+              ? "Ownership was unchanged at the last check. The earlier request may still complete. Refresh again or confirm to retry."
+              : uncertain
+                ? "The move may already have completed. Refresh the preview to check who owns the repository before trying again."
+                : save.error.message}
           />
         )}
         <HStack gap={3} wrap="wrap">
@@ -1286,9 +1292,13 @@ function OwnershipDocumentationConfirmation({
               tooltip="Check current ownership without sending the assignment again."
               isDisabled={query.isFetching || save.isPending}
               onClick={async () => {
+                setCheckedFailure(null);
                 const result = await query.refetch();
-                if (result.isSuccess && !result.isFetching &&
-                    result.data.previous_team_id !== destinationTeamId) save.reset();
+                if (!result.isSuccess || result.isFetching ||
+                    !matchesAssignment(result.data, repositoryId, destinationTeamId) ||
+                    result.data.previous_team_id !== expectedTeamId) return;
+                if (uncertain) setCheckedFailure(save.error);
+                else save.reset();
               }}
             />
           )}

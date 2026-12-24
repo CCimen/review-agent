@@ -89,7 +89,7 @@ def runtime() -> Mock:
 
 def unregistered_snapshot(pull: dict[str, Any]) -> review_runs.SnapshotResult[dict[str, Any]]:
     return review_runs.SnapshotResult(
-        pull=pull, run=review_runs.ValidatedRun("a" * 40, HEAD, None),
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, HEAD),
     )
 
 
@@ -401,14 +401,12 @@ class ReviewPartToolTests(unittest.TestCase):
         ]
         client.get_large_review_diff.side_effect = GitHubGatewayRejected("large_diff_unavailable")
 
-        def validate(_runtime, subject, *, phase, pull_loader, expected_head_sha=None):
-            self.assertEqual(phase, "fetching_pr")
-            current = pull_loader()
-            if current.head_sha != HEAD:
-                raise review_runs.ReviewRunTerminal(subject.run_id, newly_terminalized=True)
-            return review_runs.SnapshotResult(
-                pull=current.payload, run=review_runs.ValidatedRun("a" * 40, HEAD, 3001),
+        def validate(_connection, *, head_sha, **_kwargs):
+            scope = SimpleNamespace(
+                base_sha="a" * 40, head_sha=HEAD, registered_file_count=3001,
+                run=SimpleNamespace(failure_code=None),
             )
+            return scope, head_sha == HEAD, False
 
         with (
             patch.object(source_tools, "gateway_source_session", return_value=source),
@@ -416,7 +414,8 @@ class ReviewPartToolTests(unittest.TestCase):
             patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
             patch.object(review_runs, "load_live_run_state",
                          return_value=replace(state, phase="fetching_pr", file_index=index)),
-            patch.object(review_runs, "load_live_snapshot", side_effect=validate),
+            patch.object(review_runs, "_require_live_scope"),
+            patch.object(review_runs.postgres_review_runs, "validate_snapshot", side_effect=validate),
             patch.object(review_source_initialization.coverage, "registered_inventory",
                          return_value={f"{i}.py": ("modified", None) for i in range(3001)}),
             patch.object(source_tools, "mark_run_failed") as failed,

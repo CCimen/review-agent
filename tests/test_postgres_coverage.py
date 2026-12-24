@@ -465,8 +465,8 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
-    def test_delivery_retry_after_database_timeout_still_requests_unseen_diffs(self) -> None:
-        run_id, _, source = self.run_reaching(ReviewPhase.REVIEWING)
+    def test_delivery_retries_after_database_timeout_and_missing_count_still_request_unseen_diffs(self) -> None:
+        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=source),
             patch.object(deliver_tool, "postgres_runtime", return_value=self.runtime),
@@ -475,13 +475,20 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         ):
             with patch.object(review_runs, "summarize_coverage", side_effect=psycopg.errors.QueryCanceled()):
                 busy = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            del pull["changed_files"]
+            missing = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            self.assertTrue(missing["retryable"])
+            with self.runtime.transaction() as connection:
+                self.assertEqual(postgres_review_runs.get_run(connection, run_id).phase, ReviewPhase.REVIEWING)
+            pull["changed_files"] = 3001
             retried = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
         self.assertTrue(busy["retryable"])
         prepare.assert_not_called()
-        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 1))
+        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 3001))
 
     def test_delivery_after_a_push_supersedes_instead_of_failing_the_run(self) -> None:
-        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING)
+        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
+        del pull["changed_files"]
         pull["head"] = {"sha": "c" * 40}
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=source),

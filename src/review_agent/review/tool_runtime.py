@@ -363,11 +363,20 @@ def run_subject(
 def pull_snapshot(
     pull: JsonObject,
 ) -> review_runs.RunPullSnapshot[JsonObject]:
+    def validate_registered_count(registered: int | None) -> None:
+        # A complete Git inventory cannot switch back to a capped REST diff.
+        if (
+            registered is not None and registered > GITHUB_PR_FILES_LIMIT
+            and pull.get("changed_files") != registered
+        ):
+            raise RetryableSourceError(retry_at=None)
+
     return review_runs.RunPullSnapshot(
         payload=pull,
         base_sha=pull_base_sha(pull),
         head_sha=pull_head_sha(pull),
         open=pull.get("state") == "open",
+        validate_registered_count=validate_registered_count,
     )
 
 
@@ -418,14 +427,6 @@ def review_run_snapshot(
             expected_head_sha=expected_head_sha,
         )
     )
-    # For a complete Git inventory the live file count is a cross-check,
-    # never permission to switch back to a capped REST or rendered diff.
-    registered = result.run.registered_file_count
-    if (
-        registered is not None and registered > GITHUB_PR_FILES_LIMIT
-        and result.pull.get("changed_files") != registered
-    ):
-        raise RetryableSourceError(retry_at=None)
     return result.pull
 
 

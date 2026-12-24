@@ -1411,6 +1411,10 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
                 service.read_review_source(request)
             authority.return_value = replace(scope, registered_file_count=None)
+            opener.open.side_effect = [_Response(b'{"head":'), IncompleteRead(b"short")]
+            for _ in range(2):
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
+                    service.read_review_source(request)
             opener.open.side_effect = None
             for initial in (missing, dict(missing, changed_files=3000), dict(missing, changed_files=20001)):
                 opener.open.return_value = _Response(json.dumps(initial).encode())

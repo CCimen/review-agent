@@ -1384,6 +1384,7 @@ class ToolContractTests(unittest.TestCase):
         source.client.get_changed_files_page.return_value = ReviewSourceBytes(
             state="ok", truncated=False, headers={},
             body=json.dumps([
+                {"filename": "unrelated.py", "sha": "e" * 40, "patch": "@@ -1 +1 @@\n-x\n+y"},
                 {"filename": "other.py", "sha": "c" * 40, "patch": "@@ -1 +1 @@\n-a\n+b"},
                 {"filename": "flags.py", "sha": "d" * 40, "patch": hunk},
             ]).encode(),
@@ -1434,6 +1435,7 @@ class ToolContractTests(unittest.TestCase):
             )
 
         contexts = {item.path: item for item in record.call_args.kwargs["changed_files"]}
+        self.assertEqual(set(contexts), {"flags.py", "other.py"})
         self.assertEqual(contexts["flags.py"].patch, hunk)
         self.assertEqual(contexts["other.py"].context_hash, "c" * 40)
         self.assertIsNone(contexts["other.py"].patch)

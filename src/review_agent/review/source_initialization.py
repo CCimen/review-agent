@@ -25,6 +25,7 @@ from ..domain.review import (
     changed_file_diff_size,
     part_sizes,
     plan_review_parts,
+    resolve_review_path,
 )
 from ..domain.model_execution import ModelWindow
 from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected, GitHubGatewayRetryable
@@ -174,6 +175,7 @@ def load_changed_files(
     source: GatewaySourceSession,
     maximum: int = changed_files.GITHUB_PR_FILES_LIMIT,
     *,
+    paths: Set[str] | None = None,
     patch_paths: Set[str] = frozenset(),
     git_files: list[ChangedFile] | None = None,
 ) -> list[JsonObject]:
@@ -211,11 +213,19 @@ def load_changed_files(
         }
 
     if git_files is not None:
-        return [context(entry) for entry in git_files]
+        # Git parsing and registration already verified the full inventory.
+        return [context(entry) for entry in git_files if paths is None or entry["path"] in paths]
+
+    def project(entry: ChangedFile) -> JsonObject | None:
+        # Keep one slot per REST item until the pager has chosen a complete pass.
+        if paths is not None and resolve_review_path(entry["path"]) not in paths:
+            return None
+        return context(entry)
+
     files, _ = changed_files.collect_changed_files(
-        _page_reader(source), context, max_files=maximum
+        _page_reader(source), project, max_files=maximum
     )
-    return files
+    return [item for item in files if item is not None]
 
 
 def _split_large_review(

@@ -103,34 +103,32 @@ def record_review_findings(args: dict[str, Any], **context: Any) -> str:
             ),
             expected_head_sha=head_sha,
         )
-        # Keep the entire inventory for validation even on an incomplete
-        # review. Only suggestions need patch bodies after a page is decoded.
+        finding_objects: list[JsonObject] = []
+        paths: set[str] = set()
         patch_paths: set[str] = set()
         for raw in findings:
-            if isinstance(raw, dict):
-                candidate = cast(JsonObject, raw)
-                path = candidate.get("path")
-                if isinstance(path, str) and candidate.get("suggestion") is not None:
-                    patch_paths.add(path)
+            if not isinstance(raw, dict):
+                raise ToolInputError("each finding must be an object")
+            finding = cast(JsonObject, raw)
+            finding_objects.append(finding)
+            path = parse_path(finding.get("path"))
+            paths.add(path)
+            if finding.get("suggestion") is not None:
+                patch_paths.add(path)
+
         files = load_changed_files(
             source,
+            paths=paths,
             patch_paths=patch_paths,
             git_files=registered_git_changes(
                 source, postgres_runtime(), reported=int(pull.get("changed_files") or 0),
             ),
         ) if findings else []
         changed_by_path = {str(item.get("path", "")): item for item in files}
-        finding_objects: list[JsonObject] = []
-        for raw_finding in findings:
-            if not isinstance(raw_finding, dict):
-                raise ToolInputError("each finding must be an object")
-            finding = cast(JsonObject, raw_finding)
-            finding_objects.append(finding)
-            finding_path = parse_path(finding.get("path"))
-            if finding_path not in changed_by_path:
-                raise ToolInputError(
-                    "every recorded finding must point to a changed pull-request file"
-                )
+        if not paths.issubset(changed_by_path):
+            raise ToolInputError(
+                "every recorded finding must point to a changed pull-request file"
+            )
 
         changed_file_records = tuple(
             review_findings.ChangedFileContext(

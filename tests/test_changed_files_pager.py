@@ -175,6 +175,10 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         self.assertEqual(files[0]["context_hash_source"], "blob")
         self.assertEqual(files[0]["context_hash"], f"{0:040x}")
 
+        # Pages without a selected file must still count towards the offset.
+        selected = source_tools.load_changed_files(self._source(master), paths={files[-1]["path"]})
+        self.assertEqual(selected, files[-1:])
+
     def test_limit_applies_to_whole_git_names_before_selecting_patches(self):
         prefix = ("d" * 199 + "/") * 2 + "x" * 99 + " "
         renamed = {

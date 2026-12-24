@@ -596,8 +596,8 @@ def _pr_diff_terminal_handoff(
     )
 
 
-def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> None:
-    review_run_snapshot(
+def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> JsonObject:
+    return review_run_snapshot(
         source=source,
         repository=key.repository,
         pr_number=key.pr_number,
@@ -621,7 +621,10 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
     snapshot = _diff_cache.get(key, "patches")
     if snapshot is None:
         git_files = (
-            registered_git_changes(source, postgres_runtime(), reported=key.reported_files, pull=pull)
+            registered_git_changes(
+                source, postgres_runtime(), reported=key.reported_files, pull=pull,
+                recheck=lambda: _validate_diff_fill(source, key),
+            )
             if shared is not None else None
         )
         index = (
@@ -640,7 +643,8 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
             entry for entry in index.files if entry["path"] not in added
         )
         snapshot = DiffSnapshot(diff, index.index_state, added)
-        _validate_diff_fill(source, key)
+        if git_files is None:
+            _validate_diff_fill(source, key)
         if index.index_state != "incomplete":
             _diff_cache.put(shared if shared is not None and git_files is not None else key, "patches", snapshot)
     return snapshot

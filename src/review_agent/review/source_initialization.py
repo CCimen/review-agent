@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Set
+from collections.abc import Callable, Set
 import hashlib
 import json
 import logging
@@ -133,8 +133,9 @@ def _large_changes(
         return None
 
 
-class _GitInventoryMismatch(ToolInputError):
-    """The gateway could not reproduce a registered Git inventory."""
+def _check_counts(original: JsonObject, current: JsonObject) -> None:
+    if any(current.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
+        raise RetryableSourceError(retry_at=None)
 
 
 def registered_git_changes(
@@ -143,6 +144,7 @@ def registered_git_changes(
     *,
     reported: int,
     pull: JsonObject,
+    recheck: Callable[[], JsonObject],
 ) -> list[ChangedFile] | None:
     """A full inventory beyond the REST ceiling can only come from Git.
 
@@ -156,9 +158,12 @@ def registered_git_changes(
     if len(inventory) <= changed_files.GITHUB_PR_FILES_LIMIT:
         return None
     files = _large_changes(source, pull)
+    # A cold read may fail precisely because the PR changed. Stop obsolete
+    # work before interpreting a mismatch or accepting the restored files.
+    _check_counts(pull, recheck())
     if (files is None or len(files) != reported or len(files) != len(inventory)
             or any(inventory.get(f["path"]) != (f["status"], f["previous_path"]) for f in files)):
-        raise _GitInventoryMismatch("could not restore the registered Git comparison")
+        raise ToolInputError("could not restore the registered Git comparison")
     return files
 
 
@@ -300,8 +305,7 @@ def initialize_review(
 
     def recheck_counts(original: JsonObject, phase: review_runs.RunPhase) -> JsonObject:
         current = snapshot(phase)
-        if any(current.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
-            raise RetryableSourceError(retry_at=None)
+        _check_counts(original, current)
         return current
 
     phase = persisted.phase
@@ -357,18 +361,14 @@ def initialize_review(
         planned = 0
         if split_window is not None:
             if files is None:
-                try:
-                    git_files = registered_git_changes(
-                        source, runtime, reported=changed_files_reported, pull=pull,
-                    )
-                except _GitInventoryMismatch:
-                    # A push can invalidate a cold Git fetch. Supersede that
-                    # run before treating a mismatch on unchanged commits as an error.
-                    recheck_counts(pull, phase)
-                    raise
+                git_files = registered_git_changes(
+                    source, runtime, reported=changed_files_reported, pull=pull,
+                    recheck=lambda: snapshot("fetching_pr"),
+                )
                 files = load_changed_files(source, git_files=git_files)
+                if git_files is None:
+                    pull = recheck_counts(pull, phase)
                 del git_files
-                pull = recheck_counts(pull, phase)
             planned = _split_large_review(source, runtime, files, split_window)
         if planned:
             return InitializedReview(

@@ -880,6 +880,10 @@ class ReviewGitHubGateway:
         ):
             raise GitHubGatewayRetryable("github_read_unavailable")
         if not changed_files.GITHUB_PR_FILES_LIMIT < count <= git_snapshot.MAX_FILES:
+            if registered is None:
+                # The worker just saw an eligible count on these same revisions.
+                # Retry inconsistent metadata before freezing a REST prefix.
+                raise GitHubGatewayRetryable("large_diff_interrupted")
             raise GitHubGatewayRejected("large_diff_unavailable")
         # No DB connection is held while downloading. Coalesce simultaneous
         # misses for the same run and keep scratch space bounded across teams.

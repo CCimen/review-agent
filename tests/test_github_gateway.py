@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
+from http.client import IncompleteRead
 import io
 import json
 from contextlib import nullcontext
@@ -1389,7 +1390,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         )
         request = ReviewSourceRequest("large_diff", 51, 61, 7)
         with (
-            patch.object(service, "_require_source_authority", return_value=scope),
+            patch.object(service, "_require_source_authority", return_value=scope) as authority,
             patch.object(github, "request_large_diff") as download,
         ):
             for stale in (pushed, dict(missing, state="closed")):
@@ -1409,17 +1410,33 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ]
             with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
                 service.read_review_source(request)
+            authority.return_value = replace(scope, registered_file_count=None)
+            opener.open.side_effect = None
+            for initial in (missing, dict(missing, changed_files=3000), dict(missing, changed_files=20001)):
+                opener.open.return_value = _Response(json.dumps(initial).encode())
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
+                    service.read_review_source(request)
             download.assert_not_called()
 
-    def test_reset_while_reading_a_large_diff_is_retryable(self) -> None:
+    def test_only_interrupted_large_diff_bodies_allow_final_rest_fallback(self) -> None:
         opener = Mock()
         opener.open.return_value = _Response(b"")
         client = ReviewGitHubGatewayClient("http://review-github-gateway:8646", opener=opener)
+        for failure in (ConnectionResetError(), TimeoutError(), IncompleteRead(b"short")):
+            opener.open.side_effect = failure
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"):
+                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
+            opener.open.side_effect = None
+            with (
+                patch.object(_Response, "read", side_effect=failure),
+                self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"),
+            ):
+                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
         with (
-            patch.object(_Response, "read", side_effect=ConnectionResetError()),
-            self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"),
+            patch.object(_Response, "read", side_effect=TimeoutError()),
+            self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"),
         ):
-            client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
+            client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
 
         # A broken error body must never authorize the Git-specific REST fallback.
         for status, error in ((409, GitHubGatewayRejected), (503, GitHubGatewayRetryable)):

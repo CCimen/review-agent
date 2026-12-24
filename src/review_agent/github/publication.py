@@ -562,13 +562,17 @@ class GitHubIssueCommentGateway:
         # Read all actual comments from complete responses.
         split_hints: dict[int, int] = {}
 
-        def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
+        def fetch(
+            number: int, size: int, *, hint_page: int | None = None,
+        ) -> tuple[list[IssueComment] | None, int]:
             nonlocal remaining, seen_through
             if remaining == 0:
                 raise GitHubPublicationError(
                     "github_comment_scan_budget_too_small", operation="list_issue_comments"
                 )
             remaining -= 1
+            if size == page_size:
+                hint_page = number
             try:
                 raw, _, link = self._request_json_with_token(
                     "GET",
@@ -577,15 +581,15 @@ class GitHubIssueCommentGateway:
                     payload=None,
                     max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
                     operation="list_issue_comments",
-                    probe_split=newest_first and size == page_size,
+                    probe_split=newest_first and hint_page is not None,
                 )
             except _OversizedCommentPage as exc:
                 if size == 1 or not remaining:
                     raise
                 # Preserve discovery even when the response body was capped.
                 link = exc.link
-                if exc.split_hint is not None:
-                    split_hints[number] = exc.split_hint
+                if hint_page is not None and exc.split_hint is not None:
+                    split_hints[hint_page] = exc.split_hint
                 raw = None
                 oversized = True
             else:
@@ -655,8 +659,16 @@ class GitHubIssueCommentGateway:
                     # The first quarter already exceeded the cap. Empty probes
                     # past the end may have no link to the last real quarter.
                     chunk, end = None, tail if any(chunks) else first
+                elif part == oversized_probe:
+                    chunk, end = None, tail
                 else:
-                    chunk, end = (None, tail) if part == oversized_probe else fetch(part, small)
+                    # A speculative half split may find the entire tail in
+                    # the lower half. Its prefix also starts the original page.
+                    lower = number == last and small == 50 and part == first and not any(chunks)
+                    chunk, end = fetch(part, small, hint_page=number if lower else None)
+                    if lower and chunk is None and end == first and 10 <= split_hints[number] < 25:
+                        # Repartition all 100 rows: twenties do not divide 50.
+                        return split(number, size, last, reserved)
                 if number == last and end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 # When reading backwards the final window has already been scanned.

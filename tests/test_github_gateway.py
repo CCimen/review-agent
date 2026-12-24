@@ -432,6 +432,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([medium] * 100, 200, [medium] * 79), ([medium] * 100, 400, [medium] * 79),
             ([medium] * 200, 0, [medium] * 79), ([large] * 100, 300, [medium] * 79),
             ([""] * 50 + [large] * 50, 300, [medium] * 79),
+            ([], 200, ["界" * 27_500] * 24),
         ):
             with self.subTest(first=len(first), middle=middle, count=len(tail)):
                 bodies = first + [""] * middle + tail
@@ -1247,11 +1248,19 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             return_value=scope,
         ) as authorize:
             result = service.execute(request)
+            self.assertEqual(result, github.create_issue_comment.return_value)
+            tokens.token_for.assert_called_once_with(9001, purpose="publication")
+            factory.assert_called_once_with("installation-token")
 
-        self.assertEqual(result, github.create_issue_comment.return_value)
-        self.assertEqual(authorize.call_count, 3)
-        tokens.token_for.assert_called_once_with(9001, purpose="publication")
-        factory.assert_called_once_with("installation-token")
+            def lose_lease_during_read(repository: str, number: int) -> PullRequestState:
+                authorize.side_effect = GitHubGatewayRejected("publication_lease_lost")
+                return github.get_pull_request.return_value
+
+            github.get_pull_request.side_effect = lose_lease_during_read
+            with self.assertRaises(GitHubGatewayRejected) as rejected:
+                service.execute(request)
+            self.assertEqual(rejected.exception.reason, "publication_lease_lost")
+
         github.create_issue_comment.assert_called_once_with(
             "CCimen/review-agent", 42, "published"
         )

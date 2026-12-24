@@ -185,26 +185,26 @@ class GitHubPublicationError(RuntimeError):
         self.retry_at = retry_at
 
 
-def _extends_past_half(data: bytes) -> bool:
+def _comment_split_hint(data: bytes) -> int:
     # Scheduling hint only. The last UTF-8 character or object can be cut.
     # Never accept a comment or retain a body from an incomplete response.
     text = data.decode("utf-8", errors="replace")
     decoder = json.JSONDecoder()
     cursor = 0
-    try:
-        for _ in range(50):
+    for complete in range(50):
+        try:
             _, cursor = decoder.raw_decode(text, text.index("{", cursor))
-    except (ValueError, RecursionError):
-        return False
+        except (ValueError, RecursionError):
+            return 5 if complete < 25 else 25
     # At exactly the byte cap we may see only the separator before row 51.
-    return text.find(",", cursor) >= 0
+    return 50 if text.find(",", cursor) >= 0 else 25
 
 
 class _OversizedCommentPage(GitHubPublicationError):
-    def __init__(self, link: str | None, past_half: bool = False) -> None:
+    def __init__(self, link: str | None, split_hint: int | None = None) -> None:
         super().__init__("github_response_too_large", operation="list_issue_comments")
         self.link = link
-        self.past_half = past_half
+        self.split_hint = split_hint
 
 
 class GitHubPublicationAuthorityLost(GitHubPublicationError):
@@ -384,7 +384,7 @@ class GitHubIssueCommentGateway:
         payload: dict[str, object] | None,
         max_bytes: int,
         operation: str,
-        probe_half: bool = False,
+        probe_split: bool = False,
     ) -> tuple[object, int, str | None]:
         if not endpoint.startswith("/") or "//" in endpoint:
             raise GitHubPublicationError("invalid_github_endpoint")
@@ -448,7 +448,7 @@ class GitHubIssueCommentGateway:
                 ) from exc
             if len(data) > max_bytes:
                 if operation == "list_issue_comments":
-                    raise _OversizedCommentPage(link_header, probe_half and _extends_past_half(data))
+                    raise _OversizedCommentPage(link_header, _comment_split_hint(data) if probe_split else None)
                 raise GitHubPublicationError(
                     "github_response_too_large",
                     operation=operation,
@@ -558,9 +558,9 @@ class GitHubIssueCommentGateway:
         chunks_per_page = page_size // smaller[page_size]
         seen_through = 0
 
-        # Only the scheduling hint survives a capped response. A first
-        # half that fits lets us start with halves instead of four quarters.
-        half_pages: set[int] = set()
+        # A capped 100-row response tells us which smaller window to try
+        # at its start. Read all actual comments from complete responses.
+        split_hints: dict[int, int] = {}
 
         def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
             nonlocal remaining, seen_through
@@ -577,15 +577,15 @@ class GitHubIssueCommentGateway:
                     payload=None,
                     max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
                     operation="list_issue_comments",
-                    probe_half=newest_first and size == page_size,
+                    probe_split=newest_first and size == page_size,
                 )
             except _OversizedCommentPage as exc:
                 if size == 1 or not remaining:
                     raise
                 # Preserve discovery even when the response body was capped.
                 link = exc.link
-                if exc.past_half:
-                    half_pages.add(number)
+                if exc.split_hint is not None:
+                    split_hints[number] = exc.split_hint
                 raw = None
                 oversized = True
             else:
@@ -622,7 +622,8 @@ class GitHubIssueCommentGateway:
             # Each smaller size divides the original window exactly. Read the
             # newest chunk first so a deletion causes overlap instead of a gap.
             available = remaining - reserved
-            small = size // 2 if size == page_size and number in half_pages else smaller[size]
+            hint = split_hints.get(number) if size == page_size else None
+            small = 50 if hint == 50 else smaller[size]
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
@@ -646,7 +647,12 @@ class GitHubIssueCommentGateway:
                     # reverse order so changes cannot hide a shifted marker.
                     oversized_probe = probe_number
             for part in range(tail - len(chunks), first - 1, -1):
-                chunk, end = (None, tail) if part == oversized_probe else fetch(part, small)
+                if number == last and part == first and hint == 5:
+                    # The first quarter already exceeded the cap. Empty probes
+                    # past the end may have no link to the last real quarter.
+                    chunk, end = None, tail if any(chunks) else first
+                else:
+                    chunk, end = (None, tail) if part == oversized_probe else fetch(part, small)
                 if number == last and end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 # When reading backwards the final window has already been scanned.
@@ -661,7 +667,7 @@ class GitHubIssueCommentGateway:
 
         first_page, last_page = fetch(1, page_size)
         first_page_reads = chunks_per_page if first_page is None else 1
-        first_minimum = 2 if 1 in half_pages else first_page_reads
+        first_minimum = 2 if split_hints.get(1) == 50 else first_page_reads
         if newest_first and last_page > 1 and max_pages < 2:
             raise GitHubPublicationError("github_comment_scan_budget_too_small")
         lowest = 1
@@ -687,7 +693,7 @@ class GitHubIssueCommentGateway:
             # Two tail reads plus one per interior page consume 'page' reads.
             after_halves = remaining - page
             if tail and after_halves in (first_minimum, first_page_reads):
-                half_pages.add(page)
+                split_hints[page] = 50
                 items, last = None, last_page
             elif page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page

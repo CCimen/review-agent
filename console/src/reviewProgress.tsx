@@ -83,14 +83,19 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
     case "superseded":
       detail = null;
       break;
-    case "published":
+    case "published": {
+      const {
+        changed_files_reported: total,
+        changed_paths_with_complete_diff: diffs,
+      } = item.coverage;
       detail =
         !incompleteCodeCoverage(item)
           ? null
-          : item.coverage.changed_files_reported === null
+          : total === null
             ? "Coverage was not established"
-            : `Complete diffs for ${item.coverage.changed_paths_with_complete_diff} of ${item.coverage.changed_files_reported} changed files`;
+            : `Complete diffs for ${number.format(diffs)} of ${number.format(total)} changed file${total === 1 ? "" : "s"}`;
       break;
+    }
   }
   return (
     <VStack gap={1}>

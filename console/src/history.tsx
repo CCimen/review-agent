@@ -198,6 +198,22 @@ function SupersededRequest({ detail }: { detail: ReviewDetail }) {
   );
 }
 
+function changedFileSummary(coverage: HistoryItem["coverage"]) {
+  const reported = coverage.changed_files_reported;
+  if (reported === null || coverage.state === "unknown") return null;
+
+  const listed = coverage.changed_files_registered;
+  const diffs = coverage.changed_paths_with_complete_diff;
+  const files = `${number.format(reported)} changed file${reported === 1 ? "" : "s"}`;
+  const inventory =
+    listed < reported
+      ? `${number.format(listed)} of ${files} listed`
+      : coverage.registration_complete
+        ? `${files} listed`
+        : `${files} reported. File list unconfirmed`;
+  return `${inventory}. ${number.format(diffs)} complete diff${diffs === 1 ? "" : "s"} available.`;
+}
+
 function ReviewOutcome({ item }: { item: HistoryItem }) {
   const superseded = item.publication_superseded || item.state === "superseded";
   return (
@@ -262,9 +278,8 @@ function ReviewOutcome({ item }: { item: HistoryItem }) {
             status="warning"
             title="Some changes may not have been reviewed"
             description={
-              item.coverage.state === "unknown"
-                ? "Coverage has not been established. A published result may leave changes unreviewed."
-                : `Complete diffs were available for ${item.coverage.changed_paths_with_complete_diff} of ${item.coverage.changed_files_reported ?? "an unknown number of"} changed files. A published result may leave changes unreviewed.`
+              changedFileSummary(item.coverage) ??
+              "Coverage has not been established. A published result may leave changes unreviewed."
             }
           />
         )}
@@ -330,6 +345,12 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
   const isNarrow = useMediaQuery("(max-width: 768px)");
   const data = query.data;
   const missing = query.error instanceof APIError && query.error.status === 404;
+  const fileProgress =
+    item?.purpose === "code" &&
+    item.state === "running" &&
+    (item.phase === "collecting_diff" || item.phase === "reviewing")
+      ? changedFileSummary(item.coverage)
+      : null;
   return (
     <>
       <Link to={`/history${backSearch}`}>Back to review history</Link>
@@ -533,7 +554,8 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                   </Empty>
                 ) : (
                   <Text as="p">
-                    This page updates automatically as the review progresses.
+                    {fileProgress ??
+                      "This page updates automatically as the review progresses."}
                   </Text>
                 )}
                 <Collapsible
@@ -698,6 +720,11 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
 
 function RunDetails({ item }: { item: HistoryItem }) {
   const isNarrow = useMediaQuery("(max-width: 768px)");
+  const {
+    changed_files_reported: reported,
+    changed_files_registered: registered,
+    changed_paths_with_complete_diff: diffs,
+  } = item.coverage;
   const elapsed = item.completed_at
     ? Math.max(
         0,
@@ -753,15 +780,13 @@ function RunDetails({ item }: { item: HistoryItem }) {
           : `${item.attempt_count} of ${item.max_attempts}`}
       </MetadataListItem>
       <MetadataListItem label="Changed-file coverage">
-        {item.coverage.changed_paths_with_complete_diff} complete diffs of{" "}
-        {item.coverage.changed_files_reported ?? "an unknown number of"}{" "}
-        {item.coverage.changed_files_reported === 1 ? "file" : "files"}
+        {number.format(diffs)} complete {diffs === 1 ? "diff" : "diffs"} of{" "}
+        {reported === null ? "an unknown number of" : number.format(reported)}{" "}
+        {reported === 1 ? "file" : "files"}
       </MetadataListItem>
       <MetadataListItem label="Inventory">
         {item.coverage.registration_complete ? "Complete" : "Incomplete"} ·{" "}
-        {item.coverage.changed_files_registered}{" "}
-        {item.coverage.changed_files_registered === 1 ? "file" : "files"}{" "}
-        registered
+        {number.format(registered)} {registered === 1 ? "file" : "files"} registered
       </MetadataListItem>
     </MetadataList>
   );

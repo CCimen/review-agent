@@ -518,10 +518,12 @@ export function Freshness<T>({
   query,
   interval = 10,
   quiet,
+  showingData = !!query.data,
 }: {
   query: UseQueryResult<T, Error>;
   interval?: number | false;
   quiet?: boolean;
+  showingData?: boolean;
 }) {
   if (quiet && !query.isError && !query.isPending) return null;
   return (
@@ -531,7 +533,7 @@ export function Freshness<T>({
           status="error"
           title={query.error.message || "Could not connect to Review Agent."}
           description={
-            query.data
+            showingData
               ? "The last available data is still shown below."
               : undefined
           }

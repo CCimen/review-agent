@@ -2394,6 +2394,8 @@ export interface components {
             settings: components["schemas"]["DeploymentSettings"];
             /** Revision */
             revision: number;
+            /** Defaults Revision */
+            defaults_revision: string;
             /** History */
             history: components["schemas"]["SettingsRevision"][];
             /** Next Before Id */
@@ -4415,6 +4417,11 @@ export interface components {
         SaveSettings: {
             /** Expected Revision */
             expected_revision: number;
+            /**
+             * Expected Defaults Revision
+             * @description Use defaults_revision from GET /api/settings to reject changed deployment defaults with 409.
+             */
+            expected_defaults_revision?: string;
             settings: components["schemas"]["DeploymentSettings"];
             /** Reason */
             reason: string;

@@ -25,9 +25,9 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SettingsTabs } from "./accounts";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { DeploymentLink } from "./deployment";
 import { EmailDelivery } from "./email";
@@ -36,165 +36,16 @@ import { Providers } from "./providers";
 import { Freshness, Prose, Saved, time } from "./ui";
 import { useTableLayout } from "./useTableLayout";
 
-type Settings = components["schemas"]["DeploymentSettings"];
-type Page = components["schemas"]["DeploymentSettingsPage"];
-type Revision = components["schemas"]["SettingsRevision"];
-const numericFields = [
-  [
-    "active_job_limit",
-    "Maximum active reviews",
-    "Maximum queued and running reviews.",
-  ],
-  [
-    "capacity_retry_seconds",
-    "Queue recheck delay (seconds)",
-    "Delay before checking a full queue again.",
-  ],
-  [
-    "worker_concurrency",
-    "Reviews per worker",
-    "Simultaneous reviews per worker process.",
-  ],
-  [
-    "job_max_attempts",
-    "Maximum review attempts",
-    "Attempt budget for newly admitted reviews.",
-  ],
-  [
-    "job_lease_seconds",
-    "Worker claim duration (seconds)",
-    "Ownership duration renewed by the worker.",
-  ],
-  [
-    "job_heartbeat_seconds",
-    "Heartbeat interval (seconds)",
-    "Must be less than half the lease duration.",
-  ],
-  [
-    "hermes_timeout_seconds",
-    "Review timeout (seconds)",
-    "Maximum duration of one Hermes request.",
-  ],
-  [
-    "publish_max_bytes",
-    "Publication size limit (bytes)",
-    "Between 1,000 and 65,000 bytes.",
-  ],
-  [
-    "publication_max_attempts",
-    "Maximum publication attempts",
-    "Delivery attempt budget for new publications.",
-  ],
-] as const;
+import {
+  advancedGroups, changes, disableDocumentation, numericFields,
+  type NumericField, type Page, type Revision, type Settings, type SettingsDraft,
+} from "./settingsFields";
+import { SettingsChanges, SettingsHistory, useSettingsHistory } from "./settingsHistory";
 
-const advancedGroups = [
-  {
-    title: "Queue scheduling and recovery",
-    fields: [
-      [
-        "job_priority",
-        "Default review priority",
-        "Higher priorities run first. Applies to new reviews.",
-      ],
-      [
-        "job_priority_aging_seconds",
-        "Priority aging interval (seconds)",
-        "Helps older queued reviews progress alongside newer work.",
-      ],
-      [
-        "job_retry_seconds",
-        "Review retry delay (seconds)",
-        "Wait after a retryable review failure.",
-      ],
-      [
-        "job_poll_seconds",
-        "Review queue poll interval (seconds)",
-        "How often idle workers look for reviews.",
-      ],
-      [
-        "job_recovery_seconds",
-        "Recovery interval (seconds)",
-        "How often workers check expired claims.",
-      ],
-      [
-        "job_recovery_batch_size",
-        "Recovery batch size",
-        "Maximum expired claims handled in one recovery pass.",
-      ],
-      [
-        "admission_max_age_seconds",
-        "Maximum admission age (seconds)",
-        "How long an incoming review request may wait for admission.",
-      ],
-    ],
-  },
-  {
-    title: "Publication delivery",
-    fields: [
-      [
-        "publication_lease_seconds",
-        "Publication claim duration (seconds)",
-        "Ownership duration renewed by the publisher.",
-      ],
-      [
-        "publication_heartbeat_seconds",
-        "Publication heartbeat interval (seconds)",
-        "Must be less than half the publication claim duration.",
-      ],
-      [
-        "publication_retry_seconds",
-        "Publication retry delay (seconds)",
-        "Wait before retrying a failed delivery.",
-      ],
-      [
-        "publication_poll_seconds",
-        "Publication queue poll interval (seconds)",
-        "How often the publisher looks for work.",
-      ],
-    ],
-  },
-  {
-    title: "Incoming requests and GitHub capacity",
-    fields: [
-      [
-        "github_app_max_body_bytes",
-        "Maximum webhook size (bytes)",
-        "Reject larger incoming payloads. Maximum 2,097,152 bytes.",
-      ],
-      [
-        "admission_max_concurrent_requests",
-        "Concurrent webhook requests",
-        "Maximum incoming requests handled at once.",
-      ],
-      [
-        "admission_request_timeout_seconds",
-        "Webhook request timeout (seconds)",
-        "Maximum time allowed for an incoming request.",
-      ],
-      [
-        "github_gateway_max_concurrent_requests",
-        "Concurrent GitHub gateway requests",
-        "Maximum requests handled by each gateway process.",
-      ],
-    ],
-  },
-] as const;
-type NumericField =
-  | (typeof numericFields)[number]
-  | (typeof advancedGroups)[number]["fields"][number];
-type SettingsDraft = Omit<Settings, NumericField[0]> &
-  Record<NumericField[0], number | null>;
 type ModelPage = components["schemas"]["ProviderModelPage"];
 
 export function SettingsPage() {
-  const query = useQuery({
-    queryKey: ["deployment-settings"],
-    networkMode: "always",
-    refetchOnReconnect: true,
-    refetchInterval: false,
-    refetchOnWindowFocus: false,
-    queryFn: ({ signal }) => read<Page>("/api/settings", signal),
-  });
+  const pages = useSettingsHistory();
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
@@ -210,16 +61,26 @@ export function SettingsPage() {
       <Collapsible trigger="Email delivery (SMTP)" defaultIsOpen={false}>
         <EmailDelivery />
       </Collapsible>
-      <Freshness query={query} interval={false} />
-      {query.data && (
-        <SettingsEditor
-          data={query.data}
-          reload={async () => {
-            const result = await query.refetch({ throwOnError: true });
-            if (!result.data) throw new Error("Could not reload settings.");
-            return result.data;
-          }}
+      {pages.query.error instanceof APIError && pages.query.error.status === 403 ? (
+        <Banner
+          status="error"
+          title="Settings access denied"
+          description="Review settings are hidden. Check your access and try again."
+          endContent={
+            <Button
+              label="Retry"
+              ref={button => {
+                if (button && document.activeElement === document.body) button.focus();
+              }}
+              onClick={() => void pages.query.refetch()}
+            />
+          }
         />
+      ) : (
+        <Freshness query={pages.query} interval={false} showingData={!!pages.latest} />
+      )}
+      {pages.latest && (
+        <SettingsEditor data={pages.latest} pages={pages} />
       )}
     </>
   );
@@ -251,41 +112,34 @@ function SettingsGroup({
 
 function SettingsEditor({
   data,
-  reload,
+  pages,
 }: {
   data: Page;
-  reload: () => Promise<Page>;
+  pages: ReturnType<typeof useSettingsHistory>;
 }) {
   const client = useQueryClient();
   const { compact, ref } = useTableLayout(760);
-  const policyStatus = (revision: number | null) =>
-    (revision ?? 0) === data.revision ? "Current at startup" : "Older settings loaded";
   const [original, setOriginal] = useState(data);
+  const current = original.revision > data.revision ? original : data;
+  const policyStatus = (revision: number | null) =>
+    (revision ?? 0) === current.revision ? "Current at startup" : "Older settings loaded";
   const [draft, setDraft] = useState<SettingsDraft>(data.settings);
   const [editingNumber, setEditingNumber] = useState(false);
-  const [restoredRevision, setRestoredRevision] = useState<number | null>(null);
-  const [before, setBefore] = useState<number | null>(null);
+  const [restored, setRestored] = useState<Revision | null>(null);
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (restored) notice.current?.focus();
+  }, [restored]);
   const models = useQuery({
     queryKey: ["provider-models"],
     queryFn: ({ signal }) => read<ModelPage>("/api/providers/models", signal),
     refetchInterval: false,
     staleTime: 300_000,
   });
-  const older = useQuery({
-    enabled: before !== null,
-    networkMode: "always",
-    refetchOnReconnect: true,
-    refetchInterval: false,
-    refetchOnWindowFocus: false,
-    queryKey: ["deployment-settings", before],
-    queryFn: ({ signal }) =>
-      read<Page>(`/api/settings?before_id=${before}`, signal),
-  });
-  const history = before === null ? data : older.data;
   function apply(saved: Page) {
     setOriginal(saved);
     setDraft(saved.settings);
-    setRestoredRevision(null);
+    setRestored(null);
   }
   const save = useMutation({
     // A disconnected browser must not queue a settings write for a later session.
@@ -293,20 +147,46 @@ function SettingsEditor({
     mutationFn: () =>
       write<Revision>("/api/settings", "PUT", {
         expected_revision: original.revision,
+        expected_defaults_revision: original.defaults_revision,
         settings: draft,
         reason:
-          restoredRevision === null
+          !restored
             ? "Deployment settings updated"
-            : `Settings restored from revision ${restoredRevision}`,
+            : changes(restored.settings, draft).length
+              ? `Settings edited after loading revision ${restored.id}`
+              : `Settings restored from revision ${restored.id}`,
       }),
-    onSuccess: (revision) => {
-      apply({ ...data, settings: revision.settings, revision: revision.id });
-      void client.invalidateQueries({ queryKey: ["deployment-settings"] });
+    // A denial applies to the access revision used to submit this request.
+    onMutate: () => pages.onDenied,
+    onError: (error: Error, _, deny) => deny?.(error),
+    onSuccess: async (revision) => {
+      const saved = {
+        settings: revision.settings,
+        revision: revision.id,
+        defaults_revision: original.defaults_revision,
+      };
+      apply(data.revision > revision.id ? data : { ...data, ...saved });
+      // Invalidation alone would join an initial read started before this save.
+      const queryKey = pages.ownerKey;
+      await client.cancelQueries({ queryKey });
+      // Refresh retained comparisons without marking a failed read as successful.
+      for (const query of client.getQueryCache().findAll({ queryKey })) {
+        const { error } = query.state;
+        if (error && !isTemporaryFailure(error)) continue;
+        const page = query.state.data as Page | undefined;
+        if (page && page.revision < revision.id)
+          query.setState({ data: { ...page, ...saved } });
+      }
+      void client.invalidateQueries({ queryKey });
     },
   });
   const refresh = useMutation({
     networkMode: "always",
-    mutationFn: reload,
+    mutationFn: async () => {
+      const result = await pages.query.refetch({ throwOnError: true });
+      if (!result.data) throw new Error("Could not reload settings.");
+      return result.data;
+    },
     onSuccess: (saved) => {
       apply(saved);
       save.reset();
@@ -314,14 +194,16 @@ function SettingsEditor({
   });
   const pending = save.isPending || refresh.isPending;
   const conflict = save.error instanceof APIError && save.error.status === 409;
-  const dirty = JSON.stringify(draft) !== JSON.stringify(original.settings);
+  const dirty = changes(original.settings, draft).length > 0;
+  const defaultsChanged = data.revision === original.revision &&
+    (original.defaults_revision !== data.defaults_revision || changes(original.settings, data.settings).length > 0);
   useEffect(() => {
     // A partial number can equal the original value while the user is still typing.
-    if (editingNumber || dirty || pending || data.revision <= original.revision) return;
+    if (editingNumber || dirty || pending || (!defaultsChanged && data.revision <= original.revision)) return;
     apply(data);
     save.reset();
     refresh.reset();
-  }, [data, original.revision, editingNumber, dirty, pending, save.reset, refresh.reset]);
+  }, [data, original.revision, defaultsChanged, editingNumber, dirty, pending, save.reset, refresh.reset]);
   function numericInputs(fields: readonly NumericField[]) {
     return fields.map(([key, label, hint]) => (
       <VStack gap={2} key={key}>
@@ -350,7 +232,8 @@ function SettingsEditor({
   }
   const canSave =
     dirty && !!draft.model.trim() && !Object.values(draft).includes(null) &&
-    !pending && !conflict;
+    pages.ready && !!original.defaults_revision && !!data.defaults_revision &&
+    !pending && !conflict && !defaultsChanged;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
@@ -372,6 +255,11 @@ function SettingsEditor({
                 : "Environment defaults"}
             </Text>
           </HStack>
+          {restored && (
+            <VStack gap={2} ref={notice} tabIndex={-1}>
+              <Text>Revision {restored.id} loaded into the editor. Review your changes before saving.</Text>
+            </VStack>
+          )}
           <Banner
             status="info"
             title="When changes take effect"
@@ -384,7 +272,7 @@ function SettingsEditor({
           >
             <CheckboxInput
               label="Enable documentation reviews"
-              description="Saving with this option off immediately cancels queued and running documentation reviews across all teams. Team modes and repository rules are preserved."
+              description={disableDocumentation}
               value={draft.documentation_review_enabled}
               isDisabled={pending}
               onChange={(value) => setDraft({ ...draft, documentation_review_enabled: value })}
@@ -534,7 +422,19 @@ function SettingsEditor({
             </VStack>
           </Collapsible>
 
-          {save.error && (
+          {defaultsChanged && dirty && (
+            <Banner
+              status="warning"
+              title="Environment defaults changed"
+              description="Your edits are still here. Discard and reload removes all unsaved edits and loads the current defaults."
+            />
+          )}
+          {dirty && (
+            <Collapsible defaultIsOpen={false} trigger="Review changes before saving">
+              <SettingsChanges saved={original} next={draft} label="Your draft" />
+            </Collapsible>
+          )}
+          {(save.error || refresh.error) && (
             <Banner
               status="error"
               title={
@@ -559,7 +459,7 @@ function SettingsEditor({
               isDisabled={!canSave}
               isLoading={save.isPending}
             />
-            {!save.error ? (
+            {!save.error && !defaultsChanged ? (
               <Button
                 label="Discard edits"
                 isDisabled={!dirty || pending}
@@ -589,6 +489,30 @@ function SettingsEditor({
           </HStack>
         </VStack>
       </Form>
+      {pages.ready && serviceStarts()}
+      {pages.ready && !data.defaults_revision && (
+        <Banner status="warning" title="Saving and restoring are unavailable" description="Reload after the server update to save or restore settings." />
+      )}
+      {pages.ready && !!data.defaults_revision && (
+        <SettingsHistory
+          key={pages.access}
+          pages={pages}
+          data={current}
+          draft={dirty ? draft : undefined}
+          disabled={pending || save.isError}
+          onLoad={(saved, target) => {
+            refresh.reset();
+            setOriginal(saved);
+            setDraft(target.settings);
+            setRestored({ ...target });
+          }}
+        />
+      )}
+    </>
+  );
+
+  function serviceStarts() {
+    return (
       <VStack gap={4} as="section" ref={ref}>
         <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
           <Heading level={2}>Settings loaded by services</Heading>
@@ -654,60 +578,6 @@ function SettingsEditor({
           )}
         </VStack>
       </VStack>
-      <VStack gap={4} as="section">
-        <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
-          <Heading level={2}>Settings history</Heading>
-        </HStack>
-        <VStack gap={4}>
-          {before !== null && <Freshness query={older} interval={false} />}
-          {history?.history.map((revision) => (
-            <HStack gap={3} wrap="wrap" vAlign="center" key={revision.id}>
-              <VStack gap={3}>
-                <strong>Revision {revision.id}</strong>
-                <Text as="p">{revision.reason}</Text>
-                <Text color="secondary">
-                  {time(revision.created_at)} · {revision.actor}
-                </Text>
-              </VStack>
-              <Button
-                label={"Restore to editor"}
-                variant="secondary"
-                type="button"
-                isDisabled={revision.id === data.revision || pending || save.isError}
-                onClick={() => {
-                  // Restore against the latest known revision, even if the
-                  // selected settings match the draft's previous baseline.
-                  if (data.revision > original.revision) setOriginal(data);
-                  setDraft(revision.settings);
-                  setRestoredRevision(revision.id);
-                  window.scrollTo({ top: 0, behavior: "instant" });
-                }}
-              />
-            </HStack>
-          ))}
-          {history?.history.length === 0 && (
-            <Text as="p" color="secondary">
-              Saving a policy creates its first revision.
-            </Text>
-          )}
-          <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
-            <Button
-              label={"Newest"}
-              variant="secondary"
-              type="submit"
-              isDisabled={before === null}
-              onClick={() => setBefore(null)}
-            />
-            <Button
-              label={"Older"}
-              variant="secondary"
-              type="submit"
-              isDisabled={!history?.next_before_id}
-              onClick={() => setBefore(history?.next_before_id ?? null)}
-            />
-          </HStack>
-        </VStack>
-      </VStack>
-    </>
-  );
+    );
+  }
 }

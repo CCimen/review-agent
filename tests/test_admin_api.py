@@ -72,6 +72,53 @@ class AdminAPITests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         self.client.headers["X-Audit-Access-ID"] = response.json()["id"]
 
+    @patch.dict(os.environ, {
+        "REVIEW_AGENT_MODEL": "test-model",
+        "REVIEW_AGENT_JOB_RETRY_SECONDS": "30",
+        "REVIEW_AGENT_DOCUMENTATION_REVIEW_ENABLED": "false",
+    })
+    def test_settings_save_checks_defaults_even_when_only_history_inherits_them(self) -> None:
+        self.login()
+        path = "/api/settings"
+        initial = self.client.get(path).json()
+        body = {
+            "expected_revision": 0,
+            "expected_defaults_revision": initial["defaults_revision"],
+            "settings": {**initial["settings"], "job_retry_seconds": 60},
+            "reason": "Adjust retry delay",
+        }
+        for invalid in (None, "invalid"):
+            request = {**body, "expected_defaults_revision": invalid}
+            self.assertEqual(self.client.put(path, json=request).status_code, 422)
+        with patch.dict(os.environ, REVIEW_AGENT_DOCUMENTATION_REVIEW_ENABLED="true"):
+            self.assertEqual(self.client.put(path, json=body).status_code, 409)
+        self.assertEqual(self.client.put(path, json=body).status_code, 200)
+
+        # A revision from before the retry delay was configurable.
+        with psycopg.connect(DSN) as connection:
+            previous = connection.execute(
+                """INSERT INTO review_agent.deployment_settings (settings, actor, reason)
+                   SELECT settings - 'REVIEW_AGENT_JOB_RETRY_SECONDS', actor, reason
+                   FROM review_agent.deployment_settings RETURNING id"""
+            ).fetchone()
+        assert previous is not None
+        current = self.client.put(path, json={
+            "expected_revision": previous[0], "settings": body["settings"], "reason": "Legacy client",
+        }).json()
+        body["expected_revision"] = current["id"]
+        older = self.client.get(path, params={"before_id": current["id"]}).json()
+        self.assertEqual(older["defaults_revision"], initial["defaults_revision"])
+        self.assertEqual(older["history"][0]["settings"]["job_retry_seconds"], 30)
+        stale = {**body, "expected_revision": previous[0], "settings": older["history"][0]["settings"]}
+        self.assertEqual(self.client.put(path, json=stale).status_code, 409)
+        os.environ["REVIEW_AGENT_JOB_RETRY_SECONDS"] = "47"
+        self.assertEqual(self.client.put(path, json=body).status_code, 409)
+        fresh = self.client.get(path).json()
+        self.assertEqual(fresh["revision"], current["id"])
+        self.assertEqual(fresh["settings"]["job_retry_seconds"], 60)
+        self.assertEqual(fresh["history"][1]["settings"]["job_retry_seconds"], 47)
+        self.assertNotEqual(fresh["defaults_revision"], initial["defaults_revision"])
+
     def test_repository_confirmations_require_the_observed_grant_when_supplied(self) -> None:
         from review_agent.postgres import github_app
         from tests import test_postgres_github_app

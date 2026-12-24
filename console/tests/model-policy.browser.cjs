@@ -28,11 +28,13 @@ async function verify(browser, width) {
   const puts = [];
   const policyResponse = Promise.withResolvers();
   let logouts = 0;
+  let accessRevision = 1;
   let releaseSave;
-  const refreshSettings = Promise.withResolvers();
+  const reasons = [];
+  let refreshSettings = Promise.withResolvers();
   const settingsPage = {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
-    revision: 1, startup_loads: [], history: [],
+    revision: 1, defaults_revision: "a".repeat(64), startup_loads: [], history: [],
   };
   const connection = { ...shared, accounts: [], can_configure: true, can_manage: true,
     allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
@@ -76,7 +78,9 @@ async function verify(browser, width) {
     }
     if (api === "/api/settings" && req.method() === "PUT") {
       await releaseSave.promise;
-      const { settings: saved, expected_revision } = req.postDataJSON();
+      const { settings: saved, expected_revision, reason } = req.postDataJSON();
+      assert.equal(req.postDataJSON().expected_defaults_revision, settingsPage.defaults_revision);
+      reasons.push(reason);
       writes.push([saved.model_provider, saved.model, saved.repository_concurrency,
         saved.active_job_limit, expected_revision]);
       if (expected_revision !== settingsPage.revision)
@@ -85,7 +89,7 @@ async function verify(browser, width) {
       settingsPage.revision++;
       return route.fulfill({ json: { id: settingsPage.revision, settings: saved } });
     }
-    if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision === 2)
+    if (api === "/api/settings" && req.method() === "GET" && settingsPage.revision > 1)
       return refreshSettings.promise.then(() => route.fulfill({ json: settingsPage }));
     if (api === "/api/model-connections/1" && req.method() === "PATCH") {
       await releaseSave.promise;
@@ -127,7 +131,7 @@ async function verify(browser, width) {
         revision: 2, team_names: url.searchParams.get("team_id") === "1" ? [] : ["Payments"], has_more: false,
       },
       "/api/model-connections/1/models": models,
-      "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
+      "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: accessRevision },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
       "/api/teams/1/members": { items: [], total: 0 },
       "/api/teams/1/repositories": { items: [], next_after_id: null },
@@ -493,14 +497,29 @@ async function verify(browser, width) {
       // Another owner saved while we were typing 1000 through the current value, 100.
       await jobs.fill("");
       await jobs.pressSequentially("100");
+      const previous = { id: 2, reason: "Previous limits", actor: "owner",
+        settings: { ...settingsPage.settings }, created_at: new Date().toISOString() };
       settingsPage.settings.active_job_limit = 200;
+      settingsPage.settings.documentation_review_enabled = true;
+      settingsPage.next_before_id = 2;
       settingsPage.revision++;
-      settingsPage.history = [{ id: 3, reason: "Changed by another owner", created_at: new Date().toISOString() }];
+      settingsPage.history = [{ ...previous, id: 3, settings: settingsPage.settings,
+        reason: "Changed by another owner" }, previous];
       refreshSettings.resolve();
       await page.getByText("Changed by another owner").waitFor();
       assert.equal(await jobs.inputValue(), "100");
-      assert(await page.getByText("Revision 2", { exact: true }).isVisible());
+      assert(await page.locator("form").getByText("Revision 2", { exact: true }).isVisible());
       await jobs.press("0");
+      const compare = btn("Compare revision 2");
+      const comparison = page.getByRole("dialog", { name: "Compare revision 2" });
+      await click(compare);
+      await comparison.getByText("1000", { exact: true }).waitFor();
+      await comparison.getByText("200", { exact: true }).waitFor();
+      await comparison.getByText("100", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await comparison.waitFor({ state: "hidden" });
+      if (!touch) await compare.and(page.locator(":focus")).waitFor();
+      assert.equal(await jobs.inputValue(), "1000");
       await click(submit);
       await btn("Discard and reload").waitFor();
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 1000, 2]]);
@@ -533,6 +552,270 @@ async function verify(browser, width) {
       await click(btn("Discard and leave"));
       await page.waitForURL(/\/users/);
       assert.equal(writes.length, 0);
+
+      await page.clock.install();
+      await page.goto("/settings");
+      await page.getByRole("spinbutton", { name: /Reviews per worker/ }).fill("7");
+      await click(compare);
+      await comparison.getByText("7", { exact: true }).waitFor();
+      const warning = "Documentation reviews will stop";
+      await comparison.getByText(warning).waitFor();
+      await click(comparison.getByRole("button", { name: "Replace draft" }));
+      await page.getByText(/Revision 2 loaded/).waitFor();
+      assert.equal(await jobs.inputValue(), "100");
+      assert.equal(writes.length, 0);
+      await click(btn("Review changes before saving"));
+      await page.locator("form").getByText(warning).waitFor();
+      await click(submit);
+      await page.getByText("Review settings saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 3]]);
+      assert.equal(reasons.at(-1), "Settings restored from revision 2");
+
+      // Only the history rows are paged. The response can carry a newer live revision.
+      await page.route("**/api/settings?before_id=2", route => {
+        settingsPage.settings = { ...settingsPage.settings, active_job_limit: 240 };
+        settingsPage.revision = 5;
+        return route.fulfill({ json: { ...settingsPage, history: [{ ...previous, id: 1 }],
+          next_before_id: null } });
+      }, { times: 1 });
+      await click(btn("Older"));
+      // Remount General while the first page still has the previous limit cached.
+      await btn("Compare revision 1").waitFor();
+      const general = page.getByRole("link", { name: "General", exact: true });
+      const usersPage = page.getByRole("heading", { name: "Users & roles" });
+      async function leaveDuringSave() {
+        releaseSave = Promise.withResolvers();
+        const put = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith(endpoint));
+        await click(submit);
+        await put;
+        await click(users);
+        if (!touch) await btn("Stay on page").and(page.locator(":focus")).waitFor();
+        await click(btn("Leave page"));
+        await usersPage.waitFor();
+        return put;
+      }
+      await click(users);
+      await usersPage.waitFor();
+      await click(general);
+      await click(compare);
+      await comparison.getByText("240", { exact: true }).waitFor();
+      await click(btn("Cancel"));
+      await click(btn("Older"));
+      await click(btn("Compare revision 1"));
+      const older = page.getByRole("dialog", { name: "Compare revision 1" });
+      await older.getByText("240", { exact: true }).waitFor();
+      await click(btn("Load into editor"));
+      await page.getByText(/Revision 1 loaded/).waitFor();
+      assert(await submit.isEnabled());
+      await click(btn("Newest"));
+      refreshSettings = Promise.withResolvers();
+      await jobs.fill("120");
+      const docs = page.getByRole("checkbox", { name: /Enable documentation reviews/ });
+      if (touch) await docs.tap();
+      else await docs.press("Space");
+      const backgroundSave = await leaveDuringSave();
+      // Return before the save completes on touch, with both refresh attempts failing.
+      if (touch) {
+        await page.clock.fastForward(6000);
+        await page.route("**/api/settings", r => r.fulfill({ status: 503 }), { times: 2 });
+        await click(general);
+        await page.getByText("The last available data is still shown below.").waitFor();
+        await jobs.fill("350");
+        await click(compare);
+        await comparison.getByText("Saved · 5", { exact: true }).first().waitFor();
+      }
+      releaseSave.resolve();
+      await (await backgroundSave.response()).finished();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 120, 5]]);
+      assert.equal(reasons.at(-1), "Settings edited after loading revision 1");
+
+      // A late post-save refresh can invalidate a comparison already on screen.
+      async function compareAgain() {
+        await comparison.getByRole("alert").filter({ hasText: "Settings changed." }).waitFor();
+        assert(await btn("Replace draft").isDisabled());
+        await click(btn("Cancel"));
+        assert.equal(await jobs.inputValue(), "350");
+        await click(compare);
+      }
+      if (touch) await compareAgain();
+      else {
+        await click(general);
+        await jobs.fill("350");
+        await click(compare);
+      }
+      await comparison.getByText("Saved · 6", { exact: true }).first().waitFor();
+      await comparison.getByText(warning).waitFor();
+      await comparison.getByText("120", { exact: true }).waitFor();
+      settingsPage.settings.active_job_limit = 260;
+      settingsPage.revision++;
+      settingsPage.startup_loads = Array.from({ length: 50 }, (_, index) => ({
+        service: "worker", hostname: "worker-" + index, revision: 6,
+        loaded_at: new Date(Date.now() - (index + 1) * 1000).toISOString(),
+      }));
+      refreshSettings.resolve();
+      await compareAgain();
+      for (const value of ["260", "350"]) await comparison.getByText(value, { exact: true }).waitFor();
+      await click(btn("Cancel"));
+      // A restart replaces the oldest of 50 observations without changing the revision.
+      settingsPage.startup_loads = [{
+        service: "worker", hostname: "restarted", revision: settingsPage.revision,
+        loaded_at: new Date().toISOString(),
+      }, ...settingsPage.startup_loads.slice(0, 49)];
+      const restart = page.getByText("Current at startup", { exact: false });
+      async function checkRestart() {
+        await click(btn("Older"));
+        await restart.waitFor();
+        await click(btn("Newest"));
+        await btn("Newest").and(page.locator(":disabled")).waitFor();
+        assert(await restart.isVisible());
+      }
+      await checkRestart();
+      assert.equal(await jobs.inputValue(), "350");
+      assert.equal(writes.length, 0);
+
+      // An owner's team membership changed. Keep the draft and its original revision.
+      await page.route("**/api/settings", () => {}, { times: 2 });
+      accessRevision++;
+      const read = page.waitForRequest("**/api/settings");
+      await page.clock.fastForward(10_001);
+      await read;
+      await Promise.all([
+        page.waitForRequest("**/api/settings"),
+        page.evaluate(() => window.expire[15_000]()),
+      ]);
+      await page.evaluate(() => window.expire[15_000]());
+      await page.getByText("Review settings took too long to load.").waitFor();
+      assert.equal(await jobs.inputValue(), "350");
+      assert(await submit.isDisabled());
+      await click(btn("Retry"));
+      await restart.waitFor();
+      assert.equal(await jobs.inputValue(), "350");
+      assert.equal(writes.length, 0);
+      await click(submit);
+      await btn("Discard and reload").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 350, touch ? 5 : 6]]);
+      await click(btn("Discard and reload"));
+      await page.getByText("Saved settings loaded.").waitFor();
+
+      // A late save belongs to the same owner even after leaving and returning.
+      await jobs.fill("310");
+      await leaveDuringSave();
+      // The new access revision replaces the focused tab after /me has returned.
+      const previousTab = await general.elementHandle();
+      accessRevision++;
+      await page.clock.fastForward(10_001);
+      await previousTab.waitForElementState("hidden");
+      await click(general);
+      await jobs.waitFor();
+      assert.equal(await jobs.inputValue(), "260");
+      releaseSave.resolve();
+      await page.locator("form").getByText("Revision 8", { exact: true }).waitFor();
+      assert.equal(await jobs.inputValue(), "310");
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 310, 7]]);
+
+      // Losing settings access on any history page also closes the editor.
+      async function checkDenied() {
+        await page.getByText("Settings access denied").waitFor();
+        assert.equal(await jobs.count(), 0);
+        assert.equal(await compare.count(), 0);
+      }
+      await page.route("**/api/settings?before_id=2", r => r.fulfill({ status: 403 }), { times: 1 });
+      await jobs.fill("320");
+      await click(btn("Older"));
+      await checkDenied();
+      await click(btn("Retry"));
+      await jobs.waitFor();
+      assert.equal(await jobs.inputValue(), "310");
+      assert.equal(writes.length, 0);
+
+      // A newer start seen on Older survives saving from Newest during a slow refresh.
+      settingsPage.startup_loads[0] = { service: "worker", hostname: "new-start", revision: 8,
+        loaded_at: new Date().toISOString() };
+      settingsPage.defaults_revision = "b".repeat(64);
+      await checkRestart();
+      refreshSettings = Promise.withResolvers();
+      await jobs.fill("330");
+      await click(submit);
+      await page.getByText("Review settings saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 330, 8]]);
+      const start = page.getByRole(touch ? "listitem" : "row").filter({ hasText: "new-start" });
+      await start.getByText("Older settings loaded", { exact: false }).waitFor();
+      assert(await start.getByText(touch ? /Revision 8/ : /^8$/).isVisible());
+      // Saving the live settings did not refresh the cached history rows.
+      await page.getByText("History uses different environment defaults").waitFor();
+      assert(await compare.isDisabled());
+      refreshSettings.resolve();
+      await compare.and(page.locator(":enabled")).waitFor();
+
+      // Environment defaults can change without a new revision or service start.
+      await jobs.fill("340");
+      await click(compare);
+      await comparison.getByText("Saved · 9", { exact: true }).first().waitFor();
+      settingsPage.settings.job_retry_seconds = previous.settings.job_retry_seconds = 47;
+      settingsPage.defaults_revision = "c".repeat(64);
+      async function reconnect() {
+        await page.context().setOffline(true);
+        await page.waitForFunction(() => !navigator.onLine);
+        await page.clock.fastForward(6000);
+        await page.context().setOffline(false);
+      }
+      await reconnect();
+      await comparison.getByRole("alert").filter({ hasText: "Settings changed." }).waitFor();
+      assert(await btn("Replace draft").isDisabled());
+      await click(btn("Cancel"));
+      await page.getByText("Environment defaults changed").waitFor();
+      assert(await submit.isDisabled());
+      assert.equal(await jobs.inputValue(), "340");
+      await click(compare);
+      await click(btn("Replace draft"));
+      await page.getByText(/Revision 2 loaded/).waitFor();
+      await click(submit);
+      await page.getByText("Review settings saved.").waitFor();
+      assert.equal(settingsPage.settings.job_retry_seconds, 47);
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 9]]);
+
+      // Reconnecting during an upgrade can return a newer revision from an older server.
+      const methods = [];
+      let legacy = true;
+      await page.route("**/api/settings", route => {
+        const method = route.request().method();
+        methods.push(method);
+        if (method === "GET") return route.fulfill({
+          json: legacy ? { ...settingsPage, defaults_revision: undefined } : settingsPage,
+        });
+        return route.fulfill({ status: 403 });
+      });
+      await jobs.fill("320");
+      await submit.and(page.locator(":enabled")).waitFor();
+      settingsPage.revision++;
+      await reconnect();
+      const unavailable = page.getByText("Saving and restoring are unavailable");
+      await unavailable.waitFor();
+      assert.equal(await jobs.inputValue(), "320");
+      assert(await submit.isDisabled());
+      await jobs.evaluate(input => input.form.requestSubmit());
+      legacy = false;
+      await reconnect();
+      await submit.and(page.locator(":enabled")).waitFor();
+      assert.equal(await jobs.inputValue(), "320");
+      assert.deepEqual(methods.splice(0), ["GET", "GET"]);
+
+      // A denied PUT alone must remove the editor, even while /me still says owner.
+      await click(submit);
+      await checkDenied();
+      assert.deepEqual(methods, ["PUT"]);
+
+      // An older server cannot validate the environment defaults on save.
+      legacy = true;
+      await click(btn("Retry"));
+      await unavailable.waitFor();
+      await jobs.fill("320");
+      await btn("Discard edits").and(page.locator(":enabled")).waitFor();
+      assert(await submit.isDisabled());
+      assert.equal(await compare.count(), 0);
+      await jobs.evaluate(input => input.form.requestSubmit());
+      await click(btn("Discard edits"));
+      assert.deepEqual(methods, ["PUT", "GET"]);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");
@@ -553,7 +836,6 @@ async function verify(browser, width) {
       ]);
 
       // Replace the first row while its picker is open, before any edit.
-      await page.clock.install();
       await page.goto(url);
       await click(page.getByRole("button", { name: /Edit name, capacity/ }));
       await btn("replacement").waitFor();

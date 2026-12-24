@@ -620,6 +620,7 @@ test("settings expose saved operational defaults and distinguish older startup o
   const settings = { ...settingsDefaults, model: "gpt-demo", job_retry_seconds: 47 };
   const data = {
     settings,
+    defaults_revision: "a".repeat(64),
     revision: 2,
     history: [{
       id: 2,
@@ -639,7 +640,7 @@ test("settings expose saved operational defaults and distinguish older startup o
     ],
   };
   const html = renderConsolePage(createElement(SettingsPage), [
-    [["deployment-settings"], data],
+    [["deployment-settings", "test-account", 0], data],
     [
       ["provider-models"],
       {
@@ -669,10 +670,16 @@ test("settings keep the saved model visible while Hermes lists no models", () =>
     next_before_id: null,
     startup_loads: [],
   };
-  const pages = [[["deployment-settings"], data]];
+  const pages = [
+    [["deployment-settings", "test-account", 0], data],
+    [["deployment-settings", "other-owner", 0, 2], {
+      ...data, revision: 3, settings: { ...data.settings, model: "other-model" },
+    }],
+  ];
   const loading = renderConsolePage(createElement(SettingsPage), pages);
   assert.match(loading, /retired-model/);
   assert.match(loading, /Loading the models Hermes lists/);
+  assert.match(loading, /Saving and restoring are unavailable/);
   const unavailable = renderConsolePage(createElement(SettingsPage), [
     ...pages,
     [["provider-models"], { capability: { configured: false }, items: [] }],

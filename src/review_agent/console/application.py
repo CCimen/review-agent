@@ -865,6 +865,7 @@ def end_audit_access(
 class DeploymentSettingsPage:
     settings: DeploymentSettings
     revision: int
+    defaults_revision: str
     history: tuple[settings_store.SettingsRevision, ...]
     next_before_id: int | None
     startup_loads: tuple[settings_store.ServiceSettingsLoad, ...]
@@ -881,6 +882,7 @@ def deployment_settings(
         return DeploymentSettingsPage(
             current.settings if current else DeploymentSettings.from_environment(),
             current.id if current else 0,
+            settings_store.defaults_revision(),
             revisions[:20],
             revisions[19].id if len(revisions) > 20 else None,
             loads,
@@ -893,6 +895,7 @@ def save_deployment_settings(
     access: AccessRequest,
     settings: DeploymentSettings,
     expected_revision: int,
+    expected_defaults_revision: str | None = None,
     reason: str,
 ) -> settings_store.SettingsRevision:
     with _transaction(runtime, access, write=True) as (connection, scope):
@@ -901,6 +904,7 @@ def save_deployment_settings(
             connection,
             settings=settings,
             expected_revision=expected_revision,
+            expected_defaults_revision=expected_defaults_revision,
             actor=scope.actor,
             reason=reason,
         )

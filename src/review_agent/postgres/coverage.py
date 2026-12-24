@@ -107,6 +107,7 @@ class FileIndexSummary:
     by_domain: tuple[tuple[str, int], ...]
     by_review_mode: tuple[tuple[str, int], ...]
     by_change_status: tuple[tuple[str, int], ...]
+    by_diff_state: tuple[tuple[str, int], ...]
     sample_paths: tuple[RunFile, ...]
 
 
@@ -242,7 +243,7 @@ def _counter(
     run_id: ReviewRunId,
     column: str,
 ) -> tuple[tuple[str, int], ...]:
-    allowed = {"domain", "review_mode", "change_status"}
+    allowed = {"domain", "review_mode", "change_status", "diff_state"}
     if column not in allowed:
         raise CoverageError("unsupported changed-file counter")
     field = sql.Identifier(column)
@@ -267,6 +268,9 @@ def file_index_summary(
     _require_transaction(connection)
     identity = _run_identity(connection, run_id=run_id, active=True)
     limit = max(0, min(sample_limit, 80))
+    states = _counter(connection, run_id=run_id, column="diff_state")
+    # A resumed review may have only one unread diff, far beyond the first page.
+    unread = [state for state, _ in states if state in (DiffState.UNSEEN, DiffState.TRUNCATED)]
     with connection.cursor(row_factory=class_row(_RunFileRow)) as cursor:
         rows = cursor.execute(
             """
@@ -274,19 +278,16 @@ def file_index_summary(
                    domain, review_mode, diff_state
             FROM review_agent.review_run_files
             WHERE review_run_id = %s AND is_changed_path
+              AND diff_state = ANY(%s::text[])
             ORDER BY path LIMIT %s
             """,
-            (run_id, limit),
+            (run_id, unread or list(DiffState), limit),
         ).fetchall()
-    registered = connection.execute(
-        "SELECT count(*)::integer FROM review_agent.review_run_files "
-        "WHERE review_run_id = %s AND is_changed_path",
-        (run_id,),
-    ).fetchone()
     return FileIndexSummary(
         changed_files_reported=identity.changed_files_reported,
-        changed_files_registered=int(registered[0]) if registered else 0,
+        changed_files_registered=sum(count for _, count in states),
         registration_complete=identity.registration_complete,
+        by_diff_state=states,
         by_domain=_counter(connection, run_id=run_id, column="domain"),
         by_review_mode=_counter(connection, run_id=run_id, column="review_mode"),
         by_change_status=_counter(connection, run_id=run_id, column="change_status"),

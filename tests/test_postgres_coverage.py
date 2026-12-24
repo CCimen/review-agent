@@ -457,6 +457,31 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             (("configuration", 1), ("normal", 1)),
         )
 
+    def test_resume_surfaces_unread_diffs_beyond_the_first_sample(self) -> None:
+        run_id, _, _ = self.run_reaching(ReviewPhase.REVIEWING, file_count=43, reported=44)
+        paths = sorted(f"src/{i}.py" for i in range(43))
+        support.record_postgres_diff_observation(
+            self.runtime, run_id=run_id, paths=paths[:40], state=DiffState.COMPLETE
+        )
+        support.record_postgres_diff_observation(
+            self.runtime, run_id=run_id, paths=[paths[40]], state=DiffState.UNAVAILABLE,
+            unavailable_reason="patch_unavailable",
+        )
+        support.record_postgres_diff_observation(
+            self.runtime, run_id=run_id, paths=[paths[41]], state=DiffState.TRUNCATED
+        )
+        subject = review_runs.RunSubject(repository="team/coverage", pr_number=21, run_id=run_id)
+        index = review_runs.load_live_run_state(self.runtime, subject).file_index
+        self.assertEqual(index.changed_files_registered, 43)
+        self.assertFalse(index.registration_complete)
+        self.assertEqual(dict(index.by_diff_state), {
+            "complete": 40, "unavailable": 1, "truncated": 1, "unseen": 1,
+        })
+        self.assertEqual(
+            [(item.path, item.diff_state) for item in index.sample_paths],
+            [(paths[41], "truncated"), (paths[42], "unseen")],
+        )
+
     def test_changed_file_pages_can_list_only_unread_diffs(self) -> None:
         run_id = self.start_run()
         support.register_changed_files(

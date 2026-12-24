@@ -329,6 +329,7 @@ class ToolContractTests(unittest.TestCase):
                 by_domain=(("general", 1),),
                 by_review_mode=(("normal", 1),),
                 by_change_status=(("modified", 1),),
+                by_diff_state=(("unseen", 1),),
                 sample_paths=(),
             ),
             resolved_config=resolve_review_subject(
@@ -739,7 +740,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(client.get_review_file_page.call_count, 4)
         self.assertEqual(len(stored), 1)
 
-    def test_stored_adr_payload_degrades_when_the_response_budget_is_reduced(self) -> None:
+    def test_small_final_overview_preserves_gap_counts_when_decisions_and_paths_do_not_fit(self) -> None:
         pull = {
             "state": "open",
             "title": "Continue",
@@ -753,7 +754,7 @@ class ToolContractTests(unittest.TestCase):
                 "ref": "change",
                 "repo": {"id": 1, "full_name": self.repository},
             },
-            "changed_files": 1,
+            "changed_files": 120,
         }
         source = SimpleNamespace(
             run_id=41,
@@ -782,6 +783,16 @@ class ToolContractTests(unittest.TestCase):
             index_hash="sha256:" + ("f" * 64),
             decisions=decisions,
         )
+        paths = tuple(
+            RunFile(f'src/{i:02}/' + 'a"' * 220, "renamed", f"old/{i}.py",
+                    "backend", "normal", DiffState.UNSEEN, True)
+            for i in range(40)
+        )
+        state = self._live_state()
+        index = replace(
+            state.file_index, changed_files_reported=120, changed_files_registered=120,
+            by_diff_state=(("complete", 70), ("unseen", 50)), sample_paths=paths,
+        )
         runtime = self._runtime()
         with (
             patch.object(review_tool_runtime, "postgres_runtime", return_value=runtime),
@@ -798,7 +809,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_run_state",
-                return_value=self._live_state(),
+                return_value=replace(state, parts=2, file_index=index),
             ),
             patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
             patch.object(
@@ -833,12 +844,16 @@ class ToolContractTests(unittest.TestCase):
                 clear=True,
             ),
         ):
-            result = json.loads(
-                source_tools.review_begin(
-                    {"existing_run_id": 41},
-                    session_id=self.session_id,
-                )
+            payload = source_tools.review_begin(
+                {"existing_run_id": 41}, session_id=self.session_id,
             )
+        self.assertLessEqual(len(payload), 7_000)
+        result = json.loads(payload)
+        self.assertEqual(result["review_parts"]["count"], 2)
+        self.assertEqual(result["file_index"]["by_diff_state"], {"complete": 70, "unseen": 50})
+        sample = result["file_index"]["sample_paths"]
+        self.assertTrue(0 < len(sample) < len(paths))
+        self.assertEqual([r["path"] for r in sample], [p.path for p in paths[:len(sample)]])
 
         self.assertEqual(result["run_id"], 41)
         self.assertEqual(result["repository_decisions_untrusted"]["status"], "unavailable")

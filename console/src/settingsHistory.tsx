@@ -52,6 +52,21 @@ export function SettingsChanges({ saved, next, label, draft }: {
   );
 }
 
+function newerSettings(known: Page, candidate: Page) {
+  if (candidate.revision !== known.revision)
+    return candidate.revision > known.revision ? candidate : known;
+  // Restarts append observations without changing the revision. The server
+  // returns the last 50 starts, newest first, on every history page.
+  if (candidate.startup_loads === known.startup_loads) return known;
+  for (const [index, start] of candidate.startup_loads.entries()) {
+    const prior = known.startup_loads[index];
+    if (!prior) return candidate;
+    const delta = Date.parse(start.loaded_at) - Date.parse(prior.loaded_at);
+    if (delta) return delta > 0 ? candidate : known;
+  }
+  return known;
+}
+
 export function useSettingsHistory(first: Page) {
   const [before, setBefore] = useState<number | null>(null);
   const older = useQuery({
@@ -68,9 +83,9 @@ export function useSettingsHistory(first: Page) {
   // Remember the newest snapshot even after leaving the page that supplied it.
   const history = before === null ? first : older.data;
   const [newest, setNewest] = useState(first);
-  const current = history && history.revision > first.revision ? history : first;
-  if (current.revision > newest.revision) setNewest(current);
-  const latest = current.revision < newest.revision ? newest : current;
+  const current = newerSettings(newest, first);
+  const latest = history && history !== first ? newerSettings(current, history) : current;
+  if (latest !== newest) setNewest(latest);
   return { latest, history, before, setBefore, older };
 }
 

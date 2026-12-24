@@ -593,6 +593,17 @@ async function verify(browser, width) {
       await click(compare);
       for (const value of ["260", "350"]) await comparison.getByText(value, { exact: true }).waitFor();
       await click(btn("Cancel"));
+      // A service can restart without changing the saved settings.
+      settingsPage.startup_loads = [{
+        service: "worker", hostname: "restarted", revision: settingsPage.revision,
+        loaded_at: new Date().toISOString(),
+      }];
+      await click(btn("Older"));
+      const restart = page.getByText("Current at startup", { exact: false });
+      await restart.waitFor();
+      await click(btn("Newest"));
+      await btn("Newest").and(page.locator(":disabled")).waitFor();
+      assert(await restart.isVisible());
       assert.equal(await jobs.inputValue(), "350");
       assert.equal(writes.length, 0);
     } else {

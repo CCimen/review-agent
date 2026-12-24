@@ -8,8 +8,8 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import type { ComponentProps, InputHTMLAttributes, ReactNode, RefObject } from "react";
+import { createContext, createRef, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { To } from "react-router-dom";
 import {
   Link,
@@ -18,6 +18,7 @@ import {
   useLocation,
   useMatch,
   useNavigate,
+  useNavigationType,
 } from "react-router-dom";
 import type { Account, Team, TeamPage } from "./api";
 import { APIError, isTemporaryFailure, read } from "./api";
@@ -32,6 +33,8 @@ export const roleLabels: Record<Account["role"], string> = {
 export const isAdmin = (role: Account["role"]) =>
   role === "owner" || role === "admin";
 
+type DirectoryFocus = { link: string } | "heading" | "other";
+
 interface Scope {
   current: Account;
   allTeamsLabel: string;
@@ -44,6 +47,9 @@ interface Scope {
   teams: TeamPage | undefined;
   key: string;
   directoryKey: string;
+  directoryFocus: RefObject<DirectoryFocus | null>;
+  rememberTeam: (id: string) => void;
+  returnTeamId: () => string | undefined;
   path: (path: string) => string;
 }
 const ScopeContext = createContext<Scope | null>(null);
@@ -125,12 +131,13 @@ export function ScopeProvider({
   current: Account;
   children: ReactNode;
 }) {
-  const { pathname, search } = useLocation();
+  const { pathname, search, key: historyKey, state } = useLocation();
   const navigate = useNavigate();
   const client = useQueryClient();
   const requestedTeamId = new URLSearchParams(search).get("team_id");
   const routeTeamId = teamIdFromPath(pathname);
-  const identity = `${current.id}:${current.role}:${current.access_revision}`;
+  const account = `${current.id}:${current.role}`;
+  const identity = `${account}:${current.access_revision}`;
   const teams = useQuery({
     queryKey: ["teams", "selector", identity],
     queryFn: ({ signal }) => read<TeamPage>("/api/teams?limit=100", signal),
@@ -153,28 +160,49 @@ export function ScopeProvider({
     !valid || selected.data === null ||
     (selected.error instanceof APIError &&
       [401, 403, 404, 422].includes(selected.error.status));
-  const key = `${identity}:${teamId ?? "all"}:${selected.data?.role ?? ""}`;
-  // Resolving a member's only workspace must not remount the team directory.
+  const selection = `${identity}:${teamId ?? "all"}`;
+  const key = `${selection}:${selected.data?.role ?? ""}`;
+  // The list uses account access, independent of the selected team's role.
+  // Resolving a role must not discard the focused row or an active search.
   const memberDirectory = current.role === "member" && !denied;
-  const directoryKey = memberDirectory ? identity : key;
-  const directory = useMatch("/teams");
+  const directoryKey = memberDirectory ? identity : `${selection}:${denied ? "denied" : ""}`;
+  const directory = !!useMatch("/teams");
+  // An approval can change the admin's own revision. Only a focus hint survives.
+  const entry = directory
+    ? `${isAdmin(current.role) ? account : identity}:${denied}:${state?.directoryEntry ?? historyKey}`
+    : null;
+  const navigation = useNavigationType();
+  // An account refresh can remount the list during one visit. A new trip
+  // through history starts with the original team again.
+  const directoryFocus = useMemo(() => createRef<DirectoryFocus>(), [entry]);
+  const previousDirectory = useRef<string | null>(null);
+  const directoryReturns = useRef(new Map<string, string>());
+  useLayoutEffect(() => {
+    const from = previousDirectory.current;
+    previousDirectory.current = entry;
+    // A new trip replaces the forward history, including its old focus target.
+    if (from && from !== entry && navigation === "PUSH" && directoryReturns.current.get(from) !== routeTeamId)
+      directoryReturns.current.delete(from);
+  }, [entry, navigation, routeTeamId]);
+  // A missing workspace invalidates list data, not an admin's create draft.
+  const directoryPage = isAdmin(current.role) ? selection : directoryKey;
   // Only an explicit team switch can discard the same owner's settings draft.
   const pageKey = useMatch("/settings") && current.role === "owner"
     ? `settings:${current.id}:${requestedTeamId ?? "all"}`
-    : directory ? directoryKey : key;
+    : directory ? directoryPage : key;
   useEffect(() => {
     // Cancel requests as well as discarding results after an access revision changes.
     const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) => {
       if (!queryKey.includes("scoped")) return false;
       // On denial the list switches keys and reads the remaining teams afresh.
-      if (current.role === "member" && queryKey[0] === "teams" && queryKey[1] === "list")
+      if (queryKey[0] === "teams" && queryKey[1] === "list")
         return queryKey.at(-1) !== directoryKey;
       return denied || !queryKey.includes(key);
     };
     void client
       .cancelQueries({ predicate })
       .then(() => client.removeQueries({ predicate }));
-  }, [client, key, current.role, directoryKey, denied]);
+  }, [client, key, directoryKey, denied]);
   useEffect(() => {
     const destination =
       routeTeamId ??
@@ -182,8 +210,12 @@ export function ScopeProvider({
     if (destination === null || destination === requestedTeamId) return;
     const params = new URLSearchParams(search);
     params.set("team_id", destination);
-    navigate({ pathname, search: params.toString() }, { replace: true });
-  }, [pathname, routeTeamId, requestedTeamId, onlyTeam, search, navigate]);
+    // Adding a sole workspace preserves the directory visit, even during Back.
+    navigate({ pathname, search: params.toString() }, {
+      replace: true,
+      state: directory ? { ...state, directoryEntry: historyKey } : undefined,
+    });
+  }, [pathname, routeTeamId, requestedTeamId, onlyTeam, search, directory, historyKey, state, navigate]);
   const path = (url: string) => {
     const target = new URL(url, "https://console.invalid");
     if (teamId !== null) target.searchParams.set("team_id", teamId);
@@ -226,6 +258,18 @@ export function ScopeProvider({
         teams: teams.data,
         key,
         directoryKey,
+        directoryFocus,
+        // Back can happen before the detail route has even mounted.
+        rememberTeam(id) {
+          if (!entry) return;
+          const targets = directoryReturns.current;
+          targets.delete(entry);
+          targets.set(entry, id);
+          if (targets.size > 50) targets.delete(targets.keys().next().value!);
+        },
+        returnTeamId: () => entry && (navigation === "POP" || state?.directoryEntry)
+          ? directoryReturns.current.get(entry)
+          : undefined,
         path,
       }}
     >

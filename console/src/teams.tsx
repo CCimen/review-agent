@@ -25,7 +25,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
@@ -464,18 +464,35 @@ function TeamEditor({
 
 type MoveTracker = ReturnType<typeof useInterruptedMoves>;
 
-function usePageMoves(tracker: MoveTracker, tab?: string) {
-  // A role can load and disappear again, restoring the original scope key
-  // without restoring the form that submitted the transfer.
-  // Changing tabs also unmounts the form. Recheck on return to the same team.
-  const view = useMemo(() => Symbol(tab), [tab]);
-  return tracker?.(view);
+function usePageMoves(tracker: MoveTracker, key: string) {
+  // A tab or team role can change and then return to the same value.
+  // An old confirmation cannot be reused, even if the list stayed mounted.
+  const view = useMemo(() => Symbol(key), [key]);
+  return { view, interruptedMoves: tracker?.(view) };
 }
 
 export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
-  const interruptedMoves = usePageMoves(tracker);
-  const recheck = interruptedMoves?.rechecks[0];
   const scope = useScope();
+  const { view, interruptedMoves } = usePageMoves(tracker, `${scope.directoryKey}:${scope.team?.role ?? ""}`);
+  const recheck = interruptedMoves?.rechecks[0];
+  const visit = scope.directoryFocus;
+  const restored = useRef<typeof visit | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const directoryTable = useRef<HTMLTableElement>(null);
+  useLayoutEffect(() => () => {
+    // Keep a deliberate focus move across a replacement of this account's list.
+    const active = document.activeElement;
+    if (!active || active === document.body) return;
+    if (active === heading.current) visit.current = "heading";
+    else visit.current = active.id.startsWith("team-link-") ? { link: active.id } : "other";
+  }, [visit]);
+  // A later poll can remove the focused row long after Back has settled.
+  const trackRow = useCallback((row: HTMLDivElement | null) => {
+    if (!row) return;
+    return () => {
+      if (row.contains(document.activeElement)) heading.current?.focus();
+    };
+  }, []);
   const [params, setParams] = useSearchParams();
   const search = params.get("search") ?? "";
   const [adding, setAdding] = useState(false);
@@ -488,8 +505,8 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       ? Number(requestedRepository)
       : null;
   const [assigned, setAssigned] = useState<{ message: string; repositoryId: number } | null>(null);
-  const [selection, setSelection] = useState<{ repo: number; team: number } | null>(null);
-  const targetTeam = selection?.repo === assignRepository ? selection.team : null;
+  const [selection, setSelection] = useState<{ repo: number; team: number; view: symbol } | null>(null);
+  const targetTeam = selection?.view === view && selection.repo === assignRepository ? selection.team : null;
   const pending = usePendingOwnershipIds();
   const assigning = assignRepository !== null && pending.has(assignRepository);
   function clearAssignment(confirmed = false) {
@@ -507,6 +524,28 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
     if (isAdmin(scope.current.role)) return "Platform admin";
     return scope.directoryRole(team) === "maintainer" ? "Maintainer" : "Viewer";
   }
+  function teamLink(team: Team, target: "name" | "requests") {
+    const requests = target === "requests";
+    return (
+      <Link
+        id={requests ? undefined : `team-link-${team.id}`}
+        to={`/teams/${team.id}?team_id=${team.id}${requests ? "&tab=requests" : ""}`}
+        onClick={(event) => {
+          if (event.defaultPrevented || event.button !== 0 ||
+              event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          scope.rememberTeam(String(team.id));
+        }}
+      >
+        <HStack as="span" vAlign="center" minHeight={compact ? 44 : undefined}>
+          {requests ? (
+            compact ? `Pending requests (${team.pending_requests})` : team.pending_requests
+          ) : (
+            <Text wordBreak="break-word" weight={compact ? "semibold" : undefined}>{team.name}</Text>
+          )}
+        </HStack>
+      </Link>
+    );
+  }
   const teamColumns: TableColumn<TeamPage["items"][number]>[] = [
     {
       key: "name",
@@ -514,23 +553,21 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       width: proportional(2, { minWidth: 220 }),
       renderCell: (team) => (
         <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
-          <VStack gap={1}>
-            <Link to={`/teams/${team.id}?team_id=${team.id}`}>
-              <Text wordBreak="break-word">{team.name}</Text>
-            </Link>
+          <VStack gap={1} ref={trackRow}>
+            {teamLink(team, "name")}
             {compact && (
               <>
+                <HStack gap={2} vAlign="center" wrap="wrap">
+                  <Text type="supporting">Your access</Text>
+                  <Text type="supporting" color="primary" weight="semibold">{access(team)}</Text>
+                </HStack>
                 <Text type="supporting">
-                  {access(team)} · {team.repository_count}{" "}
+                  {team.repository_count}{" "}
                   {team.repository_count === 1 ? "repository" : "repositories"} ·{" "}
                   {team.member_count}{" "}
                   {team.member_count === 1 ? "member" : "members"}
                 </Text>
-                {team.pending_requests > 0 && (
-                  <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
-                    Pending requests ({team.pending_requests})
-                  </Link>
-                )}
+                {team.pending_requests > 0 && teamLink(team, "requests")}
               </>
             )}
             {team.description ? (
@@ -548,7 +585,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
               aria-expanded={false}
               onClick={() => {
                 interruptedMoves?.leaveDestination(assignRepository);
-                setSelection({ repo: assignRepository, team: team.id });
+                setSelection({ repo: assignRepository, team: team.id, view });
               }}
             />
           ))}
@@ -579,13 +616,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       align: "end",
       width: pixel(140),
       renderCell: (team) =>
-        team.pending_requests ? (
-          <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
-            {team.pending_requests}
-          </Link>
-        ) : (
-          "0"
-        ),
+        team.pending_requests ? teamLink(team, "requests") : "0",
     },
   ];
   const { draft, setDraft, flush } = useLiveSearch(search, (value) => {
@@ -603,6 +634,8 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       return read<TeamPage>(`/api/teams?${params}`, request).catch(error => {
         if (request.reason?.name === "TimeoutError")
           throw new Error("The team list took too long to load.");
+        if (error instanceof APIError && error.status >= 500)
+          throw new APIError(error.status, "The team list is temporarily unavailable.");
         throw error;
       });
     },
@@ -610,11 +643,32 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   useEffect(() => {
     document.title = "Review Agent · Teams";
   }, []);
+  useLayoutEffect(() => {
+    if (restored.current === visit || query.isPending) return;
+    const teamId = scope.returnTeamId();
+    if (!teamId) return;
+    if (visit.current === "other") return;
+    const target = visit.current === "heading"
+      ? heading.current
+      : document.getElementById(visit.current?.link ?? `team-link-${teamId}`);
+    // Once a row is available, a refresh must not replay this visit's focus.
+    if (target || (query.isSuccess && !query.isFetching)) restored.current = visit;
+    // Let a user who started searching during a slow return keep the keyboard.
+    if (document.activeElement !== document.body && document.activeElement !== heading.current) return;
+    // The request link may have disappeared after approval. Prefer the team name.
+    (target ?? heading.current)?.focus();
+  }, [visit, query.isPending, query.isSuccess, query.isFetching, scope.returnTeamId]);
+  // The compact layout can move the focused row after the list first renders.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active && directoryTable.current?.contains(active))
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [compact]);
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
         <VStack gap={3}>
-          <Heading level={1}>Teams</Heading>
+          <Heading level={1} tabIndex={-1} ref={heading}>Teams</Heading>
           <Text as="p">
             {isAdmin(scope.current.role)
               ? "Platform administration · Manage team membership and repository ownership."
@@ -745,6 +799,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       {query.data?.items.length ? (
         <VStack gap={4} ref={ref}>
           <Table
+            ref={directoryTable}
             aria-label="Teams"
             data={query.data.items}
             columns={compact ? teamColumns.slice(0, 1) : teamColumns}
@@ -1085,7 +1140,7 @@ function TeamRepositories({
   team,
   maintain,
 }: {
-  interruptedMoves: ReturnType<typeof usePageMoves>;
+  interruptedMoves: ReturnType<typeof usePageMoves>["interruptedMoves"];
   team: Team;
   maintain: boolean;
 }) {
@@ -1662,7 +1717,7 @@ export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: Mo
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params, scope.current.role);
-  const interruptedMoves = usePageMoves(tracker, tab);
+  const { interruptedMoves } = usePageMoves(tracker, tab);
   const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
   const client = useQueryClient();
   const cache = client.getQueryCache();

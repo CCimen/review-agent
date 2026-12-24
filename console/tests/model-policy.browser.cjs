@@ -16,6 +16,8 @@ async function verify(browser, width) {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const team = { id: 1, name: "Platform", description: "API", role: "maintainer", revision: 1, repository_count: 1 };
+  const member = { user_id: "member", email: "member@example.test", role: "viewer", active: true };
+  const members = [member];
   const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
     revision: 2, max_concurrency: 4, allowed_routes: [] };
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
@@ -61,7 +63,12 @@ async function verify(browser, width) {
     }
     if (api === "/api/teams/1/members" && req.method() === "PUT") {
       writes.push(req.postDataJSON());
-      return route.fulfill({ json: {} });
+      members[0] = { ...member, role: req.postDataJSON().role };
+      return route.fulfill({ json: members[0] });
+    }
+    if (api === "/api/teams/1/members/member/remove" && req.method() === "POST") {
+      members.length = 0;
+      return route.fulfill({ status: 204 });
     }
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
@@ -133,9 +140,7 @@ async function verify(browser, width) {
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
-      "/api/teams/1/members": { items: [
-        { user_id: "member", email: "member@example.test", role: "viewer", active: true },
-      ], next_offset: null },
+      "/api/teams/1/members": { items: members, next_offset: null },
       "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
@@ -746,17 +751,31 @@ async function verify(browser, width) {
   if (!touch) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
   for (let i = 0; i < 2; i++) {
     await click(btn("Viewer"));
-    assert.equal(await memberEmail.inputValue(), "member@example.test");
+    assert.equal(await memberEmail.inputValue(), member.email);
     assert(await memberEmail.evaluate(el => el.matches(":focus")));
     assert(await btn("Save membership").isDisabled());
     if (!touch) await page.keyboard.press("Enter");
   }
   if (!touch) await page.clock.resume();
   const memberRole = page.getByRole("combobox", { name: /^Team role/ });
+  async function saveMembership(expected) {
+    await click(btn("Save membership"));
+    await page.getByText("Membership saved.").waitFor();
+    assert.deepEqual(writes.splice(0).map(({ email, role }) => [email, role]), [[member.email, expected]]);
+  }
+  await click(btn("Remove member"));
+  await click(btn("Remove member").last());
+  await page.getByText("No members yet").waitFor();
+  assert.equal(await memberEmail.inputValue(), "");
+  assert.match(await memberRole.innerText(), /Viewer/);
+  await memberEmail.fill(member.email);
+  await saveMembership("viewer");
+  await click(btn("Viewer"));
   await selectLast(memberRole, /^Maintainer/);
   assert.match(await memberRole.innerText(), /Maintainer/);
   assert(await btn("Save membership").isEnabled());
   assert.equal(writes.length, 0);
+  await saveMembership("maintainer");
 
   await click(btn("Model and account"));
   await capacity.waitFor();

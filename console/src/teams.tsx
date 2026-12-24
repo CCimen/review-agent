@@ -746,15 +746,21 @@ export function TeamsPage() {
   );
 }
 
+const emptyMembership = { email: "", role: "viewer" } as const;
+
 function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const scope = useScope();
   const refresh = useTeamRefresh();
   const [offset, setOffset] = useState(0);
-  const [email, setEmail] = useState("");
   const emailField = useRef<HTMLInputElement>(null);
-  const [role, setRole] = useState<TeamRole>("viewer");
-  const [originalRole, setOriginalRole] = useState<TeamRole | null>(null);
-  const unchanged = originalRole === role;
+  type Member = TeamMemberPage["items"][number];
+  const [draft, setDraft] = useState<{
+    email: string;
+    role: TeamRole;
+    selected?: Member;
+  }>(emptyMembership);
+  const { email, role, selected } = draft;
+  const unchanged = selected?.role === role;
   /** Null until someone touches the disclosure, so it can open itself for a
    *  team with nobody in it and close once the list has something to show. */
   const [addOpen, setAddOpen] = useState<boolean | null>(null);
@@ -773,8 +779,17 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         signal,
       ),
   });
-  type Member = TeamMemberPage["items"][number];
   const { compact, ref } = useTableLayout(maintain ? 720 : 560);
+  function prefill(member: Member) {
+    setDraft({ email: member.email, role: member.role, selected: member });
+  }
+  if (selected && query.isSuccess && !query.isFetching) {
+    const current = query.data.items.find(row => row.user_id === selected.user_id);
+    // Refresh the role and its baseline together. A poll must never enable Save.
+    if (current && current.role !== selected.role) prefill(current);
+    if (!current && offset === 0 && query.data.next_offset === null)
+      setDraft(emptyMembership);
+  }
   function memberRole(member: Member) {
     const label = member.role === "maintainer" ? "Maintainer" : "Viewer";
     if (!maintain) return label;
@@ -785,9 +800,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         tooltip={`Change ${member.email}'s role`}
         onClick={() => {
           save.reset();
-          setEmail(member.email);
-          setRole(member.role);
-          setOriginalRole(member.role);
+          prefill(member);
           // A later frame can steal focus back after Tab reaches the role picker.
           if (addOpen) emailField.current?.focus();
           else {
@@ -805,6 +818,9 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         label="Remove member"
         path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
         description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
+        done={() => setDraft(latest =>
+          latest.selected?.user_id === member.user_id ? emptyMembership : latest
+        )}
         danger
       />
     );
@@ -847,12 +863,11 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         reason: "Team membership updated",
       } satisfies components["schemas"]["TeamMemberUpdate"]),
     onSuccess: async () => {
-      setEmail("");
-      setRole("viewer");
-      setOriginalRole(null);
+      setDraft(emptyMembership);
       await refresh();
     },
   });
+  const canSave = !!email.trim() && !unchanged && !save.isPending;
   return (
     <>
       <Heading level={2}>Members</Heading>
@@ -874,7 +889,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
             <Form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!unchanged && !save.isPending) save.mutate();
+                if (canSave) save.mutate();
               }}
             >
               <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
@@ -888,8 +903,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                     value={email}
                     onChange={(value) => {
                       save.reset();
-                      setEmail(value);
-                      setOriginalRole(null);
+                      setDraft({ email: value, role: selected ? "viewer" : role });
                     }}
                     {...({
                       required: true,
@@ -923,7 +937,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   value={role}
                   onChange={(value) => {
                     save.reset();
-                    setRole(value as TeamRole);
+                    setDraft({ ...draft, role: value as TeamRole });
                   }}
                 />
               </Grid>
@@ -938,7 +952,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   label={String(save.isPending ? "Saving…" : "Save membership")}
                   variant="primary"
                   type="submit"
-                  isDisabled={save.isPending || unchanged}
+                  isDisabled={!canSave}
                 />
                 {unchanged && <Text color="secondary">Choose a different role to save.</Text>}
               </HStack>

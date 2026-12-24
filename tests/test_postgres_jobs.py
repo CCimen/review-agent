@@ -1753,13 +1753,20 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(resumed.phase, "collecting_diff")
 
     def test_truncated_listing_replays_one_page_before_the_first_gap(self) -> None:
-        run_id, main, subject = self.planned_review(provider_id=1331)
-        review_parts.split_review(
-            self.runtime, run_id=run_id, lease=main,
-            plan=ReviewPartPlan(parts=self.PART_FILES, unassigned=()),
-        )
-        job, lease = self.claim_lease("reader")
-        review_parts.begin_part(self.runtime, run_id=run_id, lease=lease)
+        self._check_diff_resume(split=True)
+
+    def test_a_reclaimed_main_job_must_read_a_truncated_path_from_zero(self) -> None:
+        self._check_diff_resume(split=False)
+
+    def _check_diff_resume(self, *, split: bool) -> None:
+        run_id, lease, subject = self.planned_review(provider_id=1331)
+        if split:
+            review_parts.split_review(
+                self.runtime, run_id=run_id, lease=lease,
+                plan=ReviewPartPlan(parts=self.PART_FILES, unassigned=()),
+            )
+            _, lease = self.claim_lease("reader")
+            review_parts.begin_part(self.runtime, run_id=run_id, lease=lease)
         client = Mock()
         client.get_review_pull.return_value = SimpleNamespace(
             repository=subject.repository, pr_number=subject.pr_number,
@@ -1770,10 +1777,11 @@ class PostgreSQLJobTests(unittest.TestCase):
         size = source_tools.capacity.for_window(window).text_page_max_chars
         text = "diff --git a/api/a.py b/api/a.py\n@@ -1 +1 @@\n-old\n+" + "å" * (4 * size) + "\n"
         client.get_review_diff.return_value = ReviewSourceBytes("ok", text.encode(), False, {})
-        source = GatewaySourceSession(run_id=run_id, lease=lease, client=client)
 
-        tool_runtime.register_execution_window(job.id, job.lease_generation, window)
-        self.addCleanup(tool_runtime.release_execution_window, job.id, job.lease_generation)
+        def bind():
+            tool_runtime.register_execution_window(lease.job_id, lease.lease_generation, window)
+            self.addCleanup(tool_runtime.release_execution_window, lease.job_id, lease.lease_generation)
+            return GatewaySourceSession(run_id=run_id, lease=lease, client=client)
 
         def read(offset: int):
             return json.loads(source_tools.pr_diff(
@@ -1787,7 +1795,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             ))["items"]
 
         with (
-            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "gateway_source_session", return_value=bind()) as gateway,
             patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
             patch.object(tool_runtime, "postgres_runtime", return_value=self.runtime),
             patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
@@ -1799,6 +1807,21 @@ class PostgreSQLJobTests(unittest.TestCase):
             entry, = truncated()
             self.assertEqual(truncated(), [entry])
             self.assertEqual(entry["resume_start_char"], size)
+            if not split:
+                with self.runtime.transaction() as connection:
+                    connection.execute(
+                        "UPDATE review_agent.review_jobs SET last_heartbeat_at = started_at, "
+                        "lease_expires_at = statement_timestamp() WHERE id = %s",
+                        (lease.job_id,),
+                    )
+                    review_runs.recover_expired_jobs_in_transaction(connection, limit=1)
+                prior = lease
+                _, lease = self.claim_lease("retry")
+                self.assertEqual(lease.job_id, prior.job_id)
+                self.assertEqual(lease.lease_generation, prior.lease_generation + 1)
+                gateway.return_value = bind()
+                self.assertEqual(truncated()[0].get("resume_start_char", 0), 0)
+                return
             page = read(entry["resume_start_char"])
             self.assertEqual(page["diff"], text[size:2 * size])
             self.assertEqual(read(size), page)

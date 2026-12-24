@@ -371,23 +371,29 @@ def plan_review_parts(
         # Stable within each tier. Keep neighbours together on a tie.
         readable.sort(key=lambda item: item[0] not in priority)
         candidate = _pack_in_order(readable, part_limit)[:max_parts]
+        original = filled(parts)
+        if candidate == parts:
+            return original
+        alternative = filled(candidate)
+        missing = priority.intersection(original.unassigned)
+        other_missing = priority.intersection(alternative.unassigned)
+
+        # Filling gaps can give path order more priority files at the same
+        # coverage or better, or more files with the same priority paths.
+        path_order_gain = len(alternative.unassigned) - len(original.unassigned)
+        if (path_order_gain >= 0 and missing < other_missing) or (
+            path_order_gain > 0 and missing == other_missing
+        ):
+            return original
         if (
             assigned_priority(candidate) > assigned
             and sum(map(len, candidate)) >= sum(map(len, parts))
         ):
-            return filled(candidate)
+            return alternative
 
         # A shorter or tied prefix can catch up. Only switch if it keeps every
         # priority file the filled path-order plan would have covered.
-        original = filled(parts)
-        missing = priority.intersection(original.unassigned)
-        if not missing or candidate == parts:
-            return original
-        alternative = filled(candidate)
-        if (
-            len(alternative.unassigned) <= len(original.unassigned)
-            and priority.intersection(alternative.unassigned) < missing
-        ):
+        if path_order_gain <= 0 and other_missing < missing:
             return alternative
         return original
 

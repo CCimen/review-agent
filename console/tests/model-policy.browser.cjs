@@ -59,6 +59,10 @@ async function verify(browser, width) {
       writes.push(patch);
       Object.assign(team, { name: patch.name, description: patch.description, revision: team.revision + 1 });
     }
+    if (api === "/api/teams/1/members" && req.method() === "PUT") {
+      writes.push(req.postDataJSON());
+      return route.fulfill({ json: {} });
+    }
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
       if (puts.length === 1) {
@@ -129,7 +133,9 @@ async function verify(browser, width) {
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
-      "/api/teams/1/members": { items: [], total: 0 },
+      "/api/teams/1/members": { items: [
+        { user_id: "member", email: "member@example.test", role: "viewer", active: true },
+      ], next_offset: null },
       "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
@@ -733,6 +739,25 @@ async function verify(browser, width) {
   assert.equal(await description.inputValue(), "API");
   assert.equal(writes.length, 0);
   await click(btn("Close details"));
+
+  // Focus must be set before the next frame, whether the editor is closed or open.
+  const memberEmail = page.getByRole("textbox", { name: /^Account email/ });
+  await btn("Viewer").waitFor();
+  if (!touch) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  for (let i = 0; i < 2; i++) {
+    await click(btn("Viewer"));
+    assert.equal(await memberEmail.inputValue(), "member@example.test");
+    assert(await memberEmail.evaluate(el => el.matches(":focus")));
+    assert(await btn("Save membership").isDisabled());
+    if (!touch) await page.keyboard.press("Enter");
+  }
+  if (!touch) await page.clock.resume();
+  const memberRole = page.getByRole("combobox", { name: /^Team role/ });
+  await selectLast(memberRole, /^Maintainer/);
+  assert.match(await memberRole.innerText(), /Maintainer/);
+  assert(await btn("Save membership").isEnabled());
+  assert.equal(writes.length, 0);
+
   await click(btn("Model and account"));
   await capacity.waitFor();
   await click(editPolicy);

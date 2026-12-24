@@ -753,9 +753,18 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const [email, setEmail] = useState("");
   const emailField = useRef<HTMLInputElement>(null);
   const [role, setRole] = useState<TeamRole>("viewer");
+  const [originalRole, setOriginalRole] = useState<TeamRole | null>(null);
+  const unchanged = originalRole === role;
   /** Null until someone touches the disclosure, so it can open itself for a
    *  team with nobody in it and close once the list has something to show. */
   const [addOpen, setAddOpen] = useState<boolean | null>(null);
+  const focusEmailOnOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (addOpen && focusEmailOnOpen.current) {
+      focusEmailOnOpen.current = false;
+      emailField.current?.focus();
+    }
+  }, [addOpen]);
   const query = useQuery({
     queryKey: ["team-members", team.id, offset, "scoped", scope.key],
     queryFn: ({ signal }) =>
@@ -773,14 +782,18 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       <Button
         label={label}
         isDisabled={save.isPending}
-        variant="ghost"
         tooltip={`Change ${member.email}'s role`}
         onClick={() => {
           save.reset();
           setEmail(member.email);
           setRole(member.role);
-          setAddOpen(true);
-          requestAnimationFrame(() => emailField.current?.focus());
+          setOriginalRole(member.role);
+          // A later frame can steal focus back after Tab reaches the role picker.
+          if (addOpen) emailField.current?.focus();
+          else {
+            focusEmailOnOpen.current = true;
+            setAddOpen(true);
+          }
         }}
       />
     );
@@ -836,6 +849,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
     onSuccess: async () => {
       setEmail("");
       setRole("viewer");
+      setOriginalRole(null);
       await refresh();
     },
   });
@@ -860,7 +874,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
             <Form
               onSubmit={(event) => {
                 event.preventDefault();
-                save.mutate();
+                if (!unchanged && !save.isPending) save.mutate();
               }}
             >
               <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
@@ -875,6 +889,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                     onChange={(value) => {
                       save.reset();
                       setEmail(value);
+                      setOriginalRole(null);
                     }}
                     {...({
                       required: true,
@@ -923,8 +938,9 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   label={String(save.isPending ? "Saving…" : "Save membership")}
                   variant="primary"
                   type="submit"
-                  isDisabled={save.isPending}
+                  isDisabled={save.isPending || unchanged}
                 />
+                {unchanged && <Text color="secondary">Choose a different role to save.</Text>}
               </HStack>
             </Form>
           </VStack>
@@ -938,6 +954,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       <Freshness query={query} />
       {query.data?.items.length ? (
         <VStack gap={4} ref={ref}>
+          {maintain && <Text>Select a member's role to edit it.</Text>}
           <Table
             aria-label="Team members"
             data={query.data.items}

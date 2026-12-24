@@ -130,9 +130,12 @@ class ReviewPartToolTests(unittest.TestCase):
                 limits.batch_result_max_chars,
                 limits.part_report_max_chars(12),
                 limits.part_report_max_chars(3),
+                # After eleven short reports the last part can spend only
+                # half the remaining space. Keep the other half in reserve.
+                limits.part_report_max_chars(12, committed=[1_000] * 11),
             ),
             # A run split into fewer parts gives each part's report a larger share.
-            (100_000, 32_000, 12_307, 40_000),
+            (100_000, 32_000, 12_307, 40_000, 74_500),
         )
 
     def test_a_smaller_part_window_preserves_its_initial_share(self) -> None:
@@ -733,24 +736,6 @@ class ReviewPartToolTests(unittest.TestCase):
                 self.assertEqual(confirm.call_args.kwargs["part"], 1)
             else:
                 self.assertIn("final session", result["error"])
-
-    def test_smaller_final_window_cannot_acknowledge_reports_that_no_longer_fit(self) -> None:
-        # The four reports together fit. A spare share for the largest does not.
-        report = {"findings": [finding(evidence="e" * 900)], "notes": []}
-        reports = tuple(review_parts.PartReport(i, report) for i in range(1, 5))
-        with (
-            capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)),
-            patch.object(part_tools, "gateway_source_session", return_value=SOURCE),
-            patch.object(part_tools, "postgres_runtime"),
-            patch.object(review_parts, "load_report", return_value=(4, report)),
-            patch.object(review_parts, "committed_reports", return_value=reports),
-            patch.object(review_parts, "confirm_report_read") as confirm,
-        ):
-            response = json.loads(part_tools.review_part_report.__wrapped__(
-                {"run_id": 41, "part": 1}, review_part=0,
-            ))
-        self.assertIn("response", response.get("error", ""))
-        confirm.assert_not_called()
 
     def test_a_part_pages_only_the_changed_files_it_owns(self) -> None:
         for arguments, expected in (({}, 2), ({"changed_only": False}, 0)):

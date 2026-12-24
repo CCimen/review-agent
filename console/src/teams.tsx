@@ -477,8 +477,9 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   const recheck = interruptedMoves?.rechecks[0];
   const scope = useScope();
   const location = useLocation();
-  const entry = `${scope.directoryKey}:${location.key}`;
-  const returning = useNavigationType() === "POP";
+  const originalEntry = location.state?.directoryEntry;
+  const entry = `${scope.directoryIdentity}:${originalEntry ?? location.key}`;
+  const returning = useNavigationType() === "POP" || !!originalEntry;
   const restored = useRef<typeof location | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const directoryTable = useRef<HTMLTableElement>(null);
@@ -513,6 +514,32 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
     if (isAdmin(scope.current.role)) return "Platform admin";
     return scope.directoryRole(team) === "maintainer" ? "Maintainer" : "Viewer";
   }
+  function teamLink(team: Team, target: "name" | "requests") {
+    const requests = target === "requests";
+    const rowId = `team-link-${team.id}`;
+    return (
+      <Link
+        id={requests ? undefined : rowId}
+        to={`/teams/${team.id}?team_id=${team.id}${requests ? "&tab=requests" : ""}`}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          // The requests link may disappear when the last request is resolved.
+          const targets = scope.directoryReturns.current;
+          targets.delete(entry);
+          targets.set(entry, rowId);
+          if (targets.size > 50) targets.delete(targets.keys().next().value!);
+        }}
+      >
+        <HStack as="span" vAlign="center" minHeight={compact ? 44 : undefined}>
+          {requests ? (
+            compact ? `Pending requests (${team.pending_requests})` : team.pending_requests
+          ) : (
+            <Text wordBreak="break-word" weight={compact ? "semibold" : undefined}>{team.name}</Text>
+          )}
+        </HStack>
+      </Link>
+    );
+  }
   const teamColumns: TableColumn<TeamPage["items"][number]>[] = [
     {
       key: "name",
@@ -521,22 +548,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       renderCell: (team) => (
         <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
           <VStack gap={1}>
-            <Link
-              id={`team-link-${team.id}`}
-              to={`/teams/${team.id}?team_id=${team.id}`}
-              onClick={(event) => {
-                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                const targets = scope.directoryReturns.current;
-                targets.delete(entry);
-                targets.set(entry, event.currentTarget.id);
-                // Keep only recent entries, even in a long-lived operator session.
-                if (targets.size > 50) targets.delete(targets.keys().next().value!);
-              }}
-            >
-              <HStack as="span" vAlign="center" minHeight={compact ? 44 : undefined}>
-                <Text wordBreak="break-word" weight={compact ? "semibold" : undefined}>{team.name}</Text>
-              </HStack>
-            </Link>
+            {teamLink(team, "name")}
             {compact && (
               <>
                 <HStack gap={2} vAlign="center" wrap="wrap">
@@ -549,11 +561,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
                   {team.member_count}{" "}
                   {team.member_count === 1 ? "member" : "members"}
                 </Text>
-                {team.pending_requests > 0 && (
-                  <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
-                    Pending requests ({team.pending_requests})
-                  </Link>
-                )}
+                {team.pending_requests > 0 && teamLink(team, "requests")}
               </>
             )}
             {team.description ? (
@@ -602,13 +610,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       align: "end",
       width: pixel(140),
       renderCell: (team) =>
-        team.pending_requests ? (
-          <Link to={`/teams/${team.id}?team_id=${team.id}&tab=requests`}>
-            {team.pending_requests}
-          </Link>
-        ) : (
-          "0"
-        ),
+        team.pending_requests ? teamLink(team, "requests") : "0",
     },
   ];
   const { draft, setDraft, flush } = useLiveSearch(search, (value) => {

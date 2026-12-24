@@ -1482,12 +1482,43 @@ async function verify(browser, width) {
   assert.equal(await page.getByText(duplicate, { exact: true }).count(), 0);
   assert(await btn("Create team").isEnabled());
 
+  const teamLink = page.getByRole("link", { name: team.name, exact: true });
+  const teamHeading = page.getByRole("heading", { name: team.name, level: 1, exact: true });
+  const remaining = { ...team, id: 2, name: "Other workspace", role: "viewer" };
+  const otherLink = page.getByRole("link", { name: remaining.name, exact: true });
+  const directory = "**/api/teams?search=*";
+  const focused = el => el.evaluate(node => node === document.activeElement);
+
+  // An admin can open a row while the selected team's role is still loading.
+  const loadRole = Promise.withResolvers();
+  const twoTeams = r => r.fulfill({ json: {
+    items: [team, { ...remaining, pending_requests: 3 }], total: 2,
+  } });
+  await page.route(directory, twoTeams);
+  await page.route("**/api/teams/1", r => loadRole.promise.then(() => r.fulfill({ json: team })), { times: 1 });
+  await page.goto("/teams?team_id=1");
+  await click(teamLink);
+  await page.waitForURL("/teams/1?team_id=1");
+  loadRole.resolve();
+  await teamHeading.waitFor();
+  await page.goBack();
+  await teamLink.waitFor();
+  assert(await focused(teamLink));
+  // Requests for another team must replace the previously remembered row.
+  await page.route("**/api/teams/2", r => r.fulfill({ json: remaining }));
+  await page.route("**/api/repository-requests?team_id=2", r => r.fulfill({ json: { pending: 0, items: [] } }));
+  await click(page.getByRole("row").filter({ has: otherLink }).locator('a[href*="tab=requests"]'));
+  await page.getByRole("heading", { name: "Repository requests", level: 2, exact: true }).waitFor();
+  await page.goBack();
+  await otherLink.waitFor();
+  assert(await focused(otherLink));
+  await page.unroute(directory, twoTeams);
+
   // A member can start using the directory before their only workspace loads.
   const workspace = Promise.withResolvers();
   let directoryReads = 0;
   let selectorReads = 0;
-  const remaining = { ...team, id: 2, name: "Other workspace", role: "viewer" };
-  await page.route("**/api/teams?search=*", r => {
+  await page.route(directory, r => {
     directoryReads++;
     return r.fallback();
   });
@@ -1501,21 +1532,18 @@ async function verify(browser, width) {
   const demoted = { ...team, revision: team.revision + 1, role: "viewer" };
   await page.route("**/api/teams/1", r => r.fulfill({ json: demoted }));
   await page.goto("/teams");
-  const teamLink = page.getByRole("link", { name: team.name, exact: true });
   await teamLink.focus();
   const selectedTeam = page.waitForResponse("**/api/teams/1");
   workspace.resolve();
   await (await selectedTeam).finished();
   await page.waitForURL("/teams?team_id=1");
   await afterRender();
-  assert(await teamLink.evaluate(el => el === document.activeElement));
+  assert(await focused(teamLink));
   assert.equal(directoryReads, 1);
   assert.equal(selectorReads, 1);
   await page.getByRole("row").filter({ has: teamLink }).getByText(/Viewer/).waitFor();
   await page.keyboard.press("Enter");
   await page.waitForURL("/teams/1?team_id=1");
-  const directory = "**/api/teams?search=*";
-  const otherLink = page.getByRole("link", { name: remaining.name, exact: true });
   const kept = { items: [remaining], total: 1 };
   async function expectRevocation(path, response) {
     // Neither the regular poll nor the new list may hide a stale row for us.
@@ -1539,7 +1567,6 @@ async function verify(browser, width) {
   await teamLink.waitFor();
   await expectRevocation("**/api/teams/1", { status: 404, json: {} });
 
-  await page.route("**/api/teams/2", r => r.fulfill({ json: remaining }));
   await page.route("**/api/teams?*", r => r.fulfill({ json: { items: [team, remaining], total: 2 } }));
   // An initial list request that outlives the selector must still time out.
   await page.route(directory, () => {}, { times: 1 });
@@ -1555,7 +1582,6 @@ async function verify(browser, width) {
   await click(teamLink);
   await page.waitForURL("/teams/1?team_id=1");
   // Going Back before the detail renders can cancel the read after HTTP completion.
-  const teamHeading = page.getByRole("heading", { name: demoted.name, level: 1, exact: true });
   await teamHeading.waitFor();
   await page.goBack();
   await accessRow.getByText(/Viewer/).waitFor();
@@ -1563,24 +1589,47 @@ async function verify(browser, width) {
     await accessRow.getByText("Your access", { exact: true }).waitFor();
     assert((await teamLink.boundingBox()).height >= 44);
   }
-  assert(await teamLink.evaluate(el => el === document.activeElement));
+  assert(await focused(teamLink));
 
-  // Forward and Back revisit the same entry. A refresh can then remove the row.
+  async function returnToStaleList() {
+    await page.clock.fastForward(6_000);
+    const release = Promise.withResolvers();
+    await page.route(directory, r => release.promise.then(() => r.fulfill({ json: kept })), { times: 1 });
+    await page.goBack();
+    await teamLink.waitFor();
+    assert(await focused(teamLink));
+    return async () => {
+      release.resolve();
+      await teamLink.waitFor({ state: "detached" });
+    };
+  }
+  // Forward and Back revisit the same entry. A refresh must not steal typing.
   await page.goForward();
   await teamHeading.waitFor();
-  await page.clock.fastForward(10_001);
-  const releaseDirectory = Promise.withResolvers();
-  await page.route(directory, async r => {
-    await releaseDirectory.promise;
-    await r.fulfill({ json: kept });
-  }, { times: 1 });
-  await page.goBack();
+  const removeWhileTyping = await returnToStaleList();
+  const findTeam = page.getByRole("combobox", { name: "Find a team", exact: true });
+  await findTeam.focus();
+  await removeWhileTyping();
+  assert(await focused(findTeam));
+  await page.keyboard.type("Other");
+  assert.equal(await findTeam.inputValue(), "Other");
+
+  // A single workspace resolving on the detail page adds team_id on Back.
+  const sole = Promise.withResolvers();
+  const selectorUrl = "**/api/teams?limit=100";
+  await page.route(selectorUrl, r => sole.promise.then(() => r.fulfill({ json: { items: [team], total: 1 } })), { times: 1 });
+  await page.goto("/teams");
   await teamLink.waitFor();
-  assert(await teamLink.evaluate(el => el === document.activeElement));
-  releaseDirectory.resolve();
-  await teamLink.waitFor({ state: "detached" });
+  await click(teamLink);
+  await teamHeading.waitFor();
+  const resolved = page.waitForResponse(selectorUrl);
+  sole.resolve();
+  await (await resolved).finished();
+  const removeOnReturn = await returnToStaleList();
+  await page.waitForURL("/teams?team_id=1");
+  await removeOnReturn();
   const teamsHeading = page.getByRole("heading", { name: "Teams", level: 1, exact: true });
-  assert(await teamsHeading.evaluate(el => el === document.activeElement));
+  assert(await focused(teamsHeading));
 
   // Losing another membership changes access, not the selected workspace's role.
   const selectedOther = page.waitForResponse("**/api/teams/2");

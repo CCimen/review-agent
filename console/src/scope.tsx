@@ -44,6 +44,7 @@ interface Scope {
   teams: TeamPage | undefined;
   key: string;
   directoryKey: string;
+  directoryIdentity: string;
   directoryReturns: RefObject<Map<string, string>>;
   path: (path: string) => string;
 }
@@ -126,7 +127,7 @@ export function ScopeProvider({
   current: Account;
   children: ReactNode;
 }) {
-  const { pathname, search } = useLocation();
+  const { pathname, search, key: historyKey, state } = useLocation();
   const navigate = useNavigate();
   const client = useQueryClient();
   const requestedTeamId = new URLSearchParams(search).get("team_id");
@@ -159,7 +160,7 @@ export function ScopeProvider({
   const memberDirectory = current.role === "member" && !denied;
   const directoryKey = memberDirectory ? identity : key;
   const directoryReturns = useRef(new Map<string, string>());
-  const directory = useMatch("/teams");
+  const directory = !!useMatch("/teams");
   // Only an explicit team switch can discard the same owner's settings draft.
   const pageKey = useMatch("/settings") && current.role === "owner"
     ? `settings:${current.id}:${requestedTeamId ?? "all"}`
@@ -184,8 +185,12 @@ export function ScopeProvider({
     if (destination === null || destination === requestedTeamId) return;
     const params = new URLSearchParams(search);
     params.set("team_id", destination);
-    navigate({ pathname, search: params.toString() }, { replace: true });
-  }, [pathname, routeTeamId, requestedTeamId, onlyTeam, search, navigate]);
+    // Adding a sole workspace preserves the directory visit, even during Back.
+    navigate({ pathname, search: params.toString() }, {
+      replace: true,
+      state: directory ? { ...state, directoryEntry: historyKey } : undefined,
+    });
+  }, [pathname, routeTeamId, requestedTeamId, onlyTeam, search, directory, historyKey, state, navigate]);
   const path = (url: string) => {
     const target = new URL(url, "https://console.invalid");
     if (teamId !== null) target.searchParams.set("team_id", teamId);
@@ -228,6 +233,8 @@ export function ScopeProvider({
         teams: teams.data,
         key,
         directoryKey,
+        // Loading an admin's selected team role changes the cache key only.
+        directoryIdentity: `${identity}:${denied}`,
         directoryReturns,
         path,
       }}

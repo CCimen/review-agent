@@ -49,6 +49,7 @@ from review_agent.domain.review import (  # noqa: E402
 from review_agent.github.publication import (  # noqa: E402
     CheckRun,
     CheckRunScan,
+    CommentPageSizing,
     PUBLICATION_REQUEST_MAX_PAGES,
     GitHubPublicationError,
     InlineReviewComment,
@@ -196,6 +197,7 @@ class FakePostgresPublicationGitHub:
         *,
         max_pages: int = 3,
         newest_first: bool = False,
+        sizing: CommentPageSizing | None = None,
     ) -> list[IssueComment]:
         self._outside_transaction()
         self.list_issue_comments_calls += 1

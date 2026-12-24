@@ -759,8 +759,11 @@ class GitHubIssueCommentGateway:
                 reserved = page - lowest if newest_first else 0
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
+                before_split = remaining
                 items = split(page, page_size, last, reserved)
-                if len(items) == page_size and split_hints.get(page) == 25:
+                # A half that overflows and needs two quarters also costs
+                # four reads. Measure the split, not the initial size hint.
+                if len(items) == page_size and before_split - remaining == chunks_per_page:
                     if tail:
                         quartered_tail = page
                     elif tight_interior and sizing is not None:

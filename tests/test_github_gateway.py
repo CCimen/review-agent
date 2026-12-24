@@ -440,6 +440,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([medium] * 100, 300, ["界" * 27_500] * 24),
             ([medium] * 100, 300, ["🙂" * 61_500] * 8),
             ([], 400, [large] * 100),
+            ([], 400, [""] * 50 + [large] * 50),
             ([""] * 50 + [large] * 50, 0, ["界" * 47_000] * 14),
         ):
             with self.subTest(first=len(first), middle=middle, count=len(tail)):

@@ -29,8 +29,17 @@ def make_revision(git: str, remote: Path, version: str) -> str:
         if version != "A":
             out.write(b"from refs/heads/main^0\n")
         random_bytes = random.Random(44)
-        for i in range(3001 if version == "C" else 20_000):
-            if version == "C":
+        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "pack": 3001}
+        for i in range(counts[version]):
+            if version in {"blob", "aggregate"}:
+                # Zeroes keep the pack and binary diff small. Distinct lengths
+                # prevent Git from deduplicating the 21 blobs totalling >40 MiB.
+                size = 2_000_001 if version == "blob" else 2_000_000 - i
+                out.write(f"M 100644 inline {version}/{i}.bin\ndata {size}\n".encode())
+                out.write(bytes(size))
+                out.write(b"\n")
+                continue
+            if version == "pack":
                 # Incompressible additions exceed the 24 MiB pack budget.
                 out.write(f"M 100644 inline extra/{i}.bin\ndata 10000\n".encode()
                           + random_bytes.randbytes(10_000) + b"\n")
@@ -160,13 +169,15 @@ def check(root: Path) -> None:
     try:
         packed = client.request_large_diff("test/repo", base, head)
         elapsed = time.monotonic() - start
-        overflow = make_revision(git, remote, "C")
-        try:
-            client.request_large_diff("test/repo", head, overflow)
-        except git_snapshot.SnapshotUnavailable:
-            pass
-        else:
-            raise AssertionError("Oversized Git pack accepted")
+        for limit in ("blob", "aggregate", "pack"):
+            overflow = make_revision(git, remote, limit)
+            try:
+                client.request_large_diff("test/repo", head, overflow)
+            except git_snapshot.SnapshotUnavailable:
+                pass
+            else:
+                raise AssertionError(f"Git {limit} size limit was not enforced")
+            head = overflow  # Isolate each limit from the previous additions.
     except Exception:
         diagnostics = root / "git.err"
         if diagnostics.exists():

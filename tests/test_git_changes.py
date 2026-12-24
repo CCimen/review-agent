@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import Mock
 
 from review_agent.domain.diff import synthesize_file_diff
 from review_agent.github.git_changes import parse_changes
+from review_agent.review.source_initialization import load_changed_files
 
 OLD = "1" * 40
 NEW = "2" * 40
@@ -24,6 +26,20 @@ class GitChangesTests(unittest.TestCase):
         self.assertEqual(file["blob_sha"], NEW)
         self.assertEqual(file["patch"], "@@ -1,2 +1,2 @@\n--- prior\n+++ current\n last\n")
         self.assertEqual(synthesize_file_diff(file), EDIT.split(b"\0\0")[1].decode())
+
+    def test_deleted_file_uses_its_old_blob_for_finding_context(self) -> None:
+        zero = "0" * 40
+        raw = (
+            f":100644 000000 {OLD} {zero} D\0gone\0"
+            "0\t1\tgone\0\0"
+            "diff --git a/gone b/gone\ndeleted file mode 100644\n"
+            f"index {OLD}..{zero}\n--- a/gone\n+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n-removed\n"
+        ).encode()
+        files = parse_changes(raw, reported=1, additions=0, deletions=1)
+        (context,) = load_changed_files(Mock(), git_files=files)
+        self.assertEqual(context["context_hash_source"], "blob")
+        self.assertEqual(context["context_hash"], OLD)
 
     def test_metadata_only_blocks_stay_attached_to_the_right_file(self) -> None:
         raw = (

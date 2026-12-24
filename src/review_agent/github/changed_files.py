@@ -113,7 +113,7 @@ def _project_page(
 ) -> list[_T]:
     decoded = json.loads(raw.decode("utf-8"))
     if not isinstance(decoded, list):
-        raise ValueError("GitHub returned an unexpected changed-files response")
+        raise ReviewValidationError("GitHub returned an unexpected changed-files response")
     items: list[_T] = []
     for entry in cast("list[Any]", decoded):
         if isinstance(entry, dict):

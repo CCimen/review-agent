@@ -40,6 +40,7 @@ from review_agent.domain.review import (  # noqa: E402
     resolve_diff_observation,
 )
 from review_agent.github.client import GitHubReadError
+from review_agent.github.gateway import GitHubGatewayRejected
 from review_agent.github.source import ReviewSourceBytes, read_review_file_page
 from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
 from review_agent.postgres import jobs  # noqa: E402
@@ -391,6 +392,44 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         self.assertEqual(result["recorded"][0]["context_hash"], "1" * 40)
         source.client.get_review_diff.assert_not_called()
         source.client.get_changed_files_page.assert_not_called()
+
+    def test_push_during_a_cold_diff_supersedes_before_exposure(self) -> None:
+        self.check_push_during_git_reload(record=False)
+
+    def test_push_during_finding_validation_supersedes_before_recording(self) -> None:
+        self.check_push_during_git_reload(record=True)
+
+    def check_push_during_git_reload(self, *, record: bool) -> None:
+        from tests.test_review_part_tools import finding
+
+        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
+        pull.update(additions=0, deletions=0)
+
+        def push(**_params: object) -> None:
+            source.client.get_review_pull.return_value.payload = {**pull, "head": {"sha": "c" * 40}}
+            raise GitHubGatewayRejected("large_diff_unavailable")
+
+        source.client.get_large_review_diff.side_effect = push
+        tool = finding_tools if record else source_tools
+        with (
+            patch.object(tool, "gateway_source_session", return_value=source),
+            patch.object(tool, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+        ):
+            if record:
+                result = finding_tools.record_review_findings.__wrapped__({
+                    "run_id": run_id, "findings": [finding(path="src/3000.py")],
+                })
+            else:
+                result = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
+        self.assertEqual(json.loads(result).get("status"), "superseded", result)
+        source.client.get_changed_files_page.assert_not_called()
+        self.assertEqual(review_runs.summarize_coverage(self.runtime, run_id).changed_paths_with_complete_diff, 0)
+        with self.runtime.transaction() as connection:
+            self.assertEqual(postgres_review_runs.get_run(connection, run_id).status, ReviewStatus.SUPERSEDED)
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM review_agent.finding_occurrences WHERE review_run_id = %s", (run_id,)
+            ).fetchone())
 
     def test_recording_reaches_reviewing_and_a_push_supersedes_the_run(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=30)

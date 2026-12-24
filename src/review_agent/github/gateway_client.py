@@ -310,8 +310,8 @@ class ReviewGitHubGatewayClient:
                 headers={"Content-Type": "application/json", "Accept": "application/gzip"},
                 max_response_bytes=git_snapshot.MAX_COMPRESSED,
             )
-        except (ConnectionError, IncompleteRead) as exc:
-            raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+        except (OSError, IncompleteRead) as exc:
+            raise GitHubGatewayRetryable("github_gateway_unavailable") from exc
 
     def get_changed_files_page(
         self,
@@ -530,7 +530,15 @@ class ReviewGitHubGatewayClient:
             with self._opener.open(
                 request, timeout=_REQUEST_TIMEOUT_SECONDS
             ) as response:
-                raw = response.read(max_response_bytes + 1)
+                try:
+                    raw = response.read(max_response_bytes + 1)
+                except (OSError, IncompleteRead) as exc:
+                    if (
+                        path == READ_REVIEW_SOURCE_PATH and payload_value is not None
+                        and payload_value.get("operation") == "large_diff" and response.status == 200
+                    ):
+                        raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+                    raise
         except urllib.error.HTTPError as exc:
             status = exc.code
             try:

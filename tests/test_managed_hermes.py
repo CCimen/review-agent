@@ -21,6 +21,7 @@ from review_agent.hermes import (
 )
 from review_agent.review import tool_runtime as review_tool_runtime
 from review_agent.review import diff_cache
+from review_agent.domain.diff import prepare_rendered_diff
 from review_agent.domain.model_execution import ModelWindow
 from review_agent.review import contract as review_contract
 from review_agent.hermes.control import MANAGED_REVIEW_PATH
@@ -318,16 +319,24 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         )
         successor = replace(key, lease_generation=self.session.lease_generation + 1)
         peer = replace(key, job_id=self.session.job_id + 1)
-        for lease_key in (key, successor, peer):
+        other_run = replace(key, run_id=key.run_id + 1, job_id=self.session.job_id + 2)
+        patches = diff_cache.DiffSnapshot(
+            prepare_rendered_diff("diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-old\n+new\n"), "complete"
+        )
+        for lease_key in (key, successor, peer, other_run):
             cache.put(lease_key, "rendered", diff_cache.DiffSnapshot(None))
+            cache.put(lease_key, "patches", patches)
+        self.assertIsNotNone(cache.get(key, "rendered"))
+        self.assertIs(cache.get(key, "patches"), patches)
         self.reject_handler = True
         response = await self.client.post(
             MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
         )
         self.assertEqual(response.status, 400)
-        self.assertIsNone(cache.get(key, "rendered"))
-        self.assertIsNotNone(cache.get(successor, "rendered"))
-        self.assertIsNotNone(cache.get(peer, "rendered"))
+        for kind in ("rendered", "patches"):
+            self.assertIsNone(cache.get(key, kind))
+            for active in (successor, peer, other_run):
+                self.assertIsNotNone(cache.get(active, kind))
         with self.fixture.runtime.transaction() as connection:
             self.assertEqual(self.fixture.shared_reservations(connection), 0)
 

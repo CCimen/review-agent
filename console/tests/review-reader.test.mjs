@@ -688,14 +688,14 @@ test("settings keep the saved model visible while Hermes lists no models", () =>
   assert.match(unavailable, /Hermes did not list models for this account/);
 });
 
-test("model suggestions keep an exact name selectable when many models match", () => {
+test("model suggestions put the exact name first when many models match", () => {
   const catalog = Array.from({ length: 13 }, (_, n) => `review-model-${n}`);
   const listed = modelSuggestions([...catalog, "review-model"], "review-model");
   assert.equal(listed.length, 12);
   assert.deepEqual(listed[0], { id: "review-model", label: "review-model" });
   const unlisted = modelSuggestions(catalog, " review-model ");
   assert.equal(unlisted.length, 12);
-  assert.deepEqual(unlisted.at(-1), { id: "review-model", label: "Use “review-model”" });
+  assert.deepEqual(unlisted[0], { id: "review-model", label: "Use “review-model”" });
 });
 
 test("quality shows feedback denominators and an empty report state without implying accuracy", () => {

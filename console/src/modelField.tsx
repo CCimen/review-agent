@@ -1,4 +1,6 @@
-import { Typeahead } from "@astryxdesign/core/Typeahead";
+import { VStack } from "@astryxdesign/core/Layout";
+import { Text } from "@astryxdesign/core/Text";
+import { Typeahead, TypeaheadItem } from "@astryxdesign/core/Typeahead";
 import type {
   SearchableItem,
   SearchSource,
@@ -48,41 +50,49 @@ type ModelListState = "loading" | "listed" | "unavailable";
 const descriptions: Record<ModelListState, string> = {
   loading: "Loading the models Hermes lists for this account.",
   listed:
-    "Suggestions are the models Hermes lists for this account. You can enter another exact model name; the provider accepts or rejects it when a review runs.",
+    "Suggestions are the models Hermes lists for this account. Choose one or confirm an exact name with Enter or Use. The provider checks access when a review runs.",
   unavailable:
-    "Hermes did not list models for this account. Enter the exact model name; the provider accepts or rejects it when a review runs.",
+    "Hermes did not list models for this account. Type the exact name and press Enter or select Use. The provider checks access when a review runs.",
 };
 
 const MENU_ITEMS = 12;
+const LONG_MODEL_NAME = 16;
 
 function item(model: string): SearchableItem {
   return { id: model, label: model };
 }
 
-/**
- * Menu entries for a query, within the menu limit.
- *
- * An exact listed name comes first and a typed name Hermes does not list keeps
- * its "Use" entry, so the exact name stays selectable however many models match.
- */
+// Enter accepts the highlighted row. Never substitute a prefix match for
+// the exact name someone typed, even when it is missing from the catalog.
 export function modelSuggestions(
   models: readonly string[],
   query: string,
 ): SearchableItem[] {
   const name = query.trim();
-  const others = models
-    .filter(
-      (model) =>
-        model !== name && model.toLowerCase().includes(name.toLowerCase()),
-    )
-    .map(item);
-  if (name === "") return others.slice(0, MENU_ITEMS);
-  if (models.includes(name))
-    return [item(name), ...others].slice(0, MENU_ITEMS);
-  return [
-    ...others.slice(0, MENU_ITEMS - 1),
-    { id: name, label: `Use “${name}”` },
-  ];
+  const results: SearchableItem[] = [];
+  if (name) {
+    results.push(
+      models.includes(name) ? item(name) : { id: name, label: `Use “${name}”` },
+    );
+  }
+  const needle = name.toLowerCase();
+  for (const model of models) {
+    if (model === name || !model.toLowerCase().includes(needle)) continue;
+    results.push(item(model));
+    if (results.length === MENU_ITEMS) break;
+  }
+  return results;
+}
+
+function modelOption(option: SearchableItem) {
+  // The custom name is already in the field. Wrap catalog names so variants
+  // with the same prefix and suffix can be distinguished before selection.
+  if (option.label !== option.id) return <TypeaheadItem item={option} />;
+  return (
+    <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+      {option.label}
+    </Text>
+  );
 }
 
 /**
@@ -128,20 +138,28 @@ export function ModelField({
     [models],
   );
   return (
-    <Typeahead
-      key={provider}
-      label={label}
-      searchSource={source}
-      value={value === "" ? null : item(value)}
-      onChange={(selected) => onChange(selected?.id ?? "")}
-      hasEntriesOnFocus={true}
-      debounceMs={0}
-      maxMenuItems={MENU_ITEMS}
-      placeholder="Search or enter a model"
-      emptySearchResultsText="Enter the exact model name."
-      isRequired={true}
-      isDisabled={isDisabled}
-      description={descriptions[state]}
-    />
+    <VStack gap={2}>
+      <Typeahead
+        key={provider}
+        label={label}
+        searchSource={source}
+        value={value === "" ? null : item(value)}
+        onChange={(selected) => onChange(selected?.id ?? "")}
+        hasEntriesOnFocus={true}
+        debounceMs={0}
+        maxMenuItems={MENU_ITEMS}
+        renderItem={modelOption}
+        placeholder="Search or enter a model"
+        emptySearchResultsText="Enter the exact model name."
+        isRequired={true}
+        isDisabled={isDisabled}
+        description={descriptions[state]}
+      />
+      {value.length > LONG_MODEL_NAME && (
+        <Text type="supporting" style={{ overflowWrap: "anywhere" }}>
+          Selected model · {value}
+        </Text>
+      )}
+    </VStack>
   );
 }

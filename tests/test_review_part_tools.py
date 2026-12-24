@@ -87,6 +87,12 @@ def runtime() -> Mock:
     return fake
 
 
+def unregistered_snapshot(pull: dict[str, Any]) -> review_runs.SnapshotResult[dict[str, Any]]:
+    return review_runs.SnapshotResult(
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, HEAD, None),
+    )
+
+
 def unregistered_state() -> review_runs.LiveRunState:
     """An accepted review whose changed files are not registered yet."""
     return review_runs.LiveRunState(
@@ -210,7 +216,7 @@ class ReviewPartToolTests(unittest.TestCase):
         state = unregistered_state()
         with (
             patch.object(review_runs, "load_live_run_state", return_value=state),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=PULL)) as snapshot,
+            patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(PULL)) as snapshot,
             patch.object(review_runs, "advance_live_phase"),
             patch.object(
                 review_runs, "register_live_changed_files",
@@ -287,7 +293,7 @@ class ReviewPartToolTests(unittest.TestCase):
         state = unregistered_state()
         with (
             patch.object(review_runs, "load_live_run_state", return_value=state),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(pull)),
             patch.object(review_runs, "advance_live_phase"),
             patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
         ):
@@ -312,7 +318,7 @@ class ReviewPartToolTests(unittest.TestCase):
         state = unregistered_state()
         with (
             patch.object(review_runs, "load_live_run_state", return_value=state),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)) as snapshot,
+            patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(pull)) as snapshot,
             patch.object(review_runs, "advance_live_phase"),
             patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
             patch.object(review_tool_runtime.postgres_jobs, "require_live_lease", side_effect=[
@@ -334,14 +340,14 @@ class ReviewPartToolTests(unittest.TestCase):
             self.assertEqual(register.call_args.kwargs["changed_files_reported"], 3001)
             self.assertEqual(register.call_args.kwargs["files"], [])
             # A change during REST fallback must prevent registration.
-            snapshot.side_effect = [SimpleNamespace(pull=pull), SimpleNamespace(pull=dict(pull, additions=2))]
+            snapshot.side_effect = [unregistered_snapshot(pull), unregistered_snapshot(dict(pull, additions=2))]
             with self.assertRaises(review_tool_runtime.RetryableSourceError):
                 initialize()
             self.assertEqual(client.get_large_review_diff.call_count, 5)
             self.assertEqual(client.get_changed_files_page.call_count, 3)
             self.assertEqual(register.call_count, 2)
 
-    def test_push_during_planning_resume_supersedes_the_registered_review(self) -> None:
+    def test_planning_resume_retries_missing_totals_and_stops_on_a_push(self) -> None:
         state = unregistered_state()
         index = replace(state.file_index, changed_files_reported=3001,
                         changed_files_registered=3001, registration_complete=True)
@@ -351,16 +357,22 @@ class ReviewPartToolTests(unittest.TestCase):
         pushed = dict(pull, head={"sha": "c" * 40}, changed_files=3000)
         client.get_review_pull.side_effect = [
             SimpleNamespace(repository=REPOSITORY, pr_number=1, payload=item)
-            for item in (pull, pull, pushed)
+            for item in (
+                pull, dict(pull, changed_files=0),
+                pull, dict(pull, additions=0), pull,
+                pull, pull, pushed,
+            )
         ]
         client.get_large_review_diff.side_effect = GitHubGatewayRejected("large_diff_unavailable")
 
-        def validate(_runtime, subject, *, phase, pull_loader):
+        def validate(_runtime, subject, *, phase, pull_loader, expected_head_sha=None):
             self.assertEqual(phase, "fetching_pr")
             current = pull_loader()
             if current.head_sha != HEAD:
                 raise review_runs.ReviewRunTerminal(subject.run_id, newly_terminalized=True)
-            return SimpleNamespace(pull=current.payload)
+            return review_runs.SnapshotResult(
+                pull=current.payload, run=review_runs.ValidatedRun("a" * 40, HEAD, 3001),
+            )
 
         with (
             patch.object(source_tools, "gateway_source_session", return_value=source),
@@ -374,8 +386,14 @@ class ReviewPartToolTests(unittest.TestCase):
             patch.object(source_tools, "mark_run_failed") as failed,
             patch.object(review_parts, "split_review") as split,
         ):
-            result = json.loads(source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW))
-        self.assertEqual(result.get("status"), "superseded", result)
+            def begin() -> dict[str, Any]:
+                return json.loads(source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW))
+
+            incomplete = begin()
+            self.assertTrue(incomplete.get("retryable"), incomplete)
+            client.get_large_review_diff.assert_not_called()
+            self.assertTrue(begin().get("retryable"))
+            self.assertEqual(begin().get("status"), "superseded")
         failed.assert_not_called()
         split.assert_not_called()
         client.get_changed_files_page.assert_not_called()
@@ -393,7 +411,7 @@ class ReviewPartToolTests(unittest.TestCase):
             with (
                 self.subTest(registered=registered),
                 patch.object(review_runs, "load_live_run_state", return_value=state),
-                patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+                patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(pull)),
                 patch.object(review_runs, "register_live_changed_files", return_value=index),
             ):
                 result = review_source_initialization.initialize_review(

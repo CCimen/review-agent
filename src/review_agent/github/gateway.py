@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from collections.abc import Callable, Mapping
 import hashlib
+from http.client import IncompleteRead
 import re
 from threading import Lock
 import time
@@ -859,12 +860,26 @@ class ReviewGitHubGateway:
         cached = self._comparisons.get(key)
         if cached is not None:
             return cached
-        pull = read_review_pull(github, scope).payload
+        try:
+            pull = read_review_pull(github, scope).payload
+        except (GitHubReadError, ConnectionError, IncompleteRead) as exc:
+            if isinstance(exc, GitHubReadError) and exc.kind != "invalid_json":
+                raise
+            # The live subject is unknown. Retry before choosing Git or REST.
+            raise GitHubGatewayRetryable("github_read_unavailable") from exc
         if (
             pull["state"] != "open" or pull["base"]["sha"] != scope.base_sha
             or pull["head"]["sha"] != scope.head_sha
-            or not changed_files.GITHUB_PR_FILES_LIMIT < pull["changed_files"] <= git_snapshot.MAX_FILES
         ):
+            raise GitHubGatewayRejected("large_diff_unavailable")
+        count = pull["changed_files"]
+        registered = scope.registered_file_count
+        if (
+            registered is not None and registered > changed_files.GITHUB_PR_FILES_LIMIT
+            and count != registered
+        ):
+            raise GitHubGatewayRetryable("github_read_unavailable")
+        if not changed_files.GITHUB_PR_FILES_LIMIT < count <= git_snapshot.MAX_FILES:
             raise GitHubGatewayRejected("large_diff_unavailable")
         # No DB connection is held while downloading. Coalesce simultaneous
         # misses for the same run and keep scratch space bounded across teams.
@@ -885,15 +900,15 @@ class ReviewGitHubGateway:
                     raise GitHubGatewayRetryable("large_diff_busy")
                 data = github.request_large_diff(scope.repository, comparison.comparison_sha, scope.head_sha)
             except GitHubReadError as exc:
-                if (
-                    exc.kind in {"timeout", "unreachable", "http_error"}
-                    and exc.retryable and exc.retry_at is None
+                if exc.retry_at is None and (
+                    exc.kind == "invalid_json"
+                    or (exc.retryable and exc.kind in {"timeout", "unreachable", "http_error"})
                 ):
                     raise GitHubGatewayRetryable("large_diff_interrupted") from exc
                 if exc.kind not in {"response_too_large", "diff_unavailable"} and exc.status != 422:
                     raise
                 raise GitHubGatewayRejected("large_diff_unavailable") from exc
-            except OSError as exc:
+            except (OSError, IncompleteRead) as exc:
                 raise GitHubGatewayRetryable("large_diff_interrupted") from exc
             except (git_snapshot.SnapshotUnavailable, GitHubComparisonUnavailable) as exc:
                 raise GitHubGatewayRejected("large_diff_unavailable") from exc

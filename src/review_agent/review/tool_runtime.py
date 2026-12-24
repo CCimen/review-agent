@@ -396,11 +396,12 @@ def review_run_snapshot(
     phase: review_runs.RunPhase,
     expected_head_sha: str | None = None,
     observed_pull: JsonObject | None = None,
+    runtime: PostgreSQLRuntime | None = None,
 ) -> JsonObject:
     """Adapt the GitHub pull loader and failure-status effect to the run owner."""
     result = load_application_snapshot(
         lambda: review_runs.load_live_snapshot(
-            postgres_runtime(),
+            runtime if runtime is not None else postgres_runtime(),
             run_subject(
                 repository=repository,
                 pr_number=pr_number,

@@ -68,6 +68,7 @@ from review_agent.code_graph.contract import (  # noqa: E402
     GraphPolicy,
 )
 from review_agent.github.client import (  # noqa: E402
+    GitHubReadClient,
     GitHubReadError,
     PullSnapshot,
 )
@@ -1373,6 +1374,42 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
                     service.read_review_source(request)
             self.assertEqual(service.read_review_source(request), b"snapshot")
+
+    def test_cold_git_restore_distinguishes_stale_and_incomplete_pull_reads(self) -> None:
+        scope = replace(self._scope(), registered_file_count=3001)
+        scope.run.purpose = ReviewPurpose.CODE
+        missing = self._pull_payload()
+        del missing["changed_files"]
+        pushed = self._pull_payload()
+        pushed["head"] = {"sha": "d" * 40, "repo": {"id": scope.provider_repository_id}}
+        opener = Mock()
+        github = GitHubReadClient("", opener=opener)
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest("large_diff", 51, 61, 7)
+        with (
+            patch.object(service, "_require_source_authority", return_value=scope),
+            patch.object(github, "request_large_diff") as download,
+        ):
+            for stale in (pushed, dict(missing, state="closed")):
+                opener.open.return_value = _Response(json.dumps(stale).encode())
+                with self.assertRaisesRegex(GitHubGatewayRejected, "large_diff_unavailable"):
+                    service.read_review_source(request)
+            for body in (
+                b'{"head":', json.dumps(missing).encode(),
+                json.dumps(dict(missing, changed_files=3002)).encode(),
+            ):
+                opener.open.return_value = _Response(body)
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "github_read_unavailable"):
+                    service.read_review_source(request)
+            opener.open.side_effect = [
+                _Response(json.dumps(dict(missing, changed_files=3001)).encode()),
+                _Response(b'{"base_commit":'),
+            ]
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
+                service.read_review_source(request)
+            download.assert_not_called()
 
     def test_reset_while_reading_a_large_diff_is_retryable(self) -> None:
         opener = Mock()

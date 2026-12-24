@@ -366,6 +366,9 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         self.assertEqual(coverage.changed_paths_with_complete_diff, 0)
 
     def test_a_missing_live_count_cannot_downgrade_a_registered_git_inventory(self) -> None:
+        from tests.test_review_diff_reuse import mode_change_diff
+        from tests.test_review_part_tools import finding
+
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
         pull["changed_files"] = 0  # The gateway normalizes a missing count to zero.
         with (
@@ -376,11 +379,16 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
         ):
             diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
-            record = finding_tools.record_review_findings.__wrapped__(
-                {"run_id": run_id, "findings": [{"path": "src/3000.py"}]}
-            )
-        for result in (diff, record):
-            self.assertTrue(json.loads(result).get("retryable"), result)
+            payload = {"run_id": run_id, "findings": [finding(path="src/3000.py")]}
+            record = finding_tools.record_review_findings.__wrapped__(payload)
+            for result in (diff, record):
+                self.assertTrue(json.loads(result).get("retryable"), result)
+
+            # A matching count lets the same finding use the Git blob beyond the REST ceiling.
+            pull.update(changed_files=3001, additions=0, deletions=0)
+            source.client.get_large_review_diff.return_value = mode_change_diff([f"src/{i}.py" for i in range(3001)])
+            result = json.loads(finding_tools.record_review_findings.__wrapped__(payload))
+        self.assertEqual(result["recorded"][0]["context_hash"], "1" * 40)
         source.client.get_review_diff.assert_not_called()
         source.client.get_changed_files_page.assert_not_called()
 

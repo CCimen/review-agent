@@ -432,6 +432,43 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual((run.status, run.failure_code), (ReviewStatus.FAILED, "pr_not_open"))
 
+    def test_inventory_rechecks_expiry_after_waiting_on_the_job(self) -> None:
+        run_id = self.start_run()
+        with self.runtime.transaction() as connection:
+            jobs.enqueue_run(
+                connection, review_run_id=run_id, priority=0, max_attempts=3, active_job_limit=8,
+            )
+            job = jobs.claim_next_job(
+                connection, lease_owner="worker", lease_duration=timedelta(minutes=1),
+                priority_aging_interval=timedelta(minutes=1),
+            )
+            assert job is not None
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.runtime.transaction() as holder:
+                holder.execute("SELECT id FROM review_agent.review_jobs WHERE id = %s FOR UPDATE", (job.id,))
+                result = pool.submit(
+                    review_runs.register_live_changed_files, self.runtime,
+                    review_runs.RunSubject(repository="team/coverage", pr_number=21, run_id=run_id),
+                    lease=jobs.WorkerLeaseSession(job.id, job.lease_generation),
+                    files=({"path": "stale.py", "status": "modified"},), changed_files_reported=1,
+                )
+                deadline = time.monotonic() + 5
+                while not holder.execute(
+                    "SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+                ).fetchone():
+                    if result.done() or time.monotonic() > deadline:
+                        self.fail("registration did not wait for the job")
+                    time.sleep(0.01)
+                # Same generation, expired between the start of the wait and its release.
+                holder.execute(
+                    "UPDATE review_agent.review_jobs SET lease_expires_at = statement_timestamp() WHERE id = %s",
+                    (job.id,),
+                )
+            with self.assertRaises(jobs.ReviewJobLeaseLost):
+                result.result(timeout=5)
+        self.assertEqual(review_runs.summarize_coverage(self.runtime, run_id).changed_files_registered, 0)
+
     def test_only_the_current_worker_can_register_the_live_inventory(self) -> None:
         run_id = self.start_run()
         subject = review_runs.RunSubject(repository="team/coverage", pr_number=21, run_id=run_id)

@@ -46,11 +46,17 @@ class ToolInputError(ValueError):
     pass
 
 
+class SourceLeaseLost(ToolInputError):
+    """The gateway rejected a session that must stop without failing its run."""
+
+
 class RetryableSourceError(ToolInputError):
     """A source read failed without invalidating the review snapshot."""
 
-    def __init__(self, *, retry_at: datetime | None) -> None:
-        super().__init__("GitHub source read is temporarily unavailable")
+    def __init__(
+        self, *, retry_at: datetime | None, message: str = "GitHub source read is temporarily unavailable"
+    ) -> None:
+        super().__init__(message)
         self.retry_at = retry_at
 
 
@@ -218,7 +224,7 @@ def source_error(exc: GitHubGatewayError) -> ToolInputError:
     if isinstance(exc, GitHubGatewayRetryable):
         return RetryableSourceError(retry_at=exc.retry_at)
     if isinstance(exc, GitHubGatewayRejected) and exc.reason == "review_job_lease_lost":
-        return ToolInputError(LEASE_LOST_MESSAGE)
+        return SourceLeaseLost(LEASE_LOST_MESSAGE)
     if isinstance(exc, GitHubGatewayRejected) and exc.reason == "repository_not_authorized":
         return ToolInputError("repository access is no longer enabled for this review")
     return ToolInputError("GitHub source read could not be completed")

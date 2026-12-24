@@ -33,10 +33,11 @@ from ..review.source_initialization import (
 )
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.jobs import ReviewJobLeaseLost
-from ..postgres.runtime import PostgreSQLRuntimeError
+from ..postgres.runtime import PostgreSQLRuntimeError, TRANSIENT_DATABASE_ERRORS
 from ..review.tool_runtime import (
     JsonObject,
     LEASE_LOST_MESSAGE,
+    SourceLeaseLost,
     ReviewRunTerminal,
     RetryableSourceError,
     ToolInputError,
@@ -459,8 +460,10 @@ def review_begin(args: dict[str, Any], **context: Any) -> str:
         return output_json(result)
     except ReviewRunTerminal as terminal:
         return output_json(run_terminal_payload(terminal.run_id, terminal.failure_code))
-    except ReviewJobLeaseLost:
+    except (ReviewJobLeaseLost, SourceLeaseLost):
         return error_output(LEASE_LOST_MESSAGE)
+    except TRANSIENT_DATABASE_ERRORS:
+        return error_output(RetryableSourceError(retry_at=None, message="Review storage is temporarily busy"))
     except RetryableSourceError as exc:
         return error_output(exc)
     except review_contract.ReviewContractError as exc:

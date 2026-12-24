@@ -12,9 +12,10 @@ from ..publication import planner as publication_planner, publish
 from ..domain.review import ReviewRunId
 from ..postgres.coverage import CoverageSummary
 from ..postgres.jobs import ReviewJobLeaseLost
-from ..postgres.runtime import PostgreSQLRuntimeError
+from ..postgres.runtime import PostgreSQLRuntimeError, TRANSIENT_DATABASE_ERRORS
 from ..review.tool_runtime import (
     LEASE_LOST_MESSAGE,
+    SourceLeaseLost,
     ReviewRunTerminal,
     ToolInputError,
     RetryableSourceError,
@@ -153,8 +154,10 @@ def review_deliver(args: dict[str, Any], **context: Any) -> str:
         )
     except ReviewRunTerminal as terminal:
         return output_json(run_terminal_payload(terminal.run_id, terminal.failure_code))
-    except ReviewJobLeaseLost:
+    except (ReviewJobLeaseLost, SourceLeaseLost):
         return error_output(LEASE_LOST_MESSAGE)
+    except TRANSIENT_DATABASE_ERRORS:
+        return error_output(RetryableSourceError(retry_at=None, message="Review storage is temporarily busy"))
     except publication_planner.PublicationPlanningError as exc:
         if repository and number and run_id:
             if source is None:

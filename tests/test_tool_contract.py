@@ -15,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from psycopg.errors import LockNotAvailable
+
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
@@ -49,7 +51,7 @@ from review_agent.domain.review import (  # noqa: E402
     resolve_review_subject,
 )
 from review_agent.github.source import ReviewFilePage, ReviewSourceBytes  # noqa: E402
-from review_agent.github.gateway import GitHubGatewayRetryable  # noqa: E402
+from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable  # noqa: E402
 from review_agent.postgres.coverage import (  # noqa: E402
     CoverageSummary,
     FileIndexSummary,
@@ -119,7 +121,9 @@ class ToolContractTests(unittest.TestCase):
         lease = review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3)
         source = review_tool_runtime.GatewaySourceSession(41, lease, Mock())
         lost = review_tool_runtime.postgres_jobs.ReviewJobLeaseLost(Mock())
-        for failure in (transient, lost, review_tool_runtime.ToolInputError("invalid snapshot")):
+        rejected = review_tool_runtime.source_error(GitHubGatewayRejected("review_job_lease_lost"))
+        busy = LockNotAvailable()
+        for failure in (transient, busy, lost, rejected, review_tool_runtime.ToolInputError("invalid snapshot")):
             with (
                 self.subTest(failure=type(failure).__name__),
                 patch.object(source_tools, "gateway_source_session", return_value=source),
@@ -134,11 +138,11 @@ class ToolContractTests(unittest.TestCase):
                         {"existing_run_id": 41}, model_window=WINDOW
                     )
                 )
-            if failure is transient:
+            if failure in (transient, busy):
                 mark_failed.assert_not_called()
                 self.assertTrue(result["retryable"])
-                self.assertEqual(result["retry_at"], retry_at.isoformat())
-            elif failure is lost:
+                self.assertEqual(result["retry_at"], retry_at.isoformat() if failure is transient else None)
+            elif failure in (lost, rejected):
                 mark_failed.assert_not_called()
                 self.assertIn("stop this review turn", result["error"])
             else:
@@ -149,7 +153,9 @@ class ToolContractTests(unittest.TestCase):
         lease = review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3)
         source = review_tool_runtime.GatewaySourceSession(41, lease, Mock())
         lost = review_tool_runtime.postgres_jobs.ReviewJobLeaseLost(Mock())
-        for failure in (transient, lost, review_tool_runtime.ToolInputError("invalid snapshot")):
+        rejected = review_tool_runtime.source_error(GitHubGatewayRejected("review_job_lease_lost"))
+        busy = LockNotAvailable()
+        for failure in (transient, busy, lost, rejected, review_tool_runtime.ToolInputError("invalid snapshot")):
             with (
                 self.subTest(failure=type(failure).__name__),
                 patch.object(deliver_tool, "gateway_source_session", return_value=source),
@@ -162,10 +168,10 @@ class ToolContractTests(unittest.TestCase):
             ):
                 result = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": 41}))
             prepare.assert_not_called()
-            if failure is transient:
+            if failure in (transient, busy):
                 mark_failed.assert_not_called()
                 self.assertTrue(result["retryable"])
-            elif failure is lost:
+            elif failure in (lost, rejected):
                 mark_failed.assert_not_called()
                 self.assertIn("stop this review turn", result["error"])
             else:

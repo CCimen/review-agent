@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from review_agent.cli import github_gateway  # noqa: F401 - include the service's normal imports
-from review_agent.github import git_snapshot
+from review_agent.github import git_changes, git_snapshot
 
 
 def make_revision(git: str, remote: Path, version: str) -> str:
@@ -168,9 +168,11 @@ def check(root: Path) -> None:
     del retained
     assert set(scratch.glob("review-git-*")) == before
     raw = gzip.decompress(packed)
-    assert raw.count(b"\ndiff --git ") == 19_999
-    assert raw.count(b"\nrename to new/renamed_") == 2500
-    assert raw.endswith(b"+B 19999 24\n")
+    lines = 2500 + 17_500 * 25
+    files = git_changes.parse_changes(raw, reported=20_000, additions=lines, deletions=lines)
+    assert sum(file["status"] == "renamed" for file in files) == 2500
+    assert files[0]["path"] == "new/renamed_00000.txt" and files[0]["previous_path"] == "src/00000.txt"
+    assert files[-1]["path"] == "src/19999.txt" and files[-1]["patch"].endswith("+B 19999 24\n")
     print(f"Git fixture: {elapsed:.2f}s, {len(packed)} compressed, {len(raw)} bytes, overflow rejected")
 
 

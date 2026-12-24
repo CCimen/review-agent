@@ -1348,7 +1348,10 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         github = Mock()
         pull = {**self._pull_payload(), "changed_files": 3001}
         comparison = {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
-        github.request_json.side_effect = [pull, comparison, pull, comparison]
+        github.request_json.side_effect = [
+            pull, GitHubReadError("timeout", "compare timed out", retryable=True),
+            pull, comparison, pull, comparison,
+        ]
         github.request_large_diff.side_effect = [TimeoutError(), b"snapshot"]
         service = ReviewGitHubGateway(
             postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
@@ -1357,8 +1360,9 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             {"operation": "large_diff", "run_id": 51, "job_id": 61, "lease_generation": 7}
         )
         with patch.object(service, "_require_source_authority", return_value=scope):
-            with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
-                service.read_review_source(request)
+            for _ in range(2):
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
+                    service.read_review_source(request)
             self.assertEqual(service.read_review_source(request), b"snapshot")
 
     def test_cached_file_reads_still_check_authority_and_tokens(self) -> None:

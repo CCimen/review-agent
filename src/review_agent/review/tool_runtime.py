@@ -17,6 +17,7 @@ from ..domain import failure_codes, review_validation
 from ..domain.model_execution import ModelWindow
 from . import contract as review_contract, runs as review_runs
 from ..domain.review import ReviewDomainError, ReviewRunId, resolve_review_path
+from ..github.changed_files import GITHUB_PR_FILES_LIMIT
 from ..github.gateway import (
     GitHubGatewayError,
     GitHubGatewayRejected,
@@ -409,6 +410,14 @@ def review_run_snapshot(
             expected_head_sha=expected_head_sha,
         )
     )
+    # For a complete Git inventory the live file count is a cross-check,
+    # never permission to switch back to a capped REST or rendered diff.
+    registered = result.run.registered_file_count
+    if (
+        registered is not None and registered > GITHUB_PR_FILES_LIMIT
+        and result.pull.get("changed_files") != registered
+    ):
+        raise RetryableSourceError(retry_at=None)
     return result.pull
 
 

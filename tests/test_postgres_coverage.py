@@ -363,6 +363,25 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         self.assertEqual(coverage.supporting_context_paths_read, 1)
         self.assertEqual(coverage.changed_paths_with_complete_diff, 0)
 
+    def test_a_missing_live_count_cannot_downgrade_a_registered_git_inventory(self) -> None:
+        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
+        pull["changed_files"] = 0  # The gateway normalizes a missing count to zero.
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(finding_tools, "gateway_source_session", return_value=source),
+            patch.object(finding_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+        ):
+            diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
+            record = finding_tools.record_review_findings.__wrapped__(
+                {"run_id": run_id, "findings": [{"path": "src/3000.py"}]}
+            )
+        for result in (diff, record):
+            self.assertTrue(json.loads(result).get("retryable"), result)
+        source.client.get_review_diff.assert_not_called()
+        source.client.get_changed_files_page.assert_not_called()
+
     def test_recording_reaches_reviewing_and_a_push_supersedes_the_run(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=30)
         inventory = review_runs.summarize_coverage(self.runtime, run_id)

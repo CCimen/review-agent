@@ -661,7 +661,10 @@ def load_live_snapshot(
         )
     return SnapshotResult(
         pull=pull.payload,
-        run=ValidatedRun(base_sha=scope.base_sha, head_sha=scope.head_sha),
+        run=ValidatedRun(
+            base_sha=scope.base_sha, head_sha=scope.head_sha,
+            registered_file_count=scope.registered_file_count,
+        ),
     )
 
 
@@ -917,6 +920,7 @@ class RunPullSnapshot(Generic[PullPayload]):
 class ValidatedRun:
     base_sha: str
     head_sha: str
+    registered_file_count: int | None
 
 
 @dataclass(frozen=True, slots=True)

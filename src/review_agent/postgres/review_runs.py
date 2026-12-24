@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal, LiteralString, TypeAlias, cast
 
@@ -82,6 +82,7 @@ class ReviewRunScope:
     base_sha: str
     head_sha: str
     resolved_config: ResolvedConfig
+    registered_file_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +108,7 @@ class _ReviewRunScopeRow:
     resolved_config_schema_version: int
     resolved_config_json: str
     purpose: str
+    registered_file_count: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +368,8 @@ def get_run_scope(
                    repository.full_name AS repository,
                    pull_request.number AS pr_number,
                    subject.base_sha, subject.head_sha,
+                   CASE WHEN run.changed_file_registration_complete
+                        THEN run.changed_files_reported END AS registered_file_count,
                    subject.resolved_config_schema_version,
                    subject.resolved_config::text AS resolved_config_json
             FROM review_agent.review_runs AS run
@@ -405,6 +409,7 @@ def get_run_scope(
         pr_number=row.pr_number,
         base_sha=row.base_sha,
         head_sha=row.head_sha,
+        registered_file_count=row.registered_file_count,
         resolved_config=decode_resolved_config(
             row.resolved_config_json,
             schema_version=row.resolved_config_schema_version,
@@ -443,33 +448,18 @@ def validate_snapshot(
     if scope.run.status is not ReviewStatus.RUNNING:
         raise InvalidReviewTransition("review run is not active")
     if not pull_open or scope.base_sha != base_sha or scope.head_sha != head_sha:
-        return ReviewRunScope(
-            run=(
-                fail_run(connection, run_id, failure_code=failure_codes.PR_NOT_OPEN)
-                if not pull_open
-                else mark_superseded(connection, run_id)
-            ),
-            provider_repository_id=scope.provider_repository_id,
-            repository=scope.repository,
-            pr_number=scope.pr_number,
-            base_sha=scope.base_sha,
-            head_sha=scope.head_sha,
-            resolved_config=scope.resolved_config,
-        ), False, True
+        stopped = (
+            fail_run(connection, run_id, failure_code=failure_codes.PR_NOT_OPEN)
+            if not pull_open
+            else mark_superseded(connection, run_id)
+        )
+        return replace(scope, run=stopped), False, True
     updated = (
         advance_review_activity(connection, run_id, phase)
         if phase in _REENTRANT_REVIEW_ACTIVITY
         else advance_phase(connection, run_id, phase)
     )
-    return ReviewRunScope(
-        run=updated,
-        provider_repository_id=scope.provider_repository_id,
-        repository=scope.repository,
-        pr_number=scope.pr_number,
-        base_sha=scope.base_sha,
-        head_sha=scope.head_sha,
-        resolved_config=scope.resolved_config,
-    ), True, False
+    return replace(scope, run=updated), True, False
 
 
 def _failure_status_row(

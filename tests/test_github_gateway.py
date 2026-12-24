@@ -1348,7 +1348,8 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         github = Mock()
         pull = {**self._pull_payload(), "changed_files": 3001}
         comparison = {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
-        github.request_json.side_effect = [pull, comparison, pull, pull, comparison]
+        file = {"type": "file", "encoding": "base64", "size": 2, "content": base64.b64encode(b"x\n").decode("ascii")}
+        github.request_json.side_effect = [pull, comparison, pull, file]
         github.request_large_diff.return_value = b"snapshot"
         service = ReviewGitHubGateway(
             postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
@@ -1364,6 +1365,16 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             clock.return_value = 960
             service.expire_idle_sources()
             self.assertEqual(service.read_review_source(replace(request, job_id=62)), b"snapshot")
+            service.read_review_source(replace(
+                request, operation="file", path="a.py", side="head", start_line=1, max_lines=1, max_chars=1000,
+            ))
+            self.assertGreater(service._comparisons._bytes, 0)
+            self.assertGreater(service._file_cache._bytes, 0)
+            clock.return_value += 901
+            service.expire_idle_sources()
+            # Check memory before another lookup could lazily expire either entry.
+            self.assertEqual(service._comparisons._bytes, 0)
+            self.assertEqual(service._file_cache._bytes, 0)
         github.request_large_diff.assert_called_once()
 
     def test_interrupted_download_does_not_poison_a_retry(self) -> None:

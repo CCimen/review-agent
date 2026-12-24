@@ -435,6 +435,21 @@ class DiffCacheBoundsTests(unittest.TestCase):
             list(executor.map(use, range(8)))
         self.assertEqual(sum(cache.get(key, "rendered") is not None for key in keys), 3)
 
+    def test_releasing_a_run_frees_its_byte_budget_for_other_reviews(self) -> None:
+        finished = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 1)
+        active, incoming = replace(finished, run_id=92), replace(finished, run_id=93)
+        value = tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(
+            "diff --git a/a.py b/a.py\n@@ -0,0 +1 @@\n+" + "x" * 16_000
+        ))
+        cache = diff_cache.ReviewDiffCache(max_bytes=40_000)  # Two snapshots fit, three do not.
+        cache.put(finished, "patches", value)
+        cache.put(active, "patches", value)
+        cache.release_run(finished.run_id)
+        self.assertIsNone(cache.get(finished, "patches"))
+        cache.put(incoming, "patches", value)
+        self.assertIs(cache.get(active, "patches"), value)
+        self.assertIs(cache.get(incoming, "patches"), value)
+
     def test_evicts_oldest_snapshot_on_byte_or_entry_limit(self) -> None:
         key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 1)
         value = tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(

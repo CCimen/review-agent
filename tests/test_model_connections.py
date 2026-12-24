@@ -74,6 +74,20 @@ class ConnectionConfigurationTests(unittest.TestCase):
                 "REVIEW_AGENT_HERMES_CONTROL_TOKEN": "x" * 4097,
             })
 
+    def test_catalog_compares_normalized_origins_between_dedicated_connections(self) -> None:
+        catalog = Path(self.enterContext(TemporaryDirectory())) / "connections.json"
+        rows = [
+            {"key": "one", "control_url": "https://HERMES.test:443/", "token_env": "FIRST"},
+            {"key": "two", "control_url": "https://hermes.test", "token_env": "SECOND"},
+        ]
+        catalog.write_text(json.dumps(rows), encoding="utf-8")
+        with self.assertRaisesRegex(ConnectionConfigurationError, "multiple connections"):
+            load_controls({
+                "REVIEW_AGENT_CONNECTIONS_FILE": str(catalog),
+                "FIRST": "test-one",
+                "SECOND": "test-two",
+            })
+
     def test_catalog_requires_distinct_valid_control_origins_including_shared(self) -> None:
         catalog = Path(self.enterContext(TemporaryDirectory())) / "connections.json"
 
@@ -104,6 +118,7 @@ class ConnectionConfigurationTests(unittest.TestCase):
             "http://other.test:private-value",
             "http://other.test:0",
             "http://other.test:",
+            "https://faß.test",
         ):
             with self.subTest(origin=origin):
                 with self.assertRaisesRegex(ConnectionConfigurationError, "control_url") as error:

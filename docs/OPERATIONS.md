@@ -468,7 +468,7 @@ reports incomplete coverage when one of these boundaries stops it:
 
 | Boundary | Limit |
 | --- | --- |
-| Changed files | GitHub lists at most 3,000 files per pull request. If even a one-file page exceeds the response budget, registration stays incomplete. |
+| Changed files | GitHub's REST file list stops at 3,000. For code reviews of 3,001 to 20,000 files the App gateway first tries a [temporary Git comparison](#temporary-git-comparisons). A short REST list leaves registration incomplete. |
 | Source files | Read in line pages at the exact revision. Files above 1 MB use the raw Contents response up to a 2 MB per-request memory guard; larger or binary files cannot be read as source. A failed source read does not change diff coverage, which counts only the diffs returned. A source page carries at most 400 lines. |
 | Patches GitHub omits | For an added UTF-8 file up to 1 MB, the gateway builds the patch from head content, up to 200,000 characters. Otherwise the file's diff stays incomplete. |
 | Tool results | `plugins.entries.review-agent-tools.settings.result_max_chars` (default 160,000), further held to the Hermes per-result and per-response limits for the session's model (100,000 and 200,000 characters for windows of 166,667 tokens or more). A single-path diff or source page holds at most a seventh of the per-result limit. A batched diff result holds at most a fifth of the smaller of `result_max_chars` and the per-response limit (32,000 by default); one diff call accepts up to 50 paths, and the review procedure allows at most four batch calls in one model response. |
@@ -486,6 +486,41 @@ The managed configuration does not set `agent.max_turns` or
 `context_file_max_chars`; Hermes runs turns to completion and derives the
 context-file allowance from the model's window. See the upstream
 [Hermes configuration](https://hermes-agent.nousresearch.com/docs/user-guide/configuration).
+
+### Temporary Git comparisons
+
+The gateway resolves the merge base for the stored pair of commits. It uses
+the existing installation token and HTTPS access to github.com. Git fetches
+two shallow trees, then only the blobs needed for changed paths. The temporary
+bare repository lives under `/tmp` and is removed after each attempt. There is
+no checkout. Only one download runs per gateway. Concurrent workers for the
+same run can reuse the result after fresh authorization and lease checks.
+Up to three comparison requests can be active, including waiters. With two or
+more gateway handlers, at least one stays available for ordinary requests.
+Graph archive downloads and these comparisons cannot overlap.
+
+The Git process has 36 seconds. The gateway checks for at most 24 MiB of
+object storage, 40 MiB of distinct changed blobs, 2 MB per blob, 24 MiB of
+diff data and 6 MiB compressed. It retains up to four compressed comparisons
+within 12 MiB and up to 32 individual files within 4 MB. Both caches expire
+entries after 15 minutes of inactivity. A live pull check for the same review
+and revisions also refreshes the comparison. The server checks every 30 seconds
+and skips busy caches until the next check.
+
+The worker checks file and line totals, paths, rename pairs and hunks before
+registering files. Changed binary files and non-UTF-8 patches remain unavailable
+as text without hiding other changed paths. When a model session finishes, its
+private diff entries are released. Verified Git blocks can serve other parts
+of the same review. Once the publication plan is saved, the preparing process
+drops that review's cached diffs. Other workers and interrupted sessions still
+rely on the bounded cache or process exit. Neither cache waits for a merge.
+
+An interrupted or busy Git comparison can be retried. On the final job
+attempt the initial listing can still use REST. Unsupported paths, skipped
+rename searches, unsupported file types and known size limits allow that
+fallback immediately. A run that already registered the full Git inventory
+must reproduce those paths and rename pairs on reload. It cannot switch to a
+shorter list. Permission checks still apply to every read.
 
 ### Split reviews
 

@@ -7,7 +7,7 @@ from typing import Any
 from ..domain import failure_codes
 from .. import settings
 from . import parts as part_tools
-from ..review import parts as review_parts, runs as review_runs
+from ..review import diff_cache, parts as review_parts, runs as review_runs
 from ..publication import planner as publication_planner, publish
 from ..domain.review import ReviewRunId
 from ..postgres.coverage import CoverageSummary
@@ -136,6 +136,7 @@ def review_deliver(args: dict[str, Any], **context: Any) -> str:
             review_job_id=source.lease.job_id,
             review_lease_generation=source.lease.lease_generation,
         )
+        diff_cache.snapshots.release_run(run_id)
         return output_json(
             {
                 "stage": "queued_for_publication",

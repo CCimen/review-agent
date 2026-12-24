@@ -29,6 +29,7 @@ from review_agent.tools import (  # noqa: E402
 )
 from review_agent.domain.model_execution import ModelWindow  # noqa: E402
 from review_agent.domain.review import resolve_review_subject  # noqa: E402
+from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
 from review_agent.github.source import ReviewSourceBytes  # noqa: E402
 from review_agent.postgres.coverage import FileIndexSummary  # noqa: E402
 
@@ -84,6 +85,12 @@ def runtime() -> Mock:
     fake = Mock()
     fake.transaction.return_value = nullcontext(Mock())
     return fake
+
+
+def unregistered_snapshot(pull: dict[str, Any]) -> review_runs.SnapshotResult[dict[str, Any]]:
+    return review_runs.SnapshotResult(
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, HEAD),
+    )
 
 
 def unregistered_state() -> review_runs.LiveRunState:
@@ -209,7 +216,7 @@ class ReviewPartToolTests(unittest.TestCase):
         state = unregistered_state()
         with (
             patch.object(review_runs, "load_live_run_state", return_value=state),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=PULL)) as snapshot,
+            patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(PULL)) as snapshot,
             patch.object(review_runs, "advance_live_phase"),
             patch.object(
                 review_runs, "register_live_changed_files",
@@ -233,7 +240,7 @@ class ReviewPartToolTests(unittest.TestCase):
         )
         self.assertGreater(len(plan.parts), 1)
         # The split released the lease: no snapshot is loaded with it afterwards.
-        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted"])
+        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
 
     def test_patchless_moves_can_need_parts_due_to_their_old_paths(self) -> None:
         # This window allows about 3,150 characters. Only the previous
@@ -272,8 +279,204 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertEqual(result.parts_planned, 0)
         self.assertEqual(
             [call.kwargs["phase"] for call in snapshot.call_args_list],
-            ["accepted", "collecting_diff"],
+            ["accepted", "fetching_pr"],
         )
+
+    def test_a_complete_git_comparison_registers_paths_beyond_the_rest_limit(self) -> None:
+        from tests.test_review_diff_reuse import mode_change_diff
+
+        client = Mock()
+        source = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        paths = [f"src/{i:04}.py" for i in range(3001)]
+        client.get_large_review_diff.return_value = mode_change_diff(paths)
+        pull = dict(PULL, changed_files=len(paths), additions=0, deletions=0)
+        state = unregistered_state()
+        with (
+            patch.object(review_runs, "load_live_run_state", return_value=state),
+            patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(pull)),
+            patch.object(review_runs, "advance_live_phase"),
+            patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
+        ):
+            review_source_initialization.initialize_review(
+                source, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+            )
+        self.assertEqual([item["path"] for item in register.call_args.kwargs["files"]], paths)
+        client.get_changed_files_page.assert_not_called()
+
+    def test_a_zero_count_cannot_turn_a_nonempty_rest_prefix_into_a_complete_list(self) -> None:
+        with patch.dict(PULL, changed_files=0):
+            with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                self.initialize(window=WINDOW, files=[{"filename": "a.py", "status": "modified"}])
+
+    def test_interrupted_git_listing_retries_until_the_final_job_attempt(self) -> None:
+        client = Mock()
+        session = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        pull = dict(PULL, changed_files=3001, additions=1, deletions=0)
+        client.get_large_review_diff.side_effect = [
+            GitHubGatewayRetryable("large_diff_interrupted"),
+            b"\x1f\x8b",
+            GitHubGatewayRetryable("large_diff_busy"),
+            b"\x1f\x8b",
+            GitHubGatewayRejected("large_diff_unavailable"),
+        ]
+        client.get_changed_files_page.return_value = ReviewSourceBytes(
+            "ok", b'[{"filename":"a.py","status":"modified"}]', False, {},
+        )
+        state = unregistered_state()
+        with (
+            patch.object(review_runs, "load_live_run_state", return_value=state),
+            patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(pull)) as snapshot,
+            patch.object(review_runs, "advance_live_phase"),
+            patch.object(review_runs, "_lock_live_worker"),
+            patch.object(review_runs.postgres_coverage, "insert_changed_files") as register,
+            patch.object(review_runs.postgres_coverage, "file_index_summary", return_value=state.file_index),
+            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease") as lease,
+        ):
+            def initialize(attempt: int) -> None:
+                lease.return_value = SimpleNamespace(attempt_count=attempt, max_attempts=3)
+                review_source_initialization.initialize_review(
+                    session, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+                )
+
+            for attempt in (1, 2):
+                with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                    initialize(attempt)
+                register.assert_not_called()
+                client.get_changed_files_page.assert_not_called()
+            initialize(3)
+            initialize(3)
+            self.assertEqual(register.call_count, 2)
+            # Missing line totals prevent Git validation, but not a REST listing.
+            del pull["additions"]
+            with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                initialize(1)
+            # A newly supplied total cannot override a different, known count.
+            snapshot.side_effect = [
+                unregistered_snapshot(pull), unregistered_snapshot(dict(pull, additions=0, deletions=1)),
+            ]
+            with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                initialize(3)
+            self.assertEqual(register.call_count, 2)
+            self.assertEqual(client.get_changed_files_page.call_count, 2)
+            # A missing total can stay absent or arrive just before listing.
+            for current in (pull, dict(pull, additions=0)):
+                snapshot.side_effect = [
+                    unregistered_snapshot(pull), unregistered_snapshot(current),
+                    unregistered_snapshot(current),
+                ]
+                initialize(3)
+                self.assertEqual(client.get_large_review_diff.call_count, 4)
+                self.assertEqual(register.call_args.kwargs["changed_files_reported"], 3001)
+                self.assertEqual([f.path for f in register.call_args.kwargs["files"]], ["a.py"])
+                self.assertFalse(register.call_args.kwargs["registration_complete"])
+            self.assertEqual(register.call_count, 4)
+            # A change during REST fallback must prevent registration.
+            pull["additions"] = 1
+            snapshot.side_effect = [
+                unregistered_snapshot(pull), unregistered_snapshot(pull),
+                unregistered_snapshot(dict(pull, additions=2)),
+            ]
+            with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                initialize(3)
+            self.assertEqual(client.get_large_review_diff.call_count, 5)
+            self.assertEqual(client.get_changed_files_page.call_count, 5)
+            self.assertEqual(register.call_count, 4)
+
+    def test_first_git_fallback_rechecks_before_reading_the_replacement_pr(self) -> None:
+        client = Mock()
+        source = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        pull = dict(PULL, changed_files=3001, additions=1, deletions=0)
+        client.get_review_pull.return_value = SimpleNamespace(repository=REPOSITORY, pr_number=1, payload=pull)
+        client.get_large_review_diff.side_effect = GitHubGatewayRejected("large_diff_unavailable")
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=runtime()),
+            patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
+            patch.object(review_runs, "load_live_run_state", return_value=unregistered_state()),
+            patch.object(review_runs, "load_live_snapshot", side_effect=[
+                unregistered_snapshot(pull), review_runs.ReviewRunTerminal(41, newly_terminalized=True),
+            ]),
+            patch.object(review_runs, "advance_live_phase"),
+            patch.object(review_runs, "register_live_changed_files") as register,
+            patch.object(source_tools, "mark_run_failed") as failed,
+        ):
+            result = source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW)
+        self.assertEqual(json.loads(result).get("status"), "superseded", result)
+        client.get_large_review_diff.assert_called_once()
+        client.get_changed_files_page.assert_not_called()
+        register.assert_not_called()
+        failed.assert_not_called()
+
+    def test_planning_resume_retries_missing_totals_and_stops_on_a_push(self) -> None:
+        from tests.test_review_diff_reuse import mode_change_diff
+        from review_agent.github.source import read_review_pull
+
+        state = unregistered_state()
+        index = replace(state.file_index, changed_files_reported=3001,
+                        changed_files_registered=3001, registration_complete=True)
+        client = Mock()
+        source = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        pull = dict(PULL, changed_files=3001, additions=1, deletions=0)
+        pushed = dict(pull, head={"sha": "c" * 40}, changed_files=3000)
+        client.get_review_pull.side_effect = [
+            SimpleNamespace(repository=REPOSITORY, pr_number=1, payload=item)
+            for item in (
+                pull, dict(pull, changed_files=0),
+                pull, dict(pull, additions=0), pull,
+                pull, pull, pushed,
+            )
+        ]
+        client.get_large_review_diff.side_effect = GitHubGatewayRejected("large_diff_unavailable")
+
+        def validate(_connection, *, head_sha, **_kwargs):
+            scope = SimpleNamespace(
+                base_sha="a" * 40, head_sha=HEAD, registered_file_count=3001,
+                run=SimpleNamespace(failure_code=None),
+            )
+            return scope, head_sha == HEAD, False
+
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=runtime()),
+            patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
+            patch.object(review_runs, "load_live_run_state",
+                         return_value=replace(state, phase="fetching_pr", file_index=index)),
+            patch.object(review_runs, "_require_live_scope"),
+            patch.object(review_runs.postgres_review_runs, "validate_snapshot", side_effect=validate),
+            patch.object(review_source_initialization.coverage, "registered_inventory",
+                         return_value={f"{i}.py": ("modified", None) for i in range(3001)}),
+            patch.object(source_tools, "mark_run_failed") as failed,
+            patch.object(review_parts, "split_review") as split,
+        ):
+            def begin() -> dict[str, Any]:
+                return json.loads(source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW))
+
+            incomplete = begin()
+            self.assertTrue(incomplete.get("retryable"), incomplete)
+            client.get_large_review_diff.assert_not_called()
+            self.assertTrue(begin().get("retryable"))
+            self.assertEqual(begin().get("status"), "superseded")
+
+            # Repeatedly incomplete provider statistics are not zero, even
+            # when the actual comparison only changes file modes.
+            client.get_review_pull.side_effect = None
+            client.get_large_review_diff.side_effect = None
+            client.get_large_review_diff.return_value = mode_change_diff([f"{i}.py" for i in range(3001)])
+            github = Mock()
+            scope = SimpleNamespace(provider_repository_id=1, repository=REPOSITORY, pr_number=1)
+            totals = dict(pull, additions=0, user={"login": "author"})
+            for field in ("additions", "deletions"):
+                github.request_json.return_value = {k: v for k, v in totals.items() if k != field}
+                client.get_review_pull.return_value = read_review_pull(github, scope)
+                self.assertTrue(begin().get("retryable"), field)
+            split.assert_not_called()
+            github.request_json.return_value = totals
+            client.get_review_pull.return_value = read_review_pull(github, scope)
+            split.return_value = 2
+            self.assertEqual(begin().get("run_state"), "split_into_parts")
+        failed.assert_not_called()
+        split.assert_called_once()
+        client.get_changed_files_page.assert_not_called()
 
     def test_resuming_collection_retries_short_inventories_but_not_the_api_limit(self) -> None:
         initial = unregistered_state()
@@ -288,7 +491,7 @@ class ReviewPartToolTests(unittest.TestCase):
             with (
                 self.subTest(registered=registered),
                 patch.object(review_runs, "load_live_run_state", return_value=state),
-                patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+                patch.object(review_runs, "load_live_snapshot", return_value=unregistered_snapshot(pull)),
                 patch.object(review_runs, "register_live_changed_files", return_value=index),
             ):
                 result = review_source_initialization.initialize_review(

@@ -130,6 +130,7 @@ class LiveRunState:
     resolved_config: ResolvedConfig
     # Review parts planned for this run; zero for a review that was not split.
     parts: int = 0
+    purpose: ReviewPurpose = ReviewPurpose.CODE
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,6 +545,7 @@ def load_live_run_state(
         file_index=file_index,
         resolved_config=scope.resolved_config,
         parts=parts,
+        purpose=scope.run.purpose,
     )
 
 
@@ -657,6 +659,10 @@ def load_live_snapshot(
                 expected_head_sha=expected_head_sha,
                 phase=resolve_review_phase(phase),
             )
+            if current:
+                # Roll back the phase change on inconsistent inventory. A retry
+                # must still get the chance to recover unread paths.
+                pull.validate_registered_count(scope.registered_file_count)
             if newly_terminalized:
                 postgres_jobs.reconcile_run_jobs(
                     connection,
@@ -928,6 +934,7 @@ class RunPullSnapshot(Generic[PullPayload]):
     base_sha: str
     head_sha: str
     open: bool
+    validate_registered_count: Callable[[int | None], None]
 
 
 @dataclass(frozen=True, slots=True)

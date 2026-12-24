@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import threading
+from time import monotonic
 from typing import Mapping, cast
 
 import psycopg
@@ -325,7 +326,7 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
         if length > _MAX_REQUEST_BYTES:
             self._write(413, {"reason": "payload_too_large"})
             return
-        archive_slot = False
+        transfer = 0
         response_started = False
         try:
             decoded = json.loads(self.rfile.read(length))
@@ -334,11 +335,12 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
             request = ReviewSourceRequest.from_mapping(
                 cast(Mapping[str, object], decoded)
             )
-            if request.operation == "archive":
-                if not server.acquire_archive_slot():
-                    self._write(503, {"reason": "code_graph_archive_busy"})
+            if request.operation in {"archive", "large_diff"}:
+                archive = request.operation == "archive"
+                transfer = server.acquire_transfer(archive=archive)
+                if not transfer:
+                    self._write(503, {"reason": "code_graph_archive_busy" if archive else "large_diff_busy"})
                     return
-                archive_slot = True
             result = server.gateway.read_review_source(request)
             response_started = True
             if isinstance(result, bytes):
@@ -362,8 +364,8 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
             if not response_started:
                 self._write(500, {"reason": "github_gateway_internal_error"})
         finally:
-            if archive_slot:
-                server.release_archive_slot()
+            if transfer:
+                server.release_transfer(transfer)
 
     def _embed_code_graph(self, server: "GatewayServer") -> None:
         try:
@@ -544,13 +546,30 @@ class GatewayServer(ThreadingHTTPServer):
         self.runtime = runtime
         self.operator_key = operator_key
         self._request_slots = threading.BoundedSemaphore(max_concurrent_requests)
-        self._archive_slot = threading.BoundedSemaphore(1)
+        # A graph archive can consume 64 MiB. Keep it exclusive with Git and
+        # reserve handlers for ordinary reads while a comparison is in flight.
+        self._transfer_limit = max(1, min(3, max_concurrent_requests - 1))
+        self._transfers = 0
+        self._transfer_lock = threading.Lock()
+        self._next_sweep = monotonic() + 30
 
-    def acquire_archive_slot(self) -> bool:
-        return self._archive_slot.acquire(blocking=False)
+    def service_actions(self) -> None:
+        now = monotonic()
+        if now >= self._next_sweep:
+            self._next_sweep = now + 30
+            self.gateway.expire_idle_sources()
 
-    def release_archive_slot(self) -> None:
-        self._archive_slot.release()
+    def acquire_transfer(self, *, archive: bool) -> int:
+        slots = self._transfer_limit if archive else 1
+        with self._transfer_lock:
+            if self._transfers + slots > self._transfer_limit:
+                return 0
+            self._transfers += slots
+            return slots
+
+    def release_transfer(self, slots: int) -> None:
+        with self._transfer_lock:
+            self._transfers -= slots
 
     def acquire_request_slot(self) -> bool:
         return self._request_slots.acquire(blocking=False)

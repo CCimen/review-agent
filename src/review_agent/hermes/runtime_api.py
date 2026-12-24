@@ -14,7 +14,7 @@ from aiohttp import web
 import psycopg
 
 from . import window as hermes_window
-from ..review import contract as review_contract, tool_runtime as review_tool_runtime
+from ..review import contract as review_contract, diff_cache, tool_runtime as review_tool_runtime
 from .control import MANAGED_REVIEW_PATH
 from ..domain.model_connections import AccountAvailability, ModelProvider
 from .accounts import read_accounts
@@ -202,6 +202,7 @@ def wire_api(native: object, _adapter: object) -> None:
         return True
 
     def finished(session: jobs.WorkerLeaseSession) -> None:
+        diff_cache.snapshots.release_lease(session.job_id, session.lease_generation)
         review_tool_runtime.release_execution_window(
             session.job_id, session.lease_generation
         )

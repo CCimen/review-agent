@@ -8,10 +8,11 @@ import logging
 from typing import Any, Literal, cast
 
 from .. import capacity
-from ..github import changed_files
+from ..github import changed_files, gateway_client
 from ..domain import diff as domain_diff, failure_codes, review_validation
 from ..review import (
     contract as review_contract,
+    diff_cache,
     parts as review_parts,
     runs as review_runs,
 )
@@ -24,12 +25,15 @@ from ..domain import repository_decision_context, repository_guidance_context
 from ..domain.review import DiffState, ReviewRunId
 from ..github.source import GIT_BLOB_SHA_RE
 from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected
-from ..review.diff_cache import DiffSnapshot, DiffSnapshotKey, ReviewDiffCache
+from ..review.diff_cache import DiffSnapshot, DiffSnapshotKey, GitReadFailure
 from .related_code import prepare_graph
 from ..review.source_initialization import (
+    GitInventoryMismatch,
     enumerate_changed_file_index as _enumerate_changed_file_index,
     initialize_review,
     load_changed_files,
+    registered_git_changes,
+    require_matching_pull_counts,
 )
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.jobs import ReviewJobLeaseLost
@@ -77,7 +81,6 @@ FileTerminalState = Literal[
 ]
 
 
-_diff_cache = ReviewDiffCache()
 logger = logging.getLogger(__name__)
 
 
@@ -595,8 +598,8 @@ def _pr_diff_terminal_handoff(
     )
 
 
-def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> None:
-    review_run_snapshot(
+def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> JsonObject:
+    return review_run_snapshot(
         source=source,
         repository=key.repository,
         pr_number=key.pr_number,
@@ -607,25 +610,70 @@ def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> N
 _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_authorized"})
 
 
-def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey) -> DiffSnapshot:
-    snapshot = _diff_cache.get(key, "patches")
-    if snapshot is None:
-        index = _enumerate_changed_file_index(source, reported=key.reported_files)
-        # Keep recoverable paths out of the unavailable set. A batch then asks
-        # for an exact read, without making unrelated requests on this fill.
-        added = {
-            entry["path"]: entry["blob_sha"]
-            for entry in index.files
-            if entry["status"] == "added" and entry["patch_state"] == "missing"
-            and entry["changes"] > 0 and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"])
-        }
-        diff = domain_diff.prepare_fallback_diff(
-            entry for entry in index.files if entry["path"] not in added
+def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject) -> DiffSnapshot:
+    # pr_diff already checked this lease, repository and both revisions.
+    cache = diff_cache.snapshots
+    if (cached := cache.get(key, "patches")) is not None:
+        return cached
+    if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT:
+        def recheck() -> None:
+            require_matching_pull_counts(pull, _validate_diff_fill(source, key))
+
+        def load_git(waited: bool) -> DiffSnapshot | GitReadFailure | None:
+            try:
+                if waited:
+                    recheck()
+                files = registered_git_changes(
+                    source, postgres_runtime(), reported=key.reported_files, pull=pull,
+                    recheck=lambda: _validate_diff_fill(source, key),
+                )
+            except RetryableSourceError as exc:
+                if exc.retry_at is None:
+                    raise  # A single failed transfer or stale observation is local.
+                return GitReadFailure(str(exc), retry_at=exc.retry_at)
+            except GitInventoryMismatch as exc:
+                return GitReadFailure(str(exc))
+            if files is None:
+                return None
+            return DiffSnapshot(domain_diff.prepare_fallback_diff(files), "complete")
+
+        # A parser mismatch is only meaningful for identical provider totals.
+        additions, deletions = pull.get("additions"), pull.get("deletions")
+        shared_key = replace(
+            key, job_id=None, lease_generation=None,
+            additions=additions if type(additions) is int else None,
+            deletions=deletions if type(deletions) is int else None,
         )
-        snapshot = DiffSnapshot(diff, index.index_state, added)
-        _validate_diff_fill(source, key)
-        if index.index_state != "incomplete":
-            _diff_cache.put(key, "patches", snapshot)
+        try:
+            shared = cache.shared_patches(
+                shared_key, load_git, recheck,
+                # One Git transfer and one live PR check.
+                timeout=2 * gateway_client.REQUEST_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            raise RetryableSourceError(retry_at=None) from exc
+        if isinstance(shared, GitReadFailure):
+            if shared.retry_at is not None:
+                raise RetryableSourceError(retry_at=shared.retry_at, message=shared.message)
+            raise ToolInputError(shared.message)
+        if shared is not None:
+            return shared
+
+    # REST inventory and recoverable added blobs remain private to this lease.
+    index = _enumerate_changed_file_index(source, reported=key.reported_files)
+    added = {
+        entry["path"]: entry["blob_sha"]
+        for entry in index.files
+        if entry["status"] == "added" and entry["patch_state"] == "missing"
+        and entry["changes"] > 0 and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"])
+    }
+    diff = domain_diff.prepare_fallback_diff(
+        entry for entry in index.files if entry["path"] not in added
+    )
+    snapshot = DiffSnapshot(diff, index.index_state, added)
+    _validate_diff_fill(source, key)
+    if index.index_state != "incomplete":
+        cache.put(key, "patches", snapshot)
     return snapshot
 
 
@@ -634,7 +682,7 @@ def _added_diff(
 ) -> domain_diff.PreparedDiff:
     """Recover one exact head blob. Reuse its pages without replacing the index."""
     file_key = replace(key, added_path=path, blob_sha=blob_sha)
-    cached = _diff_cache.get(file_key, "patches")
+    cached = diff_cache.snapshots.get(file_key, "patches")
     if cached is not None and cached.diff is not None:
         return cached.diff
     patch = None
@@ -656,7 +704,7 @@ def _added_diff(
     _validate_diff_fill(source, key)
     diff = domain_diff.prepare_added_diff(path, patch)
     if patch is not None:
-        _diff_cache.put(file_key, "patches", DiffSnapshot(diff))
+        diff_cache.snapshots.put(file_key, "patches", DiffSnapshot(diff))
     return diff
 
 
@@ -703,20 +751,17 @@ def _batch_response(
 
 def _pr_diff_batch(
     *,
-    source: GatewaySourceSession,
     repository: str,
     number: int,
     run_id: int,
     paths: tuple[str, ...],
     max_chars: int,
-    key: DiffSnapshotKey,
-    rendered: DiffSnapshot,
+    snapshot: DiffSnapshot,
+    diff_source: str,
     part: int = 0,
 ) -> str:
     """Return whole-file diffs for several exact paths in one bounded page."""
-    snapshot = rendered if rendered.diff is not None else _patch_snapshot(source, key)
     assert snapshot.diff is not None
-    diff_source = "rendered" if rendered.diff is not None else "per_file_patch"
     budget = capacity.current().batch_result_max_chars
     # Every requested path is echoed exactly once, so the response size without
     # diff text is known before packing; the rest of the budget carries diffs.
@@ -760,6 +805,7 @@ def _pr_diff_batch(
 def _pr_diff_from_patches(
     *,
     source: GatewaySourceSession,
+    pull: JsonObject,
     repository: str,
     number: int,
     run_id: int,
@@ -770,7 +816,7 @@ def _pr_diff_from_patches(
     part: int = 0,
 ) -> str:
     """Render the diff from per-file patches when GitHub refuses the whole-PR diff."""
-    snapshot = _patch_snapshot(source, key)
+    snapshot = _patch_snapshot(source, key, pull)
     assert snapshot.diff is not None
     diff = snapshot.diff
     if blob_sha := snapshot.added_blobs.get(path):
@@ -929,7 +975,10 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             base_sha=pull_base_sha(pull), head_sha=pull_head_sha(pull),
             reported_files=max(parse_int(pull.get("changed_files")), 0),
         )
-        snapshot = _diff_cache.get(key, "rendered")
+        snapshot = (
+            DiffSnapshot(None) if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT
+            else diff_cache.snapshots.get(key, "rendered")
+        )
         if snapshot is None:
             try:
                 source_diff = source.client.get_review_diff(
@@ -951,28 +1000,26 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             else:
                 raise ToolInputError("GitHub diff is unavailable")
             _validate_diff_fill(source, key)
-            _diff_cache.put(key, "rendered", snapshot)
+            diff_cache.snapshots.put(key, "rendered", snapshot)
         if paths:
+            rendered = snapshot.diff is not None
             return _pr_diff_batch(
-                source=source, repository=repository, number=number, run_id=run_id,
-                paths=paths, max_chars=max_chars, key=key, rendered=snapshot,
-                part=part,
-            )
-        if snapshot.diff is None:
-            return _pr_diff_from_patches(
-                source=source, repository=repository, number=number, run_id=run_id,
-                path=path, max_chars=max_chars, start_char=start_char, key=key,
+                repository=repository, number=number, run_id=run_id,
+                paths=paths, max_chars=max_chars,
+                snapshot=snapshot if rendered else _patch_snapshot(source, key, pull),
+                diff_source="rendered" if rendered else "per_file_patch",
                 part=part,
             )
         assembled = snapshot.diff.assemble(
             only_path=path or None, max_chars=max_chars, start_char=start_char,
-        )
-        if path and not assembled.path_present:
+        ) if snapshot.diff is not None else None
+        if assembled is None or (path and not assembled.path_present):
             # GitHub may omit an otherwise registered changed path from the
             # whole-PR rendering. Resolve that ambiguity through its per-file
             # patch before declaring the diff unavailable.
             return _pr_diff_from_patches(
                 source=source,
+                pull=pull,
                 repository=repository,
                 number=number,
                 run_id=run_id,

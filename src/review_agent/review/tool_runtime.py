@@ -17,6 +17,7 @@ from ..domain import failure_codes, review_validation
 from ..domain.model_execution import ModelWindow
 from . import contract as review_contract, runs as review_runs
 from ..domain.review import ReviewDomainError, ReviewRunId, resolve_review_path
+from ..github.changed_files import GITHUB_PR_FILES_LIMIT
 from ..github.gateway import (
     GitHubGatewayError,
     GitHubGatewayRejected,
@@ -362,11 +363,20 @@ def run_subject(
 def pull_snapshot(
     pull: JsonObject,
 ) -> review_runs.RunPullSnapshot[JsonObject]:
+    def validate_registered_count(registered: int | None) -> None:
+        # A complete Git inventory cannot switch back to a capped REST diff.
+        if (
+            registered is not None and registered > GITHUB_PR_FILES_LIMIT
+            and pull.get("changed_files") != registered
+        ):
+            raise RetryableSourceError(retry_at=None)
+
     return review_runs.RunPullSnapshot(
         payload=pull,
         base_sha=pull_base_sha(pull),
         head_sha=pull_head_sha(pull),
         open=pull.get("state") == "open",
+        validate_registered_count=validate_registered_count,
     )
 
 
@@ -395,11 +405,12 @@ def review_run_snapshot(
     phase: review_runs.RunPhase,
     expected_head_sha: str | None = None,
     observed_pull: JsonObject | None = None,
+    runtime: PostgreSQLRuntime | None = None,
 ) -> JsonObject:
     """Adapt the GitHub pull loader and failure-status effect to the run owner."""
     result = load_application_snapshot(
         lambda: review_runs.load_live_snapshot(
-            postgres_runtime(),
+            runtime if runtime is not None else postgres_runtime(),
             run_subject(
                 repository=repository,
                 pr_number=pr_number,

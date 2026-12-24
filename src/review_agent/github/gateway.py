@@ -6,14 +6,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from collections.abc import Callable, Mapping
 import hashlib
+from http.client import IncompleteRead
 import re
+from threading import Lock
+import time
 from typing import Literal, TypeVar, cast
 import urllib.parse
 import psycopg
 from psycopg.rows import TupleRow
 
 from .. import capacity
-from . import changed_files
+from . import changed_files, git_snapshot
 from ..code_graph.contract import (
     ARCHIVE_MAX_BYTES,
     GraphError,
@@ -59,6 +62,7 @@ from .source import (
     GitHubSourceError,
     GitHubComparisonUnavailable,
     ReviewComparison,
+    ReviewComparisonKey,
     ReviewPolicySource,
     ReviewFilePage,
     ReviewFilePatch,
@@ -333,7 +337,7 @@ class OperatorAppStatus:
 class ReviewSourceRequest:
     """Closed source operation plus durable run and worker lease identity."""
 
-    operation: Literal["pull", "changed_files", "diff", "file", "added_file_patch", "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy"]
+    operation: Literal["pull", "changed_files", "large_diff", "diff", "file", "added_file_patch", "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy"]
     run_id: int
     job_id: int
     lease_generation: int
@@ -360,6 +364,7 @@ class ReviewSourceRequest:
             "documentation_policy": common | {"side"},
             "changed_files": common | {"per_page", "page"},
             "diff": common,
+            "large_diff": common,
             "file": common
             | {"path", "side", "start_line", "max_lines", "max_chars"},
             "documentation_file": common
@@ -372,7 +377,7 @@ class ReviewSourceRequest:
             )
         request = cls(
             operation=cast(
-                Literal["pull", "changed_files", "diff", "file", "added_file_patch", "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy"], operation
+                Literal["pull", "changed_files", "large_diff", "diff", "file", "added_file_patch", "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy"], operation
             ),
             run_id=_positive(value.get("run_id"), "run_id"),
             job_id=_positive(value.get("job_id"), "job_id"),
@@ -705,7 +710,13 @@ class ReviewGitHubGateway:
         self._github_factory = github_factory or _gateway_github_client
         self._feedback_factory = feedback_factory or _gateway_feedback_client
         self._file_cache = ReviewFileCache()
+        self._comparisons = ReviewFileCache(max_bytes=2 * git_snapshot.MAX_COMPRESSED, max_entries=4)
+        self._comparison_lock = Lock()
         self._graph_policy = graph_policy
+
+    def expire_idle_sources(self) -> None:
+        self._file_cache.expire_idle()
+        self._comparisons.expire_idle()
 
     def authorize_review_delivery(
         self,
@@ -844,7 +855,80 @@ class ReviewGitHubGateway:
 
         return self._provider_feedback(command.provider_repository_id, operation)
 
+    @staticmethod
+    def _current_pull(scope: review_runs.ReviewRunScope, pull: ReviewPullSource) -> bool:
+        payload = pull.payload
+        return (
+            payload["state"] == "open" and payload["base"]["sha"] == scope.base_sha
+            and payload["head"]["sha"] == scope.head_sha
+        )
+
+    def _large_diff(
+        self, github: GitHubReadClient, scope: review_runs.ReviewRunScope, *, deadline: float,
+    ) -> bytes:
+        # Even a cache hit passes through installation, run and lease checks.
+        key = ReviewComparisonKey.from_scope(scope)
+        cached = self._comparisons.get(key)
+        if cached is not None:
+            return cached
+        try:
+            pull = read_review_pull(github, scope)
+        except (GitHubReadError, OSError, IncompleteRead) as exc:
+            # Only the initial listing may fall back to REST on its final attempt.
+            if scope.registered_file_count is None and _comparison_interrupted(exc):
+                raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+            raise
+        if not self._current_pull(scope, pull):
+            raise GitHubGatewayRejected("large_diff_unavailable")
+        count = pull.payload.get("changed_files", 0)
+        registered = scope.registered_file_count
+        if (
+            registered is not None and registered > changed_files.GITHUB_PR_FILES_LIMIT
+            and count != registered
+        ):
+            raise GitHubGatewayRetryable("github_read_unavailable")
+        if not changed_files.GITHUB_PR_FILES_LIMIT < count <= git_snapshot.MAX_FILES:
+            if registered is None:
+                # The worker just saw an eligible count on these same revisions.
+                # Retry inconsistent metadata before freezing a REST prefix.
+                raise GitHubGatewayRetryable("large_diff_interrupted")
+            raise GitHubGatewayRejected("large_diff_unavailable")
+        # No DB connection is held while downloading. Coalesce simultaneous
+        # misses for the same run and keep scratch space bounded across teams.
+        # Reserve one 10s comparison request. A waiter may get the finished
+        # result even if there is no longer time for another cold download.
+        wait = max(0.0, min(40.0, deadline - time.monotonic() - 10))
+        if not self._comparison_lock.acquire(timeout=wait):
+            raise GitHubGatewayRetryable("large_diff_busy")
+        try:
+            cached = self._comparisons.get(key)
+            if cached is not None:
+                return cached
+            try:
+                if time.monotonic() + 10 > deadline:
+                    raise GitHubGatewayRetryable("large_diff_busy")
+                comparison = read_review_comparison(github, scope)
+                if time.monotonic() + git_snapshot.DOWNLOAD_SECONDS > deadline:
+                    raise GitHubGatewayRetryable("large_diff_busy")
+                data = github.request_large_diff(scope.repository, comparison.comparison_sha, scope.head_sha)
+            except (GitHubReadError, OSError, IncompleteRead) as exc:
+                if _comparison_interrupted(exc):
+                    raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+                if isinstance(exc, GitHubReadError) and (
+                    exc.kind in {"response_too_large", "diff_unavailable"} or exc.status == 422
+                ):
+                    raise GitHubGatewayRejected("large_diff_unavailable") from exc
+                raise
+            except (git_snapshot.SnapshotUnavailable, GitHubComparisonUnavailable) as exc:
+                raise GitHubGatewayRejected("large_diff_unavailable") from exc
+            self._comparisons.put(key, data)
+            return data
+        finally:
+            self._comparison_lock.release()
+
     def read_review_source(self, request: ReviewSourceRequest) -> SourceResult:
+        # Keep 10s of the client's 90s budget for final authorization and transfer.
+        deadline = time.monotonic() + 80
         scope = self._require_source_authority(
             run_id=request.run_id,
             job_id=request.job_id,
@@ -901,6 +985,12 @@ class ReviewGitHubGateway:
             policy_side = request.side
             def operation(github: GitHubReadClient) -> SourceResult:
                 return read_documentation_policy(github, scope, side=policy_side)
+        elif request.operation == "large_diff":
+            if scope.run.purpose is not ReviewPurpose.CODE:
+                raise GitHubGatewayRejected("code_review_required")
+
+            def operation(github: GitHubReadClient) -> SourceResult:
+                return self._large_diff(github, scope, deadline=deadline)
         elif request.operation == "changed_files":
             assert request.per_page is not None and request.page is not None
             per_page = request.per_page
@@ -956,6 +1046,14 @@ class ReviewGitHubGateway:
             job_id=request.job_id,
             lease_generation=request.lease_generation,
         )
+        if (
+            isinstance(result, ReviewPullSource)
+            and changed_files.GITHUB_PR_FILES_LIMIT < result.payload.get("changed_files", 0) <= git_snapshot.MAX_FILES
+            and self._current_pull(scope, result)
+        ):
+            # Workers also check the live pull on local diff hits. Keep this
+            # comparison warm for the next part without another provider call.
+            self._comparisons.get(ReviewComparisonKey.from_scope(scope))
         if request.operation in {"documentation_comparison", "documentation_file"}:
             try:
                 with self._postgres.transaction() as connection:
@@ -1158,6 +1256,8 @@ class ReviewGitHubGateway:
                     attempt += 1
                     continue
                 raise _github_read_failure(exc) from exc
+            except (ConnectionError, IncompleteRead) as exc:
+                raise GitHubGatewayRetryable("github_read_unavailable") from exc
             except GitHubComparisonUnavailable as exc:
                 raise GitHubGatewayRejected("documentation_comparison_unavailable") from exc
             except GitHubSourceError as exc:
@@ -1571,6 +1671,13 @@ class ReviewGitHubGateway:
             or snapshot.head_repository.casefold() != snapshot.repository.casefold()
         ):
             raise GitHubGatewayRejected("fork_source_not_supported")
+
+
+def _comparison_interrupted(exc: GitHubReadError | OSError | IncompleteRead) -> bool:
+    return not isinstance(exc, GitHubReadError) or (
+        exc.retryable and exc.retry_at is None
+        and exc.kind in {"invalid_json", "timeout", "unreachable", "http_error"}
+    )
 
 
 def _github_read_failure(exc: GitHubReadError) -> GitHubGatewayError:

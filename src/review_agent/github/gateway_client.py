@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 import re
 from collections.abc import Sequence
 from typing import Literal, cast
@@ -12,7 +13,7 @@ import urllib.parse
 import urllib.request
 
 from .. import capacity
-from . import changed_files
+from . import changed_files, git_snapshot
 from ..domain.review import ReviewPurpose
 from ..code_graph.contract import (
     ARCHIVE_MAX_BYTES,
@@ -75,7 +76,7 @@ _MAX_FILE_PATCH_RESPONSE_BYTES = ADDED_FILE_PATCH_MAX_CHARS * 12 + 65_536
 _MAX_PUBLICATION_RESPONSE_BYTES = (
     PUBLICATION_REQUEST_MAX_PAGES * PROVIDER_RESPONSE_MAX_BYTES + 65_536
 )
-_REQUEST_TIMEOUT_SECONDS = 90.0
+REQUEST_TIMEOUT_SECONDS = 90.0
 _FAILURE_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _PROVIDER_STATUS_RE = re.compile(r"^github_(?:http_)?(?P<status>[1-5][0-9]{2})(?:_|$)")
 
@@ -298,6 +299,17 @@ class ReviewGitHubGatewayClient:
             max_response_bytes=ARCHIVE_MAX_BYTES,
         )
 
+    def get_large_review_diff(
+        self, *, run_id: int, job_id: int, lease_generation: int,
+    ) -> bytes:
+        return self._request_bytes(
+            "POST", READ_REVIEW_SOURCE_PATH,
+            {"operation": "large_diff", "run_id": run_id, "job_id": job_id,
+             "lease_generation": lease_generation},
+            headers={"Content-Type": "application/json", "Accept": "application/gzip"},
+            max_response_bytes=git_snapshot.MAX_COMPRESSED,
+        )
+
     def get_changed_files_page(
         self,
         *,
@@ -486,6 +498,9 @@ class ReviewGitHubGatewayClient:
         try:
             decoded = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            # A bounded source read can return a short body without an exception.
+            if path == READ_REVIEW_SOURCE_PATH:
+                raise GitHubGatewayRetryable("github_gateway_unavailable") from exc
             raise GitHubGatewayProtocolError("gateway returned invalid JSON") from exc
         if not isinstance(decoded, dict):
             raise GitHubGatewayProtocolError("gateway response must be an object")
@@ -513,13 +528,26 @@ class ReviewGitHubGatewayClient:
         )
         try:
             with self._opener.open(
-                request, timeout=_REQUEST_TIMEOUT_SECONDS
+                request, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
-                raw = response.read(max_response_bytes + 1)
+                try:
+                    raw = response.read(max_response_bytes + 1)
+                except (OSError, IncompleteRead) as exc:
+                    if (
+                        path == READ_REVIEW_SOURCE_PATH and payload_value is not None
+                        and payload_value.get("operation") == "large_diff" and response.status == 200
+                    ):
+                        raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+                    raise
         except urllib.error.HTTPError as exc:
-            raw = exc.read(_MAX_RESPONSE_BYTES + 1)
             status = exc.code
-            exc.close()
+            try:
+                raw = exc.read(_MAX_RESPONSE_BYTES + 1)
+            except (OSError, IncompleteRead):
+                # Preserve the HTTP rejection or retry even if its reason was lost.
+                raw = b""
+            finally:
+                exc.close()
             reason, retry_at = _error_details(raw)
             if status == 409:
                 raise GitHubGatewayRejected(reason) from exc
@@ -528,7 +556,9 @@ class ReviewGitHubGatewayClient:
             raise GitHubGatewayProtocolError(
                 f"gateway returned unexpected HTTP status {status}"
             ) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (OSError, IncompleteRead) as exc:
+            if path != READ_REVIEW_SOURCE_PATH and not isinstance(exc, (urllib.error.URLError, TimeoutError)):
+                raise
             raise GitHubGatewayRetryable("github_gateway_unavailable") from exc
         if len(raw) > max_response_bytes:
             raise GitHubGatewayProtocolError("gateway response exceeded its bound")

@@ -40,6 +40,7 @@ from review_agent.domain.review import (  # noqa: E402
     resolve_diff_observation,
 )
 from review_agent.github.client import GitHubReadError
+from review_agent.github.gateway import GitHubGatewayRejected
 from review_agent.github.source import ReviewSourceBytes, read_review_file_page
 from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
 from review_agent.postgres import jobs  # noqa: E402
@@ -365,6 +366,86 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         self.assertEqual(coverage.supporting_context_paths_read, 1)
         self.assertEqual(coverage.changed_paths_with_complete_diff, 0)
 
+    def test_a_missing_live_count_cannot_downgrade_a_registered_git_inventory(self) -> None:
+        from tests.test_review_diff_reuse import mode_change_diff
+        from tests.test_review_part_tools import finding
+
+        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(finding_tools, "gateway_source_session", return_value=source),
+            patch.object(finding_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+        ):
+            path = "src/3000.py"
+            before, after = "def save(): raise LookupError", "def save(): return None"
+            suggestion = dict(start_line=1, end_line=1, expected_text=after, replacement_text=before)
+            payload = {"run_id": run_id, "findings": [finding(path=path, line=1, suggestion=suggestion)]}
+            for count in (None, 0):
+                with self.subTest(changed_files=count):
+                    if count is None:
+                        del pull["changed_files"]
+                    else:
+                        pull["changed_files"] = count
+                    diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": path})
+                    record = finding_tools.record_review_findings.__wrapped__(payload)
+                    for result in (diff, record):
+                        self.assertTrue(json.loads(result).get("retryable"), result)
+
+            # The suggestion needs the edited hunk beyond the REST ceiling.
+            pull.update(changed_files=3001, additions=1, deletions=1)
+            source.client.get_large_review_diff.return_value = mode_change_diff(
+                [f"src/{i}.py" for i in range(3000)], edit=(path, before, after),
+            )
+            source.client.get_review_file_page.return_value = SimpleNamespace(
+                state="ok", revision="a" * 40, partial_line=False, complete_lines=1, content=f"1: {after}",
+            )
+            result = json.loads(finding_tools.record_review_findings.__wrapped__(payload))
+        self.assertEqual(result["recorded"][0]["context_hash"], "2" * 40)
+        self.assertEqual(result["recorded"][0]["suggestion_status"], "recorded")
+        self.assertEqual(result["suggestions_recorded"], 1)
+        source.client.get_review_diff.assert_not_called()
+        source.client.get_changed_files_page.assert_not_called()
+
+    def test_push_during_a_cold_diff_supersedes_before_exposure(self) -> None:
+        self.check_push_during_git_reload(record=False)
+
+    def test_push_during_finding_validation_supersedes_before_recording(self) -> None:
+        self.check_push_during_git_reload(record=True)
+
+    def check_push_during_git_reload(self, *, record: bool) -> None:
+        from tests.test_review_part_tools import finding
+
+        run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
+        pull.update(additions=0, deletions=0)
+
+        def push(**_params: object) -> None:
+            source.client.get_review_pull.return_value.payload = {**pull, "head": {"sha": "c" * 40}}
+            raise GitHubGatewayRejected("large_diff_unavailable")
+
+        source.client.get_large_review_diff.side_effect = push
+        tool = finding_tools if record else source_tools
+        with (
+            patch.object(tool, "gateway_source_session", return_value=source),
+            patch.object(tool, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+        ):
+            if record:
+                result = finding_tools.record_review_findings.__wrapped__({
+                    "run_id": run_id, "findings": [finding(path="src/3000.py")],
+                })
+            else:
+                result = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
+        self.assertEqual(json.loads(result).get("status"), "superseded", result)
+        source.client.get_changed_files_page.assert_not_called()
+        self.assertEqual(review_runs.summarize_coverage(self.runtime, run_id).changed_paths_with_complete_diff, 0)
+        with self.runtime.transaction() as connection:
+            self.assertEqual(postgres_review_runs.get_run(connection, run_id).status, ReviewStatus.SUPERSEDED)
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM review_agent.finding_occurrences WHERE review_run_id = %s", (run_id,)
+            ).fetchone())
+
     def test_recording_reaches_reviewing_and_a_push_supersedes_the_run(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=30)
         inventory = review_runs.summarize_coverage(self.runtime, run_id)
@@ -394,8 +475,8 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
-    def test_delivery_retry_after_database_timeout_still_requests_unseen_diffs(self) -> None:
-        run_id, _, source = self.run_reaching(ReviewPhase.REVIEWING)
+    def test_delivery_retries_after_database_timeout_and_missing_count_still_request_unseen_diffs(self) -> None:
+        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=source),
             patch.object(deliver_tool, "postgres_runtime", return_value=self.runtime),
@@ -404,13 +485,20 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         ):
             with patch.object(review_runs, "summarize_coverage", side_effect=psycopg.errors.QueryCanceled()):
                 busy = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            del pull["changed_files"]
+            missing = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            self.assertTrue(missing["retryable"])
+            with self.runtime.transaction() as connection:
+                self.assertEqual(postgres_review_runs.get_run(connection, run_id).phase, ReviewPhase.REVIEWING)
+            pull["changed_files"] = 3001
             retried = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
         self.assertTrue(busy["retryable"])
         prepare.assert_not_called()
-        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 1))
+        self.assertEqual((retried["stage"], retried["changed_paths_unseen"]), ("validation_failed", 3001))
 
     def test_delivery_after_a_push_supersedes_instead_of_failing_the_run(self) -> None:
-        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING)
+        run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
+        del pull["changed_files"]
         pull["head"] = {"sha": "c" * 40}
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=source),

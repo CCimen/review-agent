@@ -57,6 +57,7 @@ class _Runtime:
 
 class _Gateway:
     def __init__(self) -> None:
+        self.expire_idle_sources = Mock()
         self.calls: list[dict[str, object]] = []
         self.source_calls: list[dict[str, object]] = []
         self.feedback_calls: list[dict[str, object]] = []
@@ -92,6 +93,8 @@ class _Gateway:
             raise self.failure
         if request.operation == "archive":
             return b"bounded archive bytes"
+        if request.operation == "large_diff":
+            return b"bounded comparison bytes"
         return ReviewPullSource(
             repository="CCimen/review-agent",
             pr_number=42,
@@ -161,25 +164,32 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.gateway = _Gateway()
         self.publication_gateway = Mock()
         self.publication_gateway.execute.return_value = "review-agent[bot]"
-        self.server = self.module.GatewayServer(
+        self.server, self.base_url = self._serve(max_concurrent_requests=2)
+
+    def _serve(self, *, max_concurrent_requests: int) -> tuple[github_gateway.GatewayServer, str]:
+        server = self.module.GatewayServer(
             ("127.0.0.1", 0),
             gateway=cast(ReviewGitHubGateway, self.gateway),
             publication_gateway=cast(
                 ReviewPublicationGateway, self.publication_gateway
             ),
             runtime=cast(PostgreSQLRuntime, _Runtime()),
-            max_concurrent_requests=2,
+            max_concurrent_requests=max_concurrent_requests,
             operator_key="operator-test-key",
         )
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        host, port = self.server.server_address
-        self.base_url = f"http://{host}:{port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, timeout=2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address
+        return server, f"http://{host}:{port}"
 
-    def tearDown(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
+    def test_idle_gateway_sweeps_source_caches_without_sweeping_each_request(self) -> None:
+        with patch.object(self.module, "monotonic", return_value=self.module.monotonic() + 31):
+            self.server.service_actions()
+            self.server.service_actions()
+        self.gateway.expire_idle_sources.assert_called_once()
 
     def test_fixed_http_operation_round_trips_only_delivery_lease_identity(self) -> None:
         client = ReviewGitHubGatewayClient(self.base_url)
@@ -279,16 +289,45 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.assertEqual(self.gateway.calls, [])
         raised.exception.close()
 
-    def test_archive_bytes_round_trip_and_concurrency_slot_is_released(self) -> None:
+    def test_bulk_transfers_are_exclusive_with_archives_but_leave_room_for_pull_reads(self) -> None:
         client = ReviewGitHubGatewayClient(self.base_url)
         identity = GraphIdentity(51, 61, 7)
         self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
-        self.assertTrue(self.server.acquire_archive_slot())
+        def comparison() -> bytes:
+            return client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
+
+        self.assertEqual(comparison(), b"bounded comparison bytes")
+        slot = self.server.acquire_transfer(archive=False)
+        self.assertTrue(slot)
         try:
-            with self.assertRaises(GitHubGatewayRetryable):
+            with self.assertRaises(GitHubGatewayRetryable) as archive_busy:
                 client.get_code_graph_archive(identity)
+            self.assertEqual(archive_busy.exception.reason, "code_graph_archive_busy")
+            with self.assertRaises(GitHubGatewayRetryable) as comparison_busy:
+                comparison()
+            self.assertEqual(comparison_busy.exception.reason, "large_diff_busy")
+            pull = client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
+            self.assertEqual(pull.repository, "CCimen/review-agent")
         finally:
-            self.server.release_archive_slot()
+            self.server.release_transfer(slot)
+        self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
+
+    def test_archive_needs_the_entire_budget_even_when_another_comparison_fits(self) -> None:
+        server, url = self._serve(max_concurrent_requests=4)
+        client = ReviewGitHubGatewayClient(url)
+        identity = GraphIdentity(51, 61, 7)
+        slot = server.acquire_transfer(archive=False)
+        self.assertTrue(slot)
+        try:
+            self.assertEqual(
+                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7),
+                b"bounded comparison bytes",
+            )
+            with self.assertRaises(GitHubGatewayRetryable) as busy:
+                client.get_code_graph_archive(identity)
+            self.assertEqual(busy.exception.reason, "code_graph_archive_busy")
+        finally:
+            server.release_transfer(slot)
         self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
 
     def test_source_route_accepts_only_run_and_worker_lease_identity(self) -> None:

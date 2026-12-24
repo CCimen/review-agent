@@ -17,7 +17,7 @@ import sys
 import zlib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from .review import DiffPage, ReviewDomainError, resolve_review_path
 
@@ -30,6 +30,8 @@ class ChangedFile(TypedDict):
     previous_path: str | None
     blob_sha: str
     patch: str | None
+    # Local Git also supplies exact modes, quoted paths and rename metadata.
+    git_header: NotRequired[str]
     patch_available: bool
     patch_state: PatchState
     additions: int
@@ -304,7 +306,7 @@ class _RightSideHunk:
     added_lines: frozenset[int]
 
 
-_HUNK_HEADER_RE = re.compile(
+HUNK_HEADER_RE = re.compile(
     r"^@@ -(?P<old_start>[0-9]+)(?:,(?P<old_count>[0-9]+))? "
     r"\+(?P<new_start>[0-9]+)(?:,(?P<new_count>[0-9]+))? @@(?: .*)?$"
 )
@@ -320,7 +322,7 @@ def _parse_right_side_hunks(patch: str) -> list[_RightSideHunk] | None:
     hunks: list[_RightSideHunk] = []
     index = 0
     while index < len(lines):
-        header = _HUNK_HEADER_RE.fullmatch(lines[index])
+        header = HUNK_HEADER_RE.fullmatch(lines[index])
         if header is None:
             return None
 
@@ -600,6 +602,8 @@ def synthesize_file_diff(changed_file: ChangedFile) -> str | None:
     previous = changed_file["previous_path"] or path
     status = changed_file["status"]
     if changed_file["patch_state"] == "rename_only":
+        if "git_header" in changed_file:
+            return changed_file["git_header"]
         header = f"diff --git a/{previous} b/{path}\n"
         return f"{header}rename from {previous}\nrename to {path}\n"
 
@@ -607,6 +611,8 @@ def synthesize_file_diff(changed_file: ChangedFile) -> str | None:
     if changed_file["patch_state"] != "available" or patch is None:
         return None
 
+    if "git_header" in changed_file:
+        return changed_file["git_header"] + patch
     return _frame_patch(path, previous, status, patch)
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections import OrderedDict
 from threading import Lock
+from time import monotonic
 import base64
 import binascii
 import hashlib
@@ -28,6 +29,7 @@ _GITHUB_RAW_FILE_MAX_BYTES = 2_000_000
 # budget, separate from concurrent request allocations. Entry count bounds keys.
 _FILE_CACHE_MAX_BYTES = 2 * _GITHUB_RAW_FILE_MAX_BYTES
 _FILE_CACHE_MAX_ENTRIES = 32
+_FILE_CACHE_IDLE_SECONDS = 15 * 60
 
 
 # A patch built for an added file GitHub sent without one: whole UTF-8 files
@@ -108,11 +110,24 @@ class ReviewFileKey:
     path: str
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewComparisonKey:
+    run_id: int
+    provider_repository_id: int
+    repository: str
+    base_sha: str
+    head_sha: str
+
+    @classmethod
+    def from_scope(cls, scope: ReviewRunScope) -> "ReviewComparisonKey":
+        return cls(scope.run.id, scope.provider_repository_id, scope.repository, scope.base_sha, scope.head_sha)
+
+
 class ReviewFileCache:
     """Process-local immutable bytes shared by concurrent gateway requests.
 
     Every access still requires fresh gateway authority and token checks.
-    Eviction or process exit releases entries; misses may fetch concurrently.
+    Idle or displaced entries are released. Misses may fetch concurrently.
     """
 
     def __init__(
@@ -124,27 +139,48 @@ class ReviewFileCache:
         self._max_bytes = max_bytes
         self._max_entries = max_entries
         self._bytes = 0
-        self._entries: OrderedDict[ReviewFileKey, bytes] = OrderedDict()
+        self._entries: OrderedDict[ReviewFileKey | ReviewComparisonKey, tuple[bytes, float]] = OrderedDict()
         self._lock = Lock()
 
-    def get(self, key: ReviewFileKey) -> bytes | None:
+    def get(self, key: ReviewFileKey | ReviewComparisonKey) -> bytes | None:
         with self._lock:
-            raw = self._entries.get(key)
-            if raw is not None:
-                self._entries.move_to_end(key)
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return None
+            raw, last_read = entry
+            now = monotonic()
+            if now - last_read >= _FILE_CACHE_IDLE_SECONDS:
+                self._bytes -= len(raw)
+                return None
+            self._entries[key] = (raw, now)
             return raw
 
-    def put(self, key: ReviewFileKey, raw: bytes) -> None:
+    def expire_idle(self) -> None:
+        # Called by the server's accept loop. Skip busy caches until the next sweep.
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            cutoff = monotonic() - _FILE_CACHE_IDLE_SECONDS
+            while self._entries:
+                _, last_read = next(iter(self._entries.values()))
+                if last_read > cutoff:
+                    break
+                _, (raw, _) = self._entries.popitem(last=False)
+                self._bytes -= len(raw)
+        finally:
+            self._lock.release()
+
+    def put(self, key: ReviewFileKey | ReviewComparisonKey, raw: bytes) -> None:
         if len(raw) > self._max_bytes:
             return
         with self._lock:
             previous = self._entries.pop(key, None)
             if previous is not None:
-                self._bytes -= len(previous)
-            self._entries[key] = raw
+                self._bytes -= len(previous[0])
+            self._entries[key] = (raw, monotonic())
             self._bytes += len(raw)
             while self._bytes > self._max_bytes or len(self._entries) > self._max_entries:
-                _, evicted = self._entries.popitem(last=False)
+                _, (evicted, _) = self._entries.popitem(last=False)
                 self._bytes -= len(evicted)
 
 
@@ -339,10 +375,6 @@ def _positive(value: object, message: str) -> int:
     return value
 
 
-def _nonnegative(value: object) -> int:
-    return value if type(value) is int and value >= 0 else 0
-
-
 def _text(value: object, maximum: int) -> str:
     return str(value or "").strip()[:maximum]
 
@@ -401,10 +433,13 @@ def read_review_pull(
                 "full_name": _text(head_repository.get("full_name"), 260),
             },
         },
-        "changed_files": _nonnegative(pull.get("changed_files")),
-        "additions": _nonnegative(pull.get("additions")),
-        "deletions": _nonnegative(pull.get("deletions")),
     }
+    # Missing statistics cannot validate a Git comparison, even when the
+    # actual change touches no lines.
+    for field in ("changed_files", "additions", "deletions"):
+        count = pull.get(field)
+        if type(count) is int and count >= 0:
+            payload[field] = count
     return ReviewPullSource(
         repository=scope.repository,
         pr_number=scope.pr_number,
@@ -697,8 +732,10 @@ def read_review_file_page(
 def read_review_comparison(github: GitHubReadClient, scope: ReviewRunScope) -> ReviewComparison:
     """Resolve the merge base of the stored exact commits without changing base policy authority."""
     repository = urllib.parse.quote(scope.repository, safe="/")
+    # Only the first page includes up to 300 unrelated patches. The comparison
+    # identities are present even if page two has no further commits.
     result = _object(github.request_json(
-        f"/repos/{repository}/compare/{scope.base_sha}...{scope.head_sha}?per_page=1",
+        f"/repos/{repository}/compare/{scope.base_sha}...{scope.head_sha}?per_page=1&page=2",
         max_bytes=2_000_000,
     ), "GitHub returned an invalid comparison")
     base = _object(result.get("base_commit"), "GitHub comparison has no base commit")

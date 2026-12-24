@@ -24,6 +24,7 @@ import review_agent  # noqa: E402
 from review_agent import capacity  # noqa: E402
 from review_agent.review import (  # noqa: E402
     contract as review_contract,
+    diff_cache,
     runs as review_runs,
     source_initialization as review_source_initialization,
     tool_runtime as review_tool_runtime,
@@ -77,6 +78,12 @@ TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
 )
 
 
+def _snapshot(pull: dict[str, object]) -> review_runs.SnapshotResult[dict[str, object]]:
+    return review_runs.SnapshotResult(
+        pull=pull, run=review_runs.ValidatedRun("a" * 40, "b" * 40),
+    )
+
+
 class _FakeRegistry:
     def __init__(self) -> None:
         self.tools: dict[str, dict[str, object]] = {}
@@ -106,7 +113,7 @@ WINDOW = ModelWindow(
 
 class ToolContractTests(unittest.TestCase):
     def setUp(self) -> None:
-        cache_patch = patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache())
+        cache_patch = patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache())
         cache_patch.start()
         self.addCleanup(cache_patch.stop)
         # The execution admitted for the lease these tests' sessions carry.
@@ -399,7 +406,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(review_runs, "load_live_run_state", return_value=replace(
                 state, phase="accepted", file_index=incomplete,
             )),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)) as snapshot,
+            patch.object(review_runs, "load_live_snapshot", return_value=_snapshot(pull)) as snapshot,
             patch.object(review_runs, "advance_live_phase") as advance,
             patch.object(review_runs, "register_live_changed_files", return_value=incomplete) as register,
             patch.object(source_tools, "prepare_graph") as graph,
@@ -412,9 +419,11 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result.changed_files_reported, 2)
         self.assertFalse(result.file_index.registration_complete)
         self.assertEqual(result.subject.run_id, 41)
-        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "collecting_diff"])
+        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
         self.assertTrue(all(call.args[0] is runtime for call in snapshot.call_args_list))
-        advance.assert_called_once_with(runtime, result.subject, "fetching_pr")
+        self.assertEqual([call.args for call in advance.call_args_list], [
+            (runtime, result.subject, "fetching_pr"), (runtime, result.subject, "collecting_diff"),
+        ])
         self.assertEqual(register.call_args.kwargs["files"][0]["path"], "src/app.py")
         self.assertEqual(register.call_args.kwargs["changed_files_reported"], 2)
         graph.assert_not_called()
@@ -440,7 +449,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(review_runs, "load_live_run_state", return_value=replace(
                 state, phase="fetching_pr", file_index=incomplete,
             )),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(review_runs, "load_live_snapshot", return_value=_snapshot(pull)),
             patch.object(source_tools, "mark_run_failed") as failed,
         ):
             result = json.loads(
@@ -536,7 +545,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_snapshot",
-                return_value=SimpleNamespace(pull=pull),
+                return_value=_snapshot(pull),
             ),
             patch.object(
                 review_runs,
@@ -681,7 +690,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_snapshot",
-                return_value=SimpleNamespace(pull=pull),
+                return_value=_snapshot(pull),
             ),
             patch.object(review_runs, "_require_live_scope"),
             patch.object(
@@ -834,7 +843,7 @@ class ToolContractTests(unittest.TestCase):
                 "load_live_run_state",
                 return_value=replace(state, parts=2, file_index=index),
             ),
-            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(review_runs, "load_live_snapshot", return_value=_snapshot(pull)),
             patch.object(
                 review_runs,
                 "load_or_create_live_repository_guidance",
@@ -1031,7 +1040,7 @@ class ToolContractTests(unittest.TestCase):
             )
             with (
                 self.subTest(state=state),
-                patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
+                patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
                 patch.object(
                     source_tools, "gateway_source_session", return_value=source
                 ),
@@ -1098,7 +1107,7 @@ class ToolContractTests(unittest.TestCase):
             index = SimpleNamespace(files=[], index_state=index_state)
             with (
                 self.subTest(index_state=index_state, registered=item is not None),
-                patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
+                patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
                 patch.object(source_tools, "_validate_diff_fill"),
                 patch.object(
                     source_tools,
@@ -1125,13 +1134,14 @@ class ToolContractTests(unittest.TestCase):
                 result = json.loads(
                     source_tools._pr_diff_from_patches(
                         source=source,
+                        pull={"changed_files": 1},
                         repository=self.repository,
                         number=1,
                         run_id=41,
                         path="missing.py",
                         max_chars=10_000,
                         start_char=0,
-                        key=source_tools.DiffSnapshotKey(self.repository, 1, 41, 7, 3, "a" * 40, "b" * 40, 1),
+                        key=diff_cache.DiffSnapshotKey(self.repository, 1, 41, 7, 3, "a" * 40, "b" * 40, 1),
                     )
                 )
 
@@ -1439,6 +1449,8 @@ class ToolContractTests(unittest.TestCase):
         self.assertIn("do not put fingerprints in the visible review body", result["instruction"])
 
     def test_delivery_retries_a_recoverable_changed_path_coverage_gap(self) -> None:
+        key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
+        diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
         runtime = self._runtime()
         source = SimpleNamespace(
             run_id=41,
@@ -1497,6 +1509,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result["changed_paths_registered"], 2)
         self.assertEqual(result["changed_paths_with_complete_diff"], 1)
         self.assertEqual(result["changed_paths_unseen"], 1)
+        self.assertIsNotNone(diff_cache.snapshots.get(key, "patches"))
         self.assertIn("diff_state unseen", result["next_action"])
         self.assertIn("review_agent_pr_files", result["next_action"])
         self.assertIn("review_agent_pr_diff", result["next_action"])
@@ -1522,6 +1535,8 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(deliver_tool._recoverable_diff_gap(coverage), 0)
 
     def test_delivery_publishes_after_one_coverage_recovery_attempt(self) -> None:
+        key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
+        diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
         runtime = self._runtime()
         source = SimpleNamespace(
             run_id=41,
@@ -1594,6 +1609,7 @@ class ToolContractTests(unittest.TestCase):
 
         self.assertEqual(result["stage"], "queued_for_publication")
         self.assertEqual(result["publication_id"], 81)
+        self.assertIsNone(diff_cache.snapshots.get(key, "patches"))
         summarize.assert_not_called()
         prepare.assert_called_once()
         self.assertEqual(prepare.call_args.kwargs["review_job_id"], 7)

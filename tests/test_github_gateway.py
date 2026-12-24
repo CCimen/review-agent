@@ -428,6 +428,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             (0, 500, 79, 25_000), (0, 600, 79, 25_000),
             (0, 600, 32, 61_500), (0, 700, 79, 25_000),
             (100, 200, 79, 25_000), (100, 400, 79, 25_000),
+            (200, 0, 79, 25_000),
         ):
             with self.subTest(first=first, middle=middle, count=count):
                 bodies = ["x" * size] * first + [""] * middle + ["x" * size] * count

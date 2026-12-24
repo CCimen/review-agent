@@ -558,8 +558,12 @@ class GitHubIssueCommentGateway:
         chunks_per_page = page_size // smaller[page_size]
         seen_through = 0
 
-        def fetch(number: int, size: int, *, probe_half: bool = False) -> tuple[list[IssueComment] | None, int]:
-            nonlocal remaining, seen_through, halve_tail
+        # Only the scheduling hint survives a capped response. A first
+        # half that fits lets us start with halves instead of four quarters.
+        half_pages: set[int] = set()
+
+        def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
+            nonlocal remaining, seen_through
             if remaining == 0:
                 raise GitHubPublicationError(
                     "github_comment_scan_budget_too_small", operation="list_issue_comments"
@@ -573,15 +577,15 @@ class GitHubIssueCommentGateway:
                     payload=None,
                     max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
                     operation="list_issue_comments",
-                    probe_half=probe_half,
+                    probe_half=newest_first and size == page_size,
                 )
             except _OversizedCommentPage as exc:
                 if size == 1 or not remaining:
                     raise
                 # Preserve discovery even when the response body was capped.
                 link = exc.link
-                if probe_half:
-                    halve_tail = exc.past_half
+                if exc.past_half:
+                    half_pages.add(number)
                 raw = None
                 oversized = True
             else:
@@ -618,14 +622,7 @@ class GitHubIssueCommentGateway:
             # Each smaller size divides the original window exactly. Read the
             # newest chunk first so a deletion causes overlap instead of a gap.
             available = remaining - reserved
-            small = smaller[size]
-            # A full window needs all its chunks. If quarters cannot fit
-            # alongside the older pages and boundary recheck, try halves.
-            if size == page_size and (
-                halve_tail and number == last
-                or newest_first and number < last and 2 <= available < chunks_per_page
-            ):
-                small = size // 2
+            small = size // 2 if size == page_size and number in half_pages else smaller[size]
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
@@ -640,17 +637,7 @@ class GitHubIssueCommentGateway:
                 if end < first or end > tail:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
                 tail = end
-                if (
-                    newest_first and size == page_size and end > probe_number
-                    and first_page is not None and remaining - reserved == 2
-                ):
-                    # The probe confirmed a fourth quarter. Only two reads
-                    # remain before the older pages and first-page recheck.
-                    # Reread both halves newest first, discarding the probe.
-                    small = size // 2
-                    tail = number * 2
-                    first = tail - 1
-                elif end == probe_number:
+                if end == probe_number:
                     if probe is None:
                         probe = split(end, small, end, reserved + end - first)
                     chunks.append(probe)
@@ -672,7 +659,6 @@ class GitHubIssueCommentGateway:
                 chunks.append(chunk)
             return [item for chunk in reversed(chunks) for item in chunk]
 
-        halve_tail = False
         first_page, last_page = fetch(1, page_size)
         first_page_reads = chunks_per_page if first_page is None else 1
         if newest_first and last_page > 1 and max_pages < 2:
@@ -698,9 +684,8 @@ class GitHubIssueCommentGateway:
             tail = newest_first and page == last_page and page > 1
             boundary_reads = remaining - (page - 2)
             max_tail = boundary_reads - (2 if first_page is None else 1)
-            safe_tail = boundary_reads - first_page_reads
             if tail and max_tail == 2:
-                halve_tail = True
+                half_pages.add(page)
                 items, last = None, last_page
             elif page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page
@@ -712,7 +697,7 @@ class GitHubIssueCommentGateway:
                 # recheck page one after splitting the interior windows.
                 items, last = None, last_page
             else:
-                items, last = fetch(page, page_size, probe_half=tail and safe_tail <= 3 <= max_tail)
+                items, last = fetch(page, page_size)
                 if newest_first and (last < page or last > last_page or items == []):
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             if items is None:

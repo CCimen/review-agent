@@ -175,6 +175,25 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         self.assertEqual(files[0]["context_hash_source"], "blob")
         self.assertEqual(files[0]["context_hash"], f"{0:040x}")
 
+        # Pages without a selected file must still count towards the offset.
+        selected = source_tools.load_changed_files(self._source(master), paths={files[-1]["path"]})
+        self.assertEqual(selected, files[-1:])
+
+    def test_git_selection_keeps_plain_finding_context_and_only_the_suggestion_patch(self):
+        source = self._source([])
+        files = changed_files.enumerate_changed_files(_fake_request(_files(3)), reported=3).files
+        _, plain, suggestion = files
+        selected = source_tools.load_changed_files(
+            source, git_files=files, paths={plain["path"], suggestion["path"]},
+            patch_paths={suggestion["path"]},
+        )
+        self.assertEqual(
+            [(item["path"], item["context_hash"], item["patch"]) for item in selected],
+            [(plain["path"], plain["blob_sha"], None),
+             (suggestion["path"], suggestion["blob_sha"], suggestion["patch"])],
+        )
+        source.client.get_changed_files_page.assert_not_called()
+
     def test_limit_applies_to_whole_git_names_before_selecting_patches(self):
         prefix = ("d" * 199 + "/") * 2 + "x" * 99 + " "
         renamed = {

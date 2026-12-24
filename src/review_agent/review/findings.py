@@ -99,6 +99,13 @@ def _context_hash(changed_file: ChangedFileContext, head_sha: str) -> str:
     return head_sha
 
 
+def validate_finding_count(count: int) -> None:
+    if count > MAX_FINDINGS_PER_REVIEW:
+        raise FindingDomainError(
+            f"findings exceeds operational safety limit of {MAX_FINDINGS_PER_REVIEW}"
+        )
+
+
 def resolve_finding_batch(
     *,
     head_sha: str,
@@ -106,10 +113,7 @@ def resolve_finding_batch(
     changed_files: Sequence[ChangedFileContext],
 ) -> tuple[FindingDefinition, ...]:
     """Apply the recording admission checks to one batch without persisting it."""
-    if len(findings) > MAX_FINDINGS_PER_REVIEW:
-        raise FindingDomainError(
-            f"findings exceeds operational safety limit of {MAX_FINDINGS_PER_REVIEW}"
-        )
+    validate_finding_count(len(findings))
     resolved_head = resolve_context_hash(head_sha)
     changed_by_path = {
         resolve_review_path(item.path): item for item in changed_files

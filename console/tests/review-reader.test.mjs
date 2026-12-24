@@ -921,8 +921,35 @@ test("review progress distinguishes delayed delivery, expired leases and actual 
       { state: "running", phase: "reviewing", coverage: { ...inventory, changed_files_registered: 20000 } },
       /Reviewing code/, /File list unconfirmed/,
     ],
+    [
+      {
+        state: "running",
+        phase: "reviewing",
+        coverage: {
+          ...request.coverage,
+          state: "complete",
+          changed_files_reported: 1,
+          changed_files_registered: 1,
+          changed_paths_with_complete_diff: 1,
+        },
+      },
+      /Reviewing code/, /1 changed file listed\. 1 complete diff available\./,
+    ],
     [{ state: "running", phase: "reviewing", purpose: "documentation" }, /Reviewing documentation/],
-    [{ state: "running", phase: "collecting_diff", coverage: { state: "unknown", changed_files_reported: null } }, /Reading changes/],
+    [
+      {
+        state: "running",
+        phase: "collecting_diff",
+        coverage: {
+          ...inventory,
+          state: "unknown",
+          changed_files_reported: null,
+          changed_files_registered: 0,
+          changed_paths_with_complete_diff: 0,
+        },
+      },
+      /Reading changes/,
+    ],
     [{ state: "publishing", phase: "publishing", next_attempt_at: "2026-09-10T12:00:00Z", publication_failure_code: "github_rate_limited" }, /Publication retry scheduled/],
     [{ state: "stalled", phase: "reviewing" }, /Worker lease expired/],
   ]) {

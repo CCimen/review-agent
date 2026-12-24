@@ -31,7 +31,7 @@ def make_revision(git: str, remote: Path, version: str) -> str:
         if version != "A":
             out.write(b"from refs/heads/main^0\n")
         random_bytes = random.Random(44)
-        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "pack": 3001}
+        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "pack": 3001, "small": 3001}
         for i in range(counts[version]):
             if version in {"blob", "aggregate"}:
                 # Zeroes keep the pack and binary diff small. Distinct lengths
@@ -45,6 +45,9 @@ def make_revision(git: str, remote: Path, version: str) -> str:
                 # Incompressible additions exceed the 24 MiB pack budget.
                 out.write(f"M 100644 inline extra/{i}.bin\ndata 10000\n".encode()
                           + random_bytes.randbytes(10_000) + b"\n")
+                continue
+            if version == "small":
+                out.write(f"M 100644 inline small/{i:04}.txt\ndata 5\n{i:04}\n\n".encode())
                 continue
             # Exercise the inexact rename search up to its configured limit.
             moved = i < 2500
@@ -215,6 +218,17 @@ def check(root: Path) -> None:
             else:
                 raise AssertionError(f"Git {limit} size limit was not enforced")
             head = overflow  # Isolate each limit from the previous additions.
+
+        # Unchanged objects in the oversized parent must not consume the next
+        # comparison's transfer budget.
+        child = make_revision(git, remote, "small")
+        additions = git_changes.parse_changes(
+            gzip.decompress(client.request_large_diff("test/repo", head, child)),
+            reported=3001, additions=3001, deletions=0,
+        )
+        assert [f["path"] for f in additions] == [f"small/{i:04}.txt" for i in range(3001)]
+        assert all(f["status"] == "added" for f in additions)
+        del additions
     except Exception:
         diagnostics = root / "git.err"
         if diagnostics.exists():

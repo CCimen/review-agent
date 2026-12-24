@@ -8,8 +8,8 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ComponentProps, InputHTMLAttributes, ReactNode, RefObject } from "react";
+import { createContext, createRef, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { To } from "react-router-dom";
 import {
   Link,
@@ -33,6 +33,8 @@ export const roleLabels: Record<Account["role"], string> = {
 export const isAdmin = (role: Account["role"]) =>
   role === "owner" || role === "admin";
 
+type DirectoryFocus = { link: string } | "heading" | "other";
+
 interface Scope {
   current: Account;
   allTeamsLabel: string;
@@ -45,6 +47,7 @@ interface Scope {
   teams: TeamPage | undefined;
   key: string;
   directoryKey: string;
+  directoryFocus: RefObject<DirectoryFocus | null>;
   rememberTeam: (id: string) => void;
   returnTeamId: () => string | undefined;
   path: (path: string) => string;
@@ -169,6 +172,9 @@ export function ScopeProvider({
     ? `${isAdmin(current.role) ? account : identity}:${denied}:${state?.directoryEntry ?? historyKey}`
     : null;
   const navigation = useNavigationType();
+  // An account refresh can remount the list during one visit. A new trip
+  // through history starts with the original team again.
+  const directoryFocus = useMemo(() => createRef<DirectoryFocus>(), [entry]);
   const previousDirectory = useRef<string | null>(null);
   const directoryReturns = useRef(new Map<string, string>());
   useLayoutEffect(() => {
@@ -250,6 +256,7 @@ export function ScopeProvider({
         teams: teams.data,
         key,
         directoryKey,
+        directoryFocus,
         // Back can happen before the detail route has even mounted.
         rememberTeam(id) {
           if (!entry) return;

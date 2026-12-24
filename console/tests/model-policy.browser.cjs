@@ -1554,14 +1554,30 @@ async function verify(browser, width) {
   const requestsLink = page.getByRole("row").filter({ has: otherLink }).locator('a[href*="tab=requests"]');
   await click(requestsLink);
   await click(approval);
-  await page.route("**/api/me", r => r.fulfill({ json: { ...owner, access_revision: 2 } }));
-  const approvalAccount = page.waitForResponse("**/api/me");
+  const approvalAccount = Promise.withResolvers();
+  await page.route("**/api/me", r => approvalAccount.promise.then(() =>
+    r.fulfill({ json: { ...owner, access_revision: 2 } })));
+  const checkingApproval = page.waitForRequest("**/api/me");
   await click(approval.nth(1));
-  assert.equal((await (await approvalAccount).json()).access_revision, 2);
+  await checkingApproval;
   await page.getByText("0 pending", { exact: true }).waitFor();
   await page.goBack();
   await otherLink.waitFor();
   assert.equal(await requestsLink.count(), 0);
+  assert(await focused(otherLink));
+  // The new access revision replaces the list after the reader moved on.
+  await page.keyboard.press("Shift+Tab");
+  assert(await focused(teamLink));
+  const refreshedList = page.waitForRequest(directory);
+  approvalAccount.resolve();
+  await refreshedList;
+  await teamLink.waitFor();
+  assert(await focused(teamLink));
+  // A new visit through history still returns to the team that was opened.
+  await page.goForward();
+  await page.getByText("0 pending", { exact: true }).waitFor();
+  await page.goBack();
+  await otherLink.waitFor();
   assert(await focused(otherLink));
 
   // A later poll can remove a link even when Back found fresh data.
@@ -1658,18 +1674,28 @@ async function verify(browser, width) {
   }
   assert(await focused(teamLink));
 
-  async function returnToStaleList() {
+  async function returnToStaleList(remove = teamLink) {
     await page.clock.fastForward(6_000);
     const release = Promise.withResolvers();
-    await page.route(directory, r => release.promise.then(() => r.fulfill({ json: kept })), { times: 1 });
+    const json = remove === teamLink ? kept : { items: [team], total: 1 };
+    await page.route(directory, r => release.promise.then(() => r.fulfill({ json })), { times: 1 });
     await page.goBack();
     await teamLink.waitFor();
     assert(await focused(teamLink));
     return async () => {
       release.resolve();
-      await teamLink.waitFor({ state: "detached" });
+      await remove.waitFor({ state: "detached" });
     };
   }
+  // A refresh removes the newly focused row but retains the original one.
+  await page.goForward();
+  await teamHeading.waitFor();
+  const removeAfterTab = await returnToStaleList(otherLink);
+  await page.keyboard.press("Tab");
+  assert(await focused(otherLink));
+  await removeAfterTab();
+  assert(await focused(teamsHeading));
+
   // Forward and Back revisit the same entry. A refresh must not steal typing.
   await page.goForward();
   await teamHeading.waitFor();
@@ -1695,6 +1721,12 @@ async function verify(browser, width) {
   const removeOnReturn = await returnToStaleList();
   await page.waitForURL("/teams?team_id=1");
   await removeOnReturn();
+  assert(await focused(teamsHeading));
+  await page.goForward();
+  await teamHeading.waitFor();
+  await page.goBack();
+  await page.waitForURL("/teams?team_id=1");
+  await otherLink.waitFor();
   assert(await focused(teamsHeading));
 
   // Losing another membership changes access, not the selected workspace's role.

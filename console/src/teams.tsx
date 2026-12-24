@@ -479,6 +479,14 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   const restored = useRef<typeof location | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const directoryTable = useRef<HTMLTableElement>(null);
+  const visit = scope.directoryFocus;
+  useLayoutEffect(() => () => {
+    // Keep a deliberate focus move across a replacement of this account's list.
+    const active = document.activeElement;
+    if (!active || active === document.body) return;
+    if (active === heading.current) visit.current = "heading";
+    else visit.current = active.id.startsWith("team-link-") ? { link: active.id } : "other";
+  }, [visit]);
   // A later poll can remove the focused row long after Back has settled.
   const trackRow = useCallback((row: HTMLDivElement | null) => {
     if (!row) return;
@@ -640,13 +648,17 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
     if (restored.current === location || query.isPending) return;
     const teamId = scope.returnTeamId();
     if (!teamId) return;
-    // Wait for a cached row to refresh. Forward and Back can revisit this entry.
-    if (query.isSuccess && !query.isFetching) restored.current = location;
+    if (visit.current === "other") return;
+    const target = visit.current === "heading"
+      ? heading.current
+      : document.getElementById(visit.current?.link ?? `team-link-${teamId}`);
+    // Once a row is available, a refresh must not replay this visit's focus.
+    if (target || (query.isSuccess && !query.isFetching)) restored.current = location;
     // Let a user who started searching during a slow return keep the keyboard.
     if (document.activeElement !== document.body && document.activeElement !== heading.current) return;
     // The request link may have disappeared after approval. Prefer the team name.
-    (document.getElementById(`team-link-${teamId}`) ?? heading.current)?.focus();
-  }, [location, query.isPending, query.isSuccess, query.isFetching, scope.returnTeamId]);
+    (target ?? heading.current)?.focus();
+  }, [location, visit, query.isPending, query.isSuccess, query.isFetching, scope.returnTeamId]);
   // The compact layout can move the focused row after the list first renders.
   useLayoutEffect(() => {
     const active = document.activeElement;

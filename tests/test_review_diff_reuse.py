@@ -22,7 +22,9 @@ from review_agent.github.gateway import (  # noqa: E402
 )
 
 
-def mode_change_diff(paths: list[str], *, rename: tuple[str, str] | None = None) -> bytes:
+def mode_change_diff(
+    paths: list[str], *, rename: tuple[str, str] | None = None, edit: tuple[str, str, str] | None = None,
+) -> bytes:
     oid = "1" * 40
     raw = "".join(f":100644 100755 {oid} {oid} M\0{path}\0" for path in paths)
     stats = "".join(f"0\t0\t{path}\0" for path in paths)
@@ -34,6 +36,15 @@ def mode_change_diff(paths: list[str], *, rename: tuple[str, str] | None = None)
         raw += f":100644 100644 {oid} {oid} R100\0{old}\0{new}\0"
         stats += f"0\t0\t\0{old}\0{new}\0"
         blocks += f"diff --git a/{old} b/{new}\nsimilarity index 100%\nrename from {old}\nrename to {new}\n"
+    if edit is not None:
+        path, before, after = edit
+        updated = "2" * 40
+        raw += f":100644 100644 {oid} {updated} M\0{path}\0"
+        stats += f"1\t1\t{path}\0"
+        blocks += (
+            f"diff --git a/{path} b/{path}\nindex {oid}..{updated} 100644\n"
+            f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{before}\n+{after}\n"
+        )
     return gzip.compress((raw + stats + "\0" + blocks).encode())
 
 

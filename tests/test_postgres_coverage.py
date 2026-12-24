@@ -378,23 +378,33 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             patch.object(finding_tools, "postgres_runtime", return_value=self.runtime),
             patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
         ):
-            payload = {"run_id": run_id, "findings": [finding(path="src/3000.py")]}
+            path = "src/3000.py"
+            before, after = "def save(): raise LookupError", "def save(): return None"
+            suggestion = dict(start_line=1, end_line=1, expected_text=after, replacement_text=before)
+            payload = {"run_id": run_id, "findings": [finding(path=path, line=1, suggestion=suggestion)]}
             for count in (None, 0):
                 with self.subTest(changed_files=count):
                     if count is None:
                         del pull["changed_files"]
                     else:
                         pull["changed_files"] = count
-                    diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
+                    diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": path})
                     record = finding_tools.record_review_findings.__wrapped__(payload)
                     for result in (diff, record):
                         self.assertTrue(json.loads(result).get("retryable"), result)
 
-            # A matching count lets the same finding use the Git blob beyond the REST ceiling.
-            pull.update(changed_files=3001, additions=0, deletions=0)
-            source.client.get_large_review_diff.return_value = mode_change_diff([f"src/{i}.py" for i in range(3001)])
+            # The suggestion needs the edited hunk beyond the REST ceiling.
+            pull.update(changed_files=3001, additions=1, deletions=1)
+            source.client.get_large_review_diff.return_value = mode_change_diff(
+                [f"src/{i}.py" for i in range(3000)], edit=(path, before, after),
+            )
+            source.client.get_review_file_page.return_value = SimpleNamespace(
+                state="ok", revision="a" * 40, partial_line=False, complete_lines=1, content=f"1: {after}",
+            )
             result = json.loads(finding_tools.record_review_findings.__wrapped__(payload))
-        self.assertEqual(result["recorded"][0]["context_hash"], "1" * 40)
+        self.assertEqual(result["recorded"][0]["context_hash"], "2" * 40)
+        self.assertEqual(result["recorded"][0]["suggestion_status"], "recorded")
+        self.assertEqual(result["suggestions_recorded"], 1)
         source.client.get_review_diff.assert_not_called()
         source.client.get_changed_files_page.assert_not_called()
 

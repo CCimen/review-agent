@@ -147,9 +147,11 @@ def ensure_repository(
     provider, provider_repository_id, owner, name, full_name = _repository_parts(
         normalized
     )
-    try:
-        with connection.transaction():
-            with connection.cursor(row_factory=class_row(Repository)) as cursor:
+    for attempt in range(2):
+        try:
+            with connection.transaction(), connection.cursor(
+                row_factory=class_row(Repository)
+            ) as cursor:
                 repository = cursor.execute(
                     """
                     INSERT INTO review_agent.repositories (
@@ -176,13 +178,21 @@ def ensure_repository(
                     """,
                     (provider, provider_repository_id, owner, name, full_name),
                 ).fetchone()
-    except errors.UniqueViolation as exc:
-        raise RepositoryNameConflict(
-            f"repository full name is already registered for provider {provider}"
-        ) from exc
+        except errors.UniqueViolation as exc:
+            if exc.diag.constraint_name != "repositories_provider_full_name_ci_idx":
+                raise
+            # Concurrent first inserts for the same identity can collide on
+            # the name index. Retry once after savepoint rollback so the
+            # identity upsert sees the winner under READ COMMITTED.
+            if attempt == 0:
+                continue
+            raise RepositoryNameConflict(
+                f"repository full name is already registered for provider {provider}"
+            ) from exc
+        if repository is not None:
+            return repository
+        break
 
-    if repository is not None:
-        return repository
     with connection.cursor(row_factory=class_row(Repository)) as cursor:
         repository = cursor.execute(
             """

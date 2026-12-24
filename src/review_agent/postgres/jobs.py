@@ -367,6 +367,7 @@ def require_live_lease(
     job_id: int,
     review_run_id: ReviewRunId,
     lease_generation: int,
+    for_update: bool = False,
 ) -> ReviewJob:
     """Validate the worker generation carried by one Hermes tool session."""
     _require_transaction(connection)
@@ -375,6 +376,14 @@ def require_live_lease(
         _integer(review_run_id, field="review_run_id", minimum=1)
     )
     generation = _integer(lease_generation, field="lease_generation", minimum=1)
+    if for_update:
+        # A lock wait can outlast the lease. Sample statement_timestamp() only
+        # after acquiring the job row, while its generation still cannot change.
+        connection.execute(
+            "SELECT id FROM review_agent.review_jobs "
+            "WHERE id = %s AND review_run_id = %s FOR UPDATE",
+            (resolved_job_id, resolved_run_id),
+        )
     with connection.cursor(row_factory=class_row(_ReviewJobRow)) as cursor:
         row = cursor.execute(
             f"""

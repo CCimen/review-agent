@@ -345,6 +345,7 @@ def initialize_review(
         file_index = review_runs.register_live_changed_files(
             runtime,
             subject,
+            lease=source.lease,
             files=cast(list[dict[str, object]], files),
             changed_files_reported=changed_files_reported,
         )

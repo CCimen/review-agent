@@ -435,10 +435,24 @@ def _resolve_changed_file_registration(
     return resolved, resolve_changed_file_count(changed_files_reported)
 
 
+def _lock_live_worker(
+    connection: psycopg.Connection[TupleRow],
+    run_id: ReviewRunId,
+    lease: postgres_jobs.WorkerLeaseSession,
+) -> None:
+    # Keep lifecycle lock order and prevent reassignment until the write commits.
+    postgres_review_runs.lock_run(connection, run_id)
+    postgres_jobs.require_live_lease(
+        connection, review_run_id=run_id, job_id=lease.job_id,
+        lease_generation=lease.lease_generation, for_update=True,
+    )
+
+
 def register_live_changed_files(
     runtime: PostgreSQLRuntime,
     subject: RunSubject,
     *,
+    lease: postgres_jobs.WorkerLeaseSession,
     files: Sequence[Mapping[str, object]],
     changed_files_reported: int,
 ) -> postgres_coverage.FileIndexSummary:
@@ -459,20 +473,20 @@ def register_live_changed_files(
         for item in files
     )
     registration_complete = len(files) >= changed_files_reported
+    resolved, resolved_reported = _resolve_changed_file_registration(
+        resolved_files, changed_files_reported
+    )
+    run_id = ReviewRunId(subject.run_id)
     with runtime.transaction() as connection:
-        resolved, resolved_reported = _resolve_changed_file_registration(
-            resolved_files, changed_files_reported
-        )
+        _lock_live_worker(connection, run_id, lease)
         postgres_coverage.insert_changed_files(
             connection,
-            run_id=ReviewRunId(subject.run_id),
+            run_id=run_id,
             files=resolved,
             changed_files_reported=resolved_reported,
             registration_complete=registration_complete,
         )
-        return postgres_coverage.file_index_summary(
-            connection, run_id=ReviewRunId(subject.run_id)
-        )
+        return postgres_coverage.file_index_summary(connection, run_id=run_id)
 
 
 def summarize_coverage(
@@ -881,23 +895,28 @@ def fail_live_run(
     subject: RunSubject,
     *,
     failure_code: str,
+    lease: postgres_jobs.WorkerLeaseSession,
     findings_count: int | None = None,
     failure_detail: str | None = None,
 ) -> bool:
     try:
         _require_live_scope(runtime, subject)
         with runtime.transaction() as connection:
+            run_id = ReviewRunId(subject.run_id)
+            _lock_live_worker(connection, run_id, lease)
             fail_run_in_transaction(
                 connection,
-                ReviewRunId(subject.run_id),
+                run_id,
                 failure_code=failure_code,
                 findings_count=findings_count,
                 failure_detail=failure_detail,
             )
         return True
-    except ReviewRunTerminal:
-        return False
-    except postgres_review_runs.InvalidReviewTransition:
+    except (
+        ReviewRunTerminal,
+        postgres_jobs.ReviewJobLeaseLost,
+        postgres_review_runs.InvalidReviewTransition,
+    ):
         return False
 
 

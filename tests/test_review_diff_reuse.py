@@ -223,20 +223,27 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.client.get_changed_files_page.assert_not_called()
         self.client.get_review_diff.assert_not_called()
 
-    def parallel_git_reads(self, *, first_error=None, expire_wait=False):
+    def parallel_git_reads(
+        self, *, first_error=None, expire_wait=False, takeover_limit=None, wrong_total=False,
+    ):
         self.pull.update(changed_files=3001, additions=0, deletions=0)
         paths = {f"{i}.py": ("modified", None) for i in range(3001)}
         packed = mode_change_diff(list(paths))
         started = Event()
         pending = Barrier(3, timeout=5)
         released = Event()
+        takeover_done = Event()
+        waiters = Barrier(2, timeout=5)
         checks = {part: [] for part in (1, 2, 3)}
 
-        # Keep the first download open until both other parts are waiting.
+        # Hold the first download until both peers join or start their own fill.
         class JoiningFuture(Future):
             def result(self, timeout=None):
                 if not released.is_set():
                     pending.wait()
+                    # Resume one peer only after the takeover left the cache.
+                    if takeover_limit and waiters.wait() == 1:
+                        assert takeover_done.wait(5)
                 return super().result(0 if expire_wait else timeout)
 
         def download(**kwargs):
@@ -248,6 +255,8 @@ class ReviewDiffReuseTests(unittest.TestCase):
                 released.set()
                 if first_error:
                     raise first_error
+            elif not released.is_set():
+                pending.wait()
             return packed
 
         def session(args, context):
@@ -259,15 +268,22 @@ class ReviewDiffReuseTests(unittest.TestCase):
             checks[part].append(observed_pull is not None)
             if expire_wait and part != 1 and observed_pull is None:
                 pending.wait()
-            if part == 3 and observed_pull is None:
+            if takeover_limit and observed_pull is None:
+                raise tools.RetryableSourceError(retry_at=takeover_limit)
+            if part == 3 and observed_pull is None and not wrong_total:
                 raise tools.SourceLeaseLost("lease lost")
+            if wrong_total and part == 1:
+                return dict(self.pull, additions=1)  # This mode-only diff adds no lines.
             return self.pull
 
         def read(part):
             if part != 1:
                 self.assertTrue(started.wait(5))
             args = {"run_id": 91, "paths": [f"{part}.py"]}
-            return json.loads(tools.pr_diff.__wrapped__(args, review_part=part))
+            result = json.loads(tools.pr_diff.__wrapped__(args, review_part=part))
+            if part != 1:
+                takeover_done.set()
+            return result
 
         self.client.get_large_review_diff.side_effect = download
         self.snapshot.side_effect = validate
@@ -280,8 +296,10 @@ class ReviewDiffReuseTests(unittest.TestCase):
             return (*pool.map(read, checks), checks)
 
     def test_parallel_git_parts_share_one_fill_but_revalidate_each_lease(self) -> None:
-        first, second, lost, checks = self.parallel_git_reads()
+        with patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache(max_bytes=1)):
+            first, second, lost, checks = self.parallel_git_reads()
         self.client.get_large_review_diff.assert_called_once()
+        self.client.get_changed_files_page.assert_not_called()
         self.assertEqual(checks, {part: [True, False] for part in (1, 2, 3)})
         self.assertEqual(first["paths_returned"], ["1.py"])
         self.assertEqual(second["paths_returned"], ["2.py"])
@@ -321,6 +339,27 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.client.get_large_review_diff.assert_called_once()
         self.assertEqual(checks, {part: [True] for part in (1, 2, 3)})
         self.record.assert_not_called()
+
+    def test_takeover_pull_shares_its_retry_time_with_the_other_waiter(self) -> None:
+        until = datetime(2099, 1, 2, tzinfo=timezone.utc)
+        first, second, third, checks = self.parallel_git_reads(
+            first_error=GitHubGatewayRetryable("large_diff_interrupted"), takeover_limit=until,
+        )
+        self.assertTrue(first["retryable"])
+        self.assertEqual(second["retry_at"], until.isoformat())
+        self.assertEqual(third["retry_at"], until.isoformat())
+        self.assertEqual(sum(log.count(False) for log in checks.values()), 1)
+        self.client.get_large_review_diff.assert_called_once()
+        self.record.assert_not_called()
+
+    def test_only_parts_with_matching_line_totals_share_git_reads(self) -> None:
+        first, second, third, _ = self.parallel_git_reads(wrong_total=True)
+        self.assertIn("error", first)
+        self.assertEqual(second.get("paths_returned"), ["2.py"])
+        self.assertEqual(third.get("paths_returned"), ["3.py"])
+        self.assertEqual(self.client.get_large_review_diff.call_count, 2)
+        self.client.get_changed_files_page.assert_not_called()
+        self.assertCountEqual([c.kwargs["part"] for c in self.record.call_args_list], [2, 3])
 
     def test_timeout_checks_the_waiting_lease_without_cancelling_the_loader(self) -> None:
         first, second, lost, _ = self.parallel_git_reads(expire_wait=True)
@@ -488,9 +527,9 @@ class DiffCacheBoundsTests(unittest.TestCase):
         key = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 3001)
         old, new = tools.DiffSnapshot(None), tools.DiffSnapshot(None)
 
-        def finish_old():
+        def finish_old(waited):
             cache.release_run(key.run_id)
-            cached = cache.shared_patches(key, lambda: new, self.fail, timeout=1)
+            cached = cache.shared_patches(key, lambda waited: new, self.fail, timeout=1)
             self.assertIs(cached, new)
             return old
 

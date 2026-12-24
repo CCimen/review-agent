@@ -618,8 +618,10 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
         def recheck() -> JsonObject:
             return _validate_diff_fill(source, key)
 
-        def load_git() -> DiffSnapshot | GitReadFailure | None:
+        def load_git(waited: bool) -> DiffSnapshot | GitReadFailure | None:
             try:
+                if waited:
+                    recheck()
                 files = registered_git_changes(
                     source, postgres_runtime(), reported=key.reported_files, pull=pull, recheck=recheck,
                 )
@@ -633,9 +635,16 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
                 return None
             return DiffSnapshot(domain_diff.prepare_fallback_diff(files), "complete")
 
+        # A parser mismatch is only meaningful for identical provider totals.
+        additions, deletions = pull.get("additions"), pull.get("deletions")
+        shared_key = replace(
+            key, job_id=None, lease_generation=None,
+            additions=additions if type(additions) is int else None,
+            deletions=deletions if type(deletions) is int else None,
+        )
         try:
             shared = cache.shared_patches(
-                replace(key, job_id=None, lease_generation=None), load_git, recheck,
+                shared_key, load_git, recheck,
                 # One Git transfer and one live PR check.
                 timeout=2 * gateway_client.REQUEST_TIMEOUT_SECONDS,
             )

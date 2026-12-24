@@ -36,6 +36,8 @@ class DiffSnapshotKey:
     reported_files: int
     added_path: str = ""
     blob_sha: str = ""
+    additions: int | None = None
+    deletions: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,10 +60,11 @@ class GitReadFailure:
 _GitResult = DiffSnapshot | GitReadFailure | None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _GitFill:
     future: Future[_GitResult]
     expires: float
+    replacement: _GitFill | None = None
 
 
 class ReviewDiffCache:
@@ -122,16 +125,17 @@ class ReviewDiffCache:
         return entry[0]
 
     def shared_patches(
-        self, key: DiffSnapshotKey, load: Callable[[], _GitResult],
+        self, key: DiffSnapshotKey, load: Callable[[bool], _GitResult],
         recheck: Callable[[], object], *, timeout: float,
     ) -> _GitResult:
         """Share a verified Git fill, including snapshots too large for the LRU.
 
-        The loader validates its own lease. Readers that wait must independently
-        revalidate before using the result. None leaves REST to each caller.
+        Pass whether the loader waited so it can recheck its lease before a
+        takeover and share a provider cooldown. Other readers revalidate before
+        using the result. None leaves REST to each caller.
         """
         deadline = time.monotonic() + timeout
-        waited = False
+        previous: _GitFill | None = None
         while True:
             with self._lock:
                 cached = self._lookup(key, "patches")
@@ -139,50 +143,73 @@ class ReviewDiffCache:
                 # Replace a stalled fill only when another caller needs it.
                 # A waiter's own deadline can predate a healthy replacement.
                 now = time.monotonic()
-                if cached is None and (pending is None or now >= pending.expires):
-                    pending = self._pending[key] = _GitFill(Future(), now + timeout)
-                    break
+                if cached is None:
+                    # Peers of an interrupted fill must see the same takeover,
+                    # even if it already returned a cooldown or an uncached diff.
+                    if previous is not None and previous.replacement is not None:
+                        pending = previous.replacement
+                    elif pending is None or now >= pending.expires:
+                        future: Future[_GitResult] = Future()
+                        self._pending[key] = _GitFill(future, now + timeout)
+                        if pending is not None:
+                            pending.replacement = self._pending[key]
+                        if previous is not None:
+                            previous.replacement = self._pending[key]
+                        break
+                    elif previous is not None:
+                        previous.replacement = pending
             if cached is not None:
-                if waited:
+                if previous is not None:
                     recheck()
                 return cached
             assert pending is not None
             try:
-                result = pending.future.result(timeout=max(0.0, deadline - time.monotonic()))
+                until = min(deadline, pending.expires)
+                result = pending.future.result(timeout=max(0.0, until - time.monotonic()))
             except CancelledError:
                 # The loader stopped. One live peer can take over, without
                 # resetting the wait budget or inheriting a lost lease.
                 if time.monotonic() >= deadline:
                     recheck()
                     raise TimeoutError from None
-                waited = True
+                previous = pending
                 continue
             except TimeoutError:
+                # A late joiner may still have time to pick up a replacement.
+                if pending.expires <= time.monotonic() < deadline:
+                    previous = pending
+                    continue
                 recheck()
                 raise
             # A provider cooldown carries no data. Do not query GitHub again.
             if not (isinstance(result, GitReadFailure) and result.retry_at is not None):
                 recheck()
             return result
+        # A stalled loader needs only its own future. Holding its queue entry
+        # would also keep a replacement's uncached snapshot alive.
+        waited = previous is not None
+        del previous, pending
         try:
-            if waited:
-                recheck()
-            result = load()
+            result = load(waited)
             if isinstance(result, DiffSnapshot):
-                self.put(key, "patches", result, pending=pending)
-            pending.future.set_result(result)
+                self.put(key, "patches", result, pending=future)
+            future.set_result(result)
             return result
         finally:
             # Wake waiters even on cancellation. Never pass one lease's error
             # to another, or remove a newer fill started after a release.
             with self._lock:
-                if self._pending.get(key) is pending:
+                if self._owns_fill(key, future):
                     del self._pending[key]
-            pending.future.cancel()
+            future.cancel()
+
+    def _owns_fill(self, key: DiffSnapshotKey, future: Future[_GitResult]) -> bool:
+        current = self._pending.get(key)
+        return current is not None and current.future is future
 
     def put(
         self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"], value: DiffSnapshot,
-        *, pending: _GitFill | None = None,
+        *, pending: Future[_GitResult] | None = None,
     ) -> None:
         # Include key strings, records, and an allowance for the LRU node/tuple.
         overhead = (
@@ -216,7 +243,7 @@ class ReviewDiffCache:
             logger.debug("Diff snapshot exceeds cache budget kind=%s bytes=%s", kind, charge)
             return
         with self._lock:
-            if pending is not None and self._pending.get(key) is not pending:
+            if pending is not None and not self._owns_fill(key, pending):
                 return
             previous = self._entries.pop(cache_key, None)
             if previous is not None:

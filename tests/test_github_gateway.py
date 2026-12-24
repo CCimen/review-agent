@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email.message
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -11,6 +12,7 @@ from contextlib import nullcontext
 from pathlib import Path
 import sys
 from types import SimpleNamespace
+from threading import Barrier
 from typing import cast
 import unittest
 import urllib.error
@@ -148,7 +150,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertEqual(result, ReviewComparison("b" * 40, "a" * 40, "c" * 40))
         self.assertEqual(ReviewComparison.from_mapping(result.to_mapping()), result)
         github.request_json.assert_called_once_with(
-            f"/repos/CCimen/review-agent/compare/{'b' * 40}...{'a' * 40}?per_page=1",
+            f"/repos/CCimen/review-agent/compare/{'b' * 40}...{'a' * 40}?per_page=1&page=2",
             max_bytes=2_000_000,
         )
         github.request_json.return_value["base_commit"]["sha"] = "d" * 40
@@ -1301,6 +1303,63 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         ):
             disabled.embed_code_graph(identity, request)
         provider.assert_not_called()
+
+    def test_concurrent_large_diffs_share_one_fetch_but_recheck_authority(self) -> None:
+        scope = self._scope()
+        scope.run.purpose = ReviewPurpose.CODE
+        misses = Barrier(3, timeout=5)
+
+        def response(path: str, *, max_bytes: int) -> dict[str, object]:
+            if "/pulls/" in path:
+                # All three calls must miss the cache before a download can finish.
+                misses.wait()
+                return {**self._pull_payload(), "changed_files": 3001}
+            return {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
+
+        github = Mock()
+        github.request_json.side_effect = response
+        github.request_large_diff.return_value = b"snapshot"
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest.from_mapping(
+            {"operation": "large_diff", "run_id": 51, "job_id": 61, "lease_generation": 7}
+        )
+        with patch.object(service, "_require_source_authority", return_value=scope) as authority:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                requests = [replace(request, job_id=job) for job in (61, 62, 63)]
+                results = list(pool.map(service.read_review_source, requests))
+            self.assertEqual(results, [b"snapshot"] * 3)
+
+            authority.side_effect = (
+                GitHubGatewayRejected("review_job_lease_lost"),
+                scope, GitHubGatewayRejected("repository_not_authorized"),
+            )
+            for reason in ("review_job_lease_lost", "repository_not_authorized"):
+                with self.assertRaisesRegex(GitHubGatewayRejected, reason):
+                    service.read_review_source(request)
+            authority.side_effect = None
+            self.assertEqual(service.read_review_source(request), b"snapshot")
+        github.request_large_diff.assert_called_once_with(scope.repository, "c" * 40, scope.head_sha)
+
+    def test_interrupted_download_does_not_poison_a_retry(self) -> None:
+        scope = self._scope()
+        scope.run.purpose = ReviewPurpose.CODE
+        github = Mock()
+        pull = {**self._pull_payload(), "changed_files": 3001}
+        comparison = {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
+        github.request_json.side_effect = [pull, comparison, pull, comparison]
+        github.request_large_diff.side_effect = [TimeoutError(), b"snapshot"]
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest.from_mapping(
+            {"operation": "large_diff", "run_id": 51, "job_id": 61, "lease_generation": 7}
+        )
+        with patch.object(service, "_require_source_authority", return_value=scope):
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
+                service.read_review_source(request)
+            self.assertEqual(service.read_review_source(request), b"snapshot")
 
     def test_cached_file_reads_still_check_authority_and_tokens(self) -> None:
         github = Mock()

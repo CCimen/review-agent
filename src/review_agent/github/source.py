@@ -108,6 +108,15 @@ class ReviewFileKey:
     path: str
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewComparisonKey:
+    run_id: int
+    provider_repository_id: int
+    repository: str
+    base_sha: str
+    head_sha: str
+
+
 class ReviewFileCache:
     """Process-local immutable bytes shared by concurrent gateway requests.
 
@@ -124,17 +133,17 @@ class ReviewFileCache:
         self._max_bytes = max_bytes
         self._max_entries = max_entries
         self._bytes = 0
-        self._entries: OrderedDict[ReviewFileKey, bytes] = OrderedDict()
+        self._entries: OrderedDict[ReviewFileKey | ReviewComparisonKey, bytes] = OrderedDict()
         self._lock = Lock()
 
-    def get(self, key: ReviewFileKey) -> bytes | None:
+    def get(self, key: ReviewFileKey | ReviewComparisonKey) -> bytes | None:
         with self._lock:
             raw = self._entries.get(key)
             if raw is not None:
                 self._entries.move_to_end(key)
             return raw
 
-    def put(self, key: ReviewFileKey, raw: bytes) -> None:
+    def put(self, key: ReviewFileKey | ReviewComparisonKey, raw: bytes) -> None:
         if len(raw) > self._max_bytes:
             return
         with self._lock:
@@ -697,8 +706,10 @@ def read_review_file_page(
 def read_review_comparison(github: GitHubReadClient, scope: ReviewRunScope) -> ReviewComparison:
     """Resolve the merge base of the stored exact commits without changing base policy authority."""
     repository = urllib.parse.quote(scope.repository, safe="/")
+    # Only the first page includes up to 300 unrelated patches. The comparison
+    # identities are present even if page two has no further commits.
     result = _object(github.request_json(
-        f"/repos/{repository}/compare/{scope.base_sha}...{scope.head_sha}?per_page=1",
+        f"/repos/{repository}/compare/{scope.base_sha}...{scope.head_sha}?per_page=1&page=2",
         max_bytes=2_000_000,
     ), "GitHub returned an invalid comparison")
     base = _object(result.get("base_commit"), "GitHub comparison has no base commit")

@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import IO, Literal, cast
 
+from . import git_snapshot
 from ..https import SameOriginHttpsRedirectHandler, credentialed_https_origin
 
 
@@ -205,6 +206,9 @@ class GitHubReadClient:
         return self._request(
             endpoint, accept=accept, max_bytes=max_bytes, opener=self._opener
         )
+
+    def request_large_diff(self, repository: str, comparison: str, head: str) -> bytes:
+        return git_snapshot.fetch_snapshot(repository, comparison, head, self._token)
 
     def request_archive(self, repository: str, commit_sha: str, *, max_bytes: int) -> bytes:
         """Read a bounded tar archive for a caller-authorized immutable commit."""

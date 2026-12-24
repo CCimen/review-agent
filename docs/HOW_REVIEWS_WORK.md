@@ -127,6 +127,13 @@ in Review Agent reranks findings or context.
 
 ## 5. Large pull requests
 
+For changes beyond GitHub's 3,000-file list, the App gateway can obtain the
+diff directly from Git for up to 20,000 files. It compares the pull request's
+merge base to the reviewed head, including moves with edits. If the
+[comparison limits](./OPERATIONS.md#temporary-git-comparisons) prevent a full
+inventory, the review reports the gap. Getting the inventory alone gives no
+credit for reading a diff.
+
 Diffs are paged, so a single large file does not block the review. Code splits
 the review when the changed files, not counting any file whose own diff is
 larger than the largest part, are together larger than that part

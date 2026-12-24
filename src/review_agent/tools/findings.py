@@ -16,7 +16,7 @@ from ..domain.review import ReviewRunId
 from ..github.gateway import GitHubGatewayError
 from ..postgres import findings as postgres_findings, jobs as postgres_jobs
 from ..postgres.runtime import PostgreSQLRuntimeError
-from ..review.source_initialization import load_changed_files
+from ..review.source_initialization import load_changed_files, registered_git_changes
 from ..review.tool_runtime import (
     JsonObject,
     ReviewRunTerminal,
@@ -112,7 +112,13 @@ def record_review_findings(args: dict[str, Any], **context: Any) -> str:
                 path = candidate.get("path")
                 if isinstance(path, str) and candidate.get("suggestion") is not None:
                     patch_paths.add(path)
-        files = load_changed_files(source, patch_paths=patch_paths) if findings else []
+        files = load_changed_files(
+            source,
+            patch_paths=patch_paths,
+            git_files=registered_git_changes(
+                source, postgres_runtime(), reported=int(pull.get("changed_files") or 0),
+            ),
+        ) if findings else []
         changed_by_path = {str(item.get("path", "")): item for item in files}
         finding_objects: list[JsonObject] = []
         for raw_finding in findings:

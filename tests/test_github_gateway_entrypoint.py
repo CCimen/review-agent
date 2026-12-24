@@ -92,6 +92,8 @@ class _Gateway:
             raise self.failure
         if request.operation == "archive":
             return b"bounded archive bytes"
+        if request.operation == "large_diff":
+            return b"bounded comparison bytes"
         return ReviewPullSource(
             repository="CCimen/review-agent",
             pr_number=42,
@@ -279,16 +281,25 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.assertEqual(self.gateway.calls, [])
         raised.exception.close()
 
-    def test_archive_bytes_round_trip_and_concurrency_slot_is_released(self) -> None:
+    def test_bulk_transfers_are_exclusive_with_archives_but_leave_room_for_pull_reads(self) -> None:
         client = ReviewGitHubGatewayClient(self.base_url)
         identity = GraphIdentity(51, 61, 7)
         self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
-        self.assertTrue(self.server.acquire_archive_slot())
+        def comparison() -> bytes:
+            return client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
+
+        self.assertEqual(comparison(), b"bounded comparison bytes")
+        slot = self.server.acquire_transfer(archive=False)
+        self.assertTrue(slot)
         try:
             with self.assertRaises(GitHubGatewayRetryable):
                 client.get_code_graph_archive(identity)
+            with self.assertRaises(GitHubGatewayRetryable):
+                comparison()
+            pull = client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
+            self.assertEqual(pull.repository, "CCimen/review-agent")
         finally:
-            self.server.release_archive_slot()
+            self.server.release_transfer(slot)
         self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
 
     def test_source_route_accepts_only_run_and_worker_lease_identity(self) -> None:

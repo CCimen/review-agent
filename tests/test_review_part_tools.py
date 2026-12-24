@@ -29,6 +29,7 @@ from review_agent.tools import (  # noqa: E402
 )
 from review_agent.domain.model_execution import ModelWindow  # noqa: E402
 from review_agent.domain.review import resolve_review_subject  # noqa: E402
+from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
 from review_agent.github.source import ReviewSourceBytes  # noqa: E402
 from review_agent.postgres.coverage import FileIndexSummary  # noqa: E402
 
@@ -274,6 +275,45 @@ class ReviewPartToolTests(unittest.TestCase):
             [call.kwargs["phase"] for call in snapshot.call_args_list],
             ["accepted", "collecting_diff"],
         )
+
+    def test_only_unsupported_git_comparisons_can_fall_back_before_registration(self) -> None:
+        client = Mock()
+        session = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        pull = dict(PULL, changed_files=3001, additions=1, deletions=0)
+        client.get_large_review_diff.side_effect = [
+            GitHubGatewayRetryable("large_diff_interrupted"),
+            b"\x1f\x8b",
+            GitHubGatewayRejected("large_diff_unavailable"),
+            GitHubGatewayRejected("large_diff_unavailable"),
+        ]
+        client.get_changed_files_page.return_value = ReviewSourceBytes("ok", b"[]", False, {})
+        state = unregistered_state()
+        with (
+            patch.object(review_runs, "load_live_run_state", return_value=state),
+            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)) as snapshot,
+            patch.object(review_runs, "advance_live_phase"),
+            patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
+        ):
+            def initialize() -> None:
+                review_source_initialization.initialize_review(
+                    session, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+                )
+
+            for _ in range(2):
+                with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                    initialize()
+                register.assert_not_called()
+                client.get_changed_files_page.assert_not_called()
+            initialize()
+            self.assertEqual(register.call_args.kwargs["changed_files_reported"], 3001)
+            self.assertEqual(register.call_args.kwargs["files"], [])
+            # Metadata changed during the next download. No fallback or registration.
+            snapshot.side_effect = [SimpleNamespace(pull=pull), SimpleNamespace(pull=dict(pull, additions=2))]
+            with self.assertRaises(review_tool_runtime.RetryableSourceError):
+                initialize()
+            self.assertEqual(client.get_large_review_diff.call_count, 4)
+            client.get_changed_files_page.assert_called_once()
+            register.assert_called_once()
 
     def test_resuming_collection_retries_short_inventories_but_not_the_api_limit(self) -> None:
         initial = unregistered_state()

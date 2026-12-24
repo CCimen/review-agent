@@ -1,8 +1,8 @@
 """Bounded diff snapshots for one tool process, never a source of authority.
 
 Callers validate current access, lease, and PR revisions before every lookup and
-again after a fill. Restarting the process or changing the lease simply reloads
-the source. Coverage and review completion remain owned by the application.
+again after a fill. Only a complete, verified Git inventory can share its
+immutable text across leases of the same run. The application owns coverage.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ class DiffSnapshotKey:
     repository: str
     pr_number: int
     run_id: int
-    job_id: int
-    lease_generation: int
+    job_id: int | None
+    lease_generation: int | None
     base_sha: str
     head_sha: str
     reported_files: int

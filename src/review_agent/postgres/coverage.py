@@ -534,6 +534,22 @@ def insert_changed_files(
     )
 
 
+def registered_inventory(
+    connection: psycopg.Connection[TupleRow], *, run_id: ReviewRunId
+) -> dict[str, tuple[str, str | None]]:
+    """Compare a reconstructed snapshot with the original paths and rename pairs."""
+    _require_transaction(connection)
+    _run_identity(connection, run_id=run_id, active=True)
+    rows = connection.execute(
+        """
+        SELECT path, change_status, previous_path
+        FROM review_agent.review_run_files WHERE review_run_id = %s AND is_changed_path
+        """,
+        (run_id,),
+    ).fetchall()
+    return {str(path): (str(status), previous) for path, status, previous in rows}
+
+
 def changed_paths(
     connection: psycopg.Connection[TupleRow], *, run_id: ReviewRunId
 ) -> tuple[str, ...]:

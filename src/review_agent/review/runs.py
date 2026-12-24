@@ -130,6 +130,7 @@ class LiveRunState:
     resolved_config: ResolvedConfig
     # Review parts planned for this run; zero for a review that was not split.
     parts: int = 0
+    purpose: ReviewPurpose = ReviewPurpose.CODE
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,6 +531,7 @@ def load_live_run_state(
         file_index=file_index,
         resolved_config=scope.resolved_config,
         parts=parts,
+        purpose=scope.run.purpose,
     )
 
 

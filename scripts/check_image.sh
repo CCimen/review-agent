@@ -37,6 +37,16 @@ for pins in ("/opt/review-agent-requirements.txt", "/opt/review-agent-hermes-req
             assert installed in requirement.specifier, f"{requirement}: installed {installed}"
 '
 
+# Exercise the installed Git transport with the gateway's limits. The extra
+# mount is only the offline upstream and its executable URL redirect.
+docker run --rm --network none --user 10000:10000 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --memory 256m --cpus 0.25 --pids-limit 64 \
+    --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+    --tmpfs /fixture:rw,nosuid,nodev,exec,size=48m,uid=10000,gid=10000 \
+    --env FIXTURE_DIR=/fixture \
+    --mount "type=bind,source=$ROOT/tests/check_git_snapshot.py,target=/check_git_snapshot.py,readonly" \
+    --entrypoint /opt/hermes/.venv/bin/python "$image" /check_git_snapshot.py
+
 # The graph service starts the indexer as a child in the graph environment. Go
 # through the service's own launch, so its interpreter, restricted environment
 # and argv are the ones under test, with the constraints of compose.code-graph.yaml.

@@ -30,6 +30,7 @@ from ..review.source_initialization import (
     enumerate_changed_file_index as _enumerate_changed_file_index,
     initialize_review,
     load_changed_files,
+    registered_git_changes,
 )
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.runtime import PostgreSQLRuntimeError
@@ -598,9 +599,25 @@ _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_autho
 
 
 def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey) -> DiffSnapshot:
+    # pr_diff already checked this lease, repository and both revisions. Only
+    # a verified Git inventory can exceed the REST limit. Share its immutable
+    # blocks across parts, never their per-lease exposure or coverage.
+    shared = (
+        replace(key, job_id=None, lease_generation=None)
+        if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT else None
+    )
+    if shared is not None and (cached := _diff_cache.get(shared, "patches")) is not None:
+        return cached
     snapshot = _diff_cache.get(key, "patches")
     if snapshot is None:
-        index = _enumerate_changed_file_index(source, reported=key.reported_files)
+        git_files = (
+            registered_git_changes(source, postgres_runtime(), reported=key.reported_files)
+            if shared is not None else None
+        )
+        index = (
+            changed_files.ChangedFileIndex(git_files, "complete", key.reported_files, len(git_files))
+            if git_files is not None else _enumerate_changed_file_index(source, reported=key.reported_files)
+        )
         # Keep recoverable paths out of the unavailable set. A batch then asks
         # for an exact read, without making unrelated requests on this fill.
         added = {
@@ -615,7 +632,7 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey) -> DiffS
         snapshot = DiffSnapshot(diff, index.index_state, added)
         _validate_diff_fill(source, key)
         if index.index_state != "incomplete":
-            _diff_cache.put(key, "patches", snapshot)
+            _diff_cache.put(shared if shared is not None and git_files is not None else key, "patches", snapshot)
     return snapshot
 
 
@@ -920,7 +937,10 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             base_sha=pull_base_sha(pull), head_sha=pull_head_sha(pull),
             reported_files=max(parse_int(pull.get("changed_files")), 0),
         )
-        snapshot = _diff_cache.get(key, "rendered")
+        snapshot = (
+            DiffSnapshot(None) if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT
+            else _diff_cache.get(key, "rendered")
+        )
         if snapshot is None:
             try:
                 source_diff = source.client.get_review_diff(

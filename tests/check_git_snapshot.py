@@ -1,0 +1,159 @@
+"""Offline image check for the installed gateway's isolated Git process."""
+
+import gzip
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
+from pathlib import Path
+import random
+import shutil
+import ssl
+import subprocess
+import threading
+import tempfile
+import time
+
+from review_agent.cli import github_gateway  # noqa: F401 - include the service's normal imports
+from review_agent.github import git_snapshot
+
+
+def make_revision(git: str, remote: Path, version: str) -> str:
+    with subprocess.Popen(
+        [git, "-C", remote, "fast-import", "--quiet"], stdin=subprocess.PIPE
+    ) as proc:
+        assert proc.stdin
+        out = proc.stdin
+        out.write(b"commit refs/heads/main\ncommitter Fixture <ci@example.test> 1712345671 +0000\ndata 3\nrun\n")
+        if version != "A":
+            out.write(b"from refs/heads/main^0\n")
+        random_bytes = random.Random(44)
+        for i in range(3001 if version == "C" else 20_000):
+            if version == "C":
+                # Incompressible additions exceed the 24 MiB pack budget.
+                out.write(f"M 100644 inline extra/{i}.bin\ndata 10000\n".encode()
+                          + random_bytes.randbytes(10_000) + b"\n")
+                continue
+            # Exercise the inexact rename search up to its configured limit.
+            moved = i < 2500
+            name = f"src/{i:05}.txt"
+            if moved and version == "B":
+                out.write(f"D {name}\n".encode())
+                name = f"new/renamed_{i:05}.txt"
+            data = "".join(
+                f"{'A' if moved and j else version} {i:05} {j:02}\n" for j in range(25)
+            ).encode()
+            out.write(f"M 100644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n")
+        out.write(b"done\n")
+        out.close()
+        assert proc.wait(timeout=60) == 0
+    return subprocess.check_output([git, "-C", remote, "rev-parse", "refs/heads/main"], text=True).strip()
+
+
+def upstream(root: Path, git: str) -> HTTPServer:
+    """A loopback HTTPS remote in the network-disabled test container."""
+    cert, key = root / "localhost.crt", root / "localhost.key"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+        "-out", cert, "-keyout", key,
+    ], check=True, stderr=subprocess.DEVNULL)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    key.unlink()
+
+    class UploadPack(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path, _, query = self.path.partition("?")
+            if path not in {"/upstream/info/refs", "/upstream/git-upload-pack"}:
+                self.send_error(404)
+                return
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            with subprocess.Popen(
+                [git, "http-backend"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                env={
+                    "PATH": os.environ["PATH"], "GIT_PROJECT_ROOT": str(root), "GIT_HTTP_EXPORT_ALL": "1",
+                    "REQUEST_METHOD": self.command, "PATH_INFO": path, "QUERY_STRING": query,
+                    "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body)),
+                    "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+                    "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                },
+            ) as response:
+                assert response.stdin and response.stdout
+                response.stdin.write(body)
+                response.stdin.close()
+                self.send_response_only(200)
+                self.flush_headers()
+                try:
+                    shutil.copyfileobj(response.stdout, self.wfile)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                    # An oversized pack is cut off while Git is still sending.
+                    response.stdout.close()
+                    return
+                assert response.wait(timeout=30) == 0
+
+        do_POST = do_GET
+
+    server = HTTPServer(("127.0.0.1", 0), UploadPack)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def check(root: Path) -> None:
+    git = shutil.which("git")
+    assert git
+    helpers = Path(subprocess.check_output([git, "--exec-path"], text=True).strip())
+    assert os.access(helpers / "git-remote-https", os.X_OK)
+    remote = root / "upstream"
+    subprocess.run([git, "init", "--bare", "--quiet", "--object-format=sha1", remote], check=True)
+    for option in ("allowFilter", "allowAnySHA1InWant"):
+        subprocess.run([git, "-C", remote, "config", f"uploadpack.{option}", "true"], check=True)
+    base = make_revision(git, remote, "A")
+    head = make_revision(git, remote, "B")
+
+    server = upstream(root, git)
+    url = f"https://127.0.0.1:{server.server_port}/upstream"
+    # The child has no test-URL option. Redirect only this fixture URL, with
+    # TLS verification against the disposable server certificate.
+    wrapper = root / "git"
+    wrapper.write_text(
+        f'#!/bin/sh\nexec "{git}" -c "http.sslCAInfo={root}/localhost.crt" '
+        f'-c "url.{url}.insteadOf=https://github.com/test/repo.git" "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
+    scratch = Path(tempfile.gettempdir())
+    before = set(scratch.glob("review-git-*"))
+    start = time.monotonic()
+    # Account for a full 4 MiB file cache and 12 MiB of comparisons.
+    retained = bytearray(16 * 1024**2)
+    try:
+        packed = git_snapshot.fetch_snapshot("test/repo", base, head, "")
+        elapsed = time.monotonic() - start
+        overflow = make_revision(git, remote, "C")
+        try:
+            git_snapshot.fetch_snapshot("test/repo", head, overflow, "")
+        except git_snapshot.SnapshotUnavailable:
+            pass
+        else:
+            raise AssertionError("Oversized Git pack accepted")
+    finally:
+        server.shutdown()
+        server.server_close()
+    del retained
+    events = Path("/sys/fs/cgroup/memory.events")
+    if events.exists():
+        assert "oom_kill 0" in events.read_text().splitlines()
+        peak = events.with_name("memory.peak")
+        if peak.exists():
+            print("Peak cgroup bytes:", peak.read_text().strip())
+    assert set(scratch.glob("review-git-*")) == before
+    raw = gzip.decompress(packed)
+    assert raw.count(b"\ndiff --git ") == 19_999
+    assert raw.count(b"\nrename to new/renamed_") == 2500
+    assert raw.endswith(b"+B 19999 24\n")
+    print(f"Git fixture: {elapsed:.2f}s, {len(packed)} compressed, {len(raw)} bytes, overflow rejected")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=os.environ.get("FIXTURE_DIR")) as folder:
+        check(Path(folder).resolve())

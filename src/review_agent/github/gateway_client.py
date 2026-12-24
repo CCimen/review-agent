@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 
 from .. import capacity
-from . import changed_files
+from . import changed_files, git_snapshot
 from ..domain.review import ReviewPurpose
 from ..code_graph.contract import (
     ARCHIVE_MAX_BYTES,
@@ -296,6 +296,17 @@ class ReviewGitHubGatewayClient:
             {**identity.to_mapping(), "operation": "archive"},
             headers={"Content-Type": "application/json", "Accept": "application/gzip"},
             max_response_bytes=ARCHIVE_MAX_BYTES,
+        )
+
+    def get_large_review_diff(
+        self, *, run_id: int, job_id: int, lease_generation: int,
+    ) -> bytes:
+        return self._request_bytes(
+            "POST", READ_REVIEW_SOURCE_PATH,
+            {"operation": "large_diff", "run_id": run_id, "job_id": job_id,
+             "lease_generation": lease_generation},
+            headers={"Content-Type": "application/json", "Accept": "application/gzip"},
+            max_response_bytes=git_snapshot.MAX_COMPRESSED,
         )
 
     def get_changed_files_page(

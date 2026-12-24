@@ -1158,7 +1158,6 @@ test("navigation keeps team and reporting period while leaving page filters loca
     ["/history?start=a&end=b", "?days=90", { start: "a", end: "b" }],
     ["/history?purpose=", "?purpose=documentation&team_id=12&days=7", { team_id: "12", days: "7" }],
     ["/history", "?purpose=documentation", { purpose: "documentation" }],
-    ["/repositories?team_id=", "?team_id=12&days=7&purpose=code", { days: "7", purpose: "code" }],
   ]) {
     const { search } = contextualTo(target, current);
     assert.deepEqual(Object.fromEntries(new URLSearchParams(search)), expected);
@@ -1167,6 +1166,25 @@ test("navigation keeps team and reporting period while leaving page filters loca
     contextualTo("https://github.com/example/repository", "?team_id=12"),
     "https://github.com/example/repository",
   );
+});
+
+test("assignment links leave an empty team scope but keep period and purpose", async () => {
+  const { TeamsPage, TeamDetail } = await server.ssrLoadModule("/src/teams.tsx");
+  const team = { id: 12, name: "Platform", repository_count: 0 };
+  const scope = "test-account:owner:0:12:";
+  const cache = [
+    [["team", "12", "test-account:owner:0"], team],
+    [["teams", "list", "", "0", "scoped", scope], { items: [team], total: 1 }],
+    [["team-repositories", 12, 0, "scoped", scope], { items: [] }],
+  ];
+  for (const [page, path, label] of [
+    [TeamsPage, "/teams", "Assign repositories"],
+    [TeamDetail, "/teams/12", "Assign a repository"],
+  ]) {
+    const html = renderConsolePage(createElement(page), cache, `${path}?team_id=12&days=7&purpose=code`);
+    const link = elements(html, "a").find((a) => textContent(a) === label);
+    assert.match(link ?? "", /href="\/repositories\?days=7&amp;purpose=code"/, label);
+  }
 });
 
 test("daily statistics label UTC publication days and exclude the ending midnight", async () => {

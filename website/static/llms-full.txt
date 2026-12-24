@@ -2731,8 +2731,13 @@ account and its current permissions. Exports return `X-Audit-Count` and
 Settings starts from the deployment's environment values. Each save creates an
 immutable PostgreSQL revision with actor and reason, and the latest revision
 then owns those values. A concurrent edit returns a conflict and keeps your
-draft. **Restore to editor** loads an older revision; saving it creates a new
-one. Advanced scheduling, recovery, delivery and request bounds are under
+draft. In **Settings history**, compare a revision to the latest saved values
+and any unsaved edits. **Cancel** keeps your draft. **Load into editor** or
+**Replace draft** loads the selected values locally. If a newer revision
+arrives during comparison, close it and compare again. Use **Review changes
+before saving** to check the edited values. Saving creates a new revision.
+
+Advanced scheduling, recovery, delivery and request bounds are under
 **Advanced operational settings**.
 
 The model is an exact name. The field suggests the models Hermes lists for the

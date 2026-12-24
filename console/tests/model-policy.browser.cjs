@@ -483,14 +483,27 @@ async function verify(browser, width) {
       // Another owner saved while we were typing 1000 through the current value, 100.
       await jobs.fill("");
       await jobs.pressSequentially("100");
+      const previous = { id: 2, reason: "Previous limits", actor: "owner",
+        settings: { ...settingsPage.settings }, created_at: new Date().toISOString() };
       settingsPage.settings.active_job_limit = 200;
       settingsPage.revision++;
-      settingsPage.history = [{ id: 3, reason: "Changed by another owner", created_at: new Date().toISOString() }];
+      settingsPage.history = [{ ...previous, id: 3, settings: settingsPage.settings,
+        reason: "Changed by another owner" }, previous];
       refreshSettings.resolve();
       await page.getByText("Changed by another owner").waitFor();
       assert.equal(await jobs.inputValue(), "100");
-      assert(await page.getByText("Revision 2", { exact: true }).isVisible());
+      assert(await page.locator("form").getByText("Revision 2", { exact: true }).isVisible());
       await jobs.press("0");
+      const compare = btn("Compare revision 2");
+      const comparison = page.getByRole("dialog", { name: "Compare revision 2" });
+      await click(compare);
+      await comparison.getByText("1000", { exact: true }).waitFor();
+      await comparison.getByText("200", { exact: true }).waitFor();
+      await comparison.getByText("100", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await comparison.waitFor({ state: "hidden" });
+      if (!touch) await compare.and(page.locator(":focus")).waitFor();
+      assert.equal(await jobs.inputValue(), "1000");
       await click(submit);
       await btn("Discard and reload").waitFor();
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 1000, 2]]);
@@ -517,6 +530,17 @@ async function verify(browser, width) {
       await click(btn("Discard and leave"));
       await page.waitForURL(/\/users/);
       assert.equal(writes.length, 0);
+
+      await page.goto("/settings");
+      await jobs.fill("350");
+      await click(compare);
+      await click(comparison.getByRole("button", { name: "Replace draft" }));
+      await page.getByText(/Revision 2 loaded/).waitFor();
+      assert.equal(await jobs.inputValue(), "100");
+      assert.equal(writes.length, 0);
+      await click(submit);
+      await page.getByText("Review settings saved.").waitFor();
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 100, 3]]);
     } else {
       const allowed_routes = [{ provider: "anthropic", model: "replacement", reasoning_efforts: ["high"] }];
       const keep = btn("Keep my changes");

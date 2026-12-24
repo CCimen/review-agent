@@ -194,7 +194,6 @@ Temporary npm overrides belong to the manifest that consumes them:
 | Manifest | Override | Reason and removal condition |
 | --- | --- | --- |
 | `console/package.json` | `js-yaml` 4.3.2 | Fix [CVE-2026-84375](https://github.com/advisories/GHSA-2883-xcg3-v3hh) in the Swagger UI parser and OpenAPI generator. Remove when the parent packages resolve a patched parser without the override; rebuild and check the API reference. |
-| `console/package.json` | `minimatch` 11.0.9 for `@swagger-api/apidom-reference` | Use the [patched glob matcher](https://github.com/advisories/GHSA-g3hv-75wg-m249) for Swagger URI strategies. Remove once ApiDOM accepts a fixed version. |
 
 Recheck overrides when updating a parent dependency; a forced older major can
 break a newer parent. Regenerate the lockfile, run the affected build, and scan

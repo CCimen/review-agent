@@ -661,6 +661,7 @@ class GitHubIssueCommentGateway:
 
         first_page, last_page = fetch(1, page_size)
         first_page_reads = chunks_per_page if first_page is None else 1
+        first_minimum = 2 if 1 in half_pages else first_page_reads
         if newest_first and last_page > 1 and max_pages < 2:
             raise GitHubPublicationError("github_comment_scan_budget_too_small")
         lowest = 1
@@ -679,12 +680,13 @@ class GitHubIssueCommentGateway:
             # can otherwise hide the comment that moved from page two to one.
             # A split scan must fit the recheck in the original request budget.
             recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
-            # Reserve one read per interior page. An oversized first page
-            # needs at least two halves, preferably all four quarters.
+            # A capped first page needs four quarters or, with the hint,
+            # two halves. Even then the second half may need two quarters.
+            # Skip a speculative tail probe when either split fits exactly.
             tail = newest_first and page == last_page and page > 1
-            boundary_reads = remaining - (page - 2)
-            max_tail = boundary_reads - (2 if first_page is None else 1)
-            if tail and max_tail == 2:
+            # Two tail reads plus one per interior page consume 'page' reads.
+            after_halves = remaining - page
+            if tail and after_halves in (first_minimum, first_page_reads):
                 half_pages.add(page)
                 items, last = None, last_page
             elif page == 1 and (first_page is None or not recheck):

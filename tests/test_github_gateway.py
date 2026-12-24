@@ -424,14 +424,17 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_summary_can_overflow_the_last_comment_page_before_continuation(self) -> None:
         # The discovery page can itself need multiple reads on the rescan.
-        for first, middle, count, size in (
-            (0, 500, 79, 25_000), (0, 600, 79, 25_000),
-            (0, 600, 32, 61_500), (0, 700, 79, 25_000),
-            (100, 200, 79, 25_000), (100, 400, 79, 25_000),
-            (200, 0, 79, 25_000),
+        medium = "x" * 25_000
+        large = "x" * 61_500
+        for first, middle, tail in (
+            ([], 500, [medium] * 79), ([], 600, [medium] * 79),
+            ([], 600, [large] * 32), ([], 700, [medium] * 79),
+            ([medium] * 100, 200, [medium] * 79), ([medium] * 100, 400, [medium] * 79),
+            ([medium] * 200, 0, [medium] * 79), ([large] * 100, 300, [medium] * 79),
+            ([""] * 50 + [large] * 50, 300, [medium] * 79),
         ):
-            with self.subTest(first=first, middle=middle, count=count):
-                bodies = ["x" * size] * first + [""] * middle + ["x" * size] * count
+            with self.subTest(first=len(first), middle=middle, count=len(tail)):
+                bodies = first + [""] * middle + tail
                 items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
                 opener = Mock(spec=urllib.request.OpenerDirector)
                 opener.open.side_effect = lambda request, **_: self.comment_page(request, items)

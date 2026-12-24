@@ -1455,6 +1455,86 @@ class PostgreSQLJobTests(unittest.TestCase):
             )
         return run, part_jobs
 
+    def test_waiting_reviews_get_a_turn_after_a_part_reports_or_retries(self) -> None:
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.model_connections SET max_concurrency = 1"
+            )
+        run, _ = self.split_into_parts(
+            self.pull_request(provider_id=1320, number=80),
+            request_key="github:manual:large", parts=12,
+        )
+        first, _ = self.claim_lease("large")
+        pull = self.pull_request(provider_id=1321, number=81)
+        other, _ = self.accept_job(
+            pull, self.subject(pull, head_character="c"), request_key="github:manual:small"
+        )
+        with self.runtime.transaction() as connection:
+            review_runs.fail_claimed_job_in_transaction(
+                connection, job_id=first.id, lease_owner="large",
+                lease_generation=first.lease_generation,
+                failure_code=failure_codes.JOB_RETRYABLE_EXECUTION,
+                retryable=True, retry_delay=timedelta(hours=1),
+            )
+        small, _ = self.claim_lease("small")
+        self.assertEqual(small.review_run_id, other.run.id)
+
+        # The returned lease goes behind the waiting parts. The delayed
+        # retry neither blocks its siblings nor moves them an hour back.
+        with self.runtime.transaction() as connection:
+            jobs.requeue_unstarted_job(
+                connection, job_id=small.id, lease_owner="small",
+                lease_generation=small.lease_generation,
+            )
+        second, _ = self.claim_lease("large")
+        self.assertEqual((second.review_run_id, second.part), (run.run.id, 2))
+        with self.runtime.transaction() as connection:
+            jobs.succeed_part_job(
+                connection, job_id=second.id, review_run_id=second.review_run_id,
+                lease_generation=second.lease_generation,
+            )
+        resumed, _ = self.claim_lease("small")
+        self.assertEqual(resumed.id, small.id)
+
+    def test_expired_parts_yield_but_returning_an_unstarted_retry_does_not(self) -> None:
+        run, _ = self.split_into_parts(
+            self.pull_request(provider_id=1322, number=82),
+            request_key="github:manual:expiry", parts=3,
+        )
+        self.claim_lease("first")
+        self.claim_lease("second")
+
+        def enqueue(number: int) -> ReviewRunId:
+            pull = self.pull_request(provider_id=1300 + number, number=number)
+            other, _ = self.accept_job(
+                pull, self.subject(pull, head_character="c"),
+                request_key=f"github:manual:other:{number}",
+            )
+            return other.run.id
+
+        waiting = enqueue(83)
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.review_jobs SET last_heartbeat_at = started_at, "
+                "lease_expires_at = statement_timestamp() "
+                "WHERE review_run_id = %s AND status = 'leased'", (run.run.id,),
+            )
+            review_runs.recover_expired_jobs_in_transaction(connection, limit=10)
+        # The third part never held a lease. Its own due time still predates
+        # the waiting review, but its siblings have used the review's turn.
+        self.assertEqual(self.claim_lease("waiting")[0].review_run_id, waiting)
+        self.assertEqual(self.claim_lease("third")[0].part, 3)
+
+        retry, _ = self.claim_lease("retry")
+        self.assertEqual(retry.part, 1)
+        enqueue(84)
+        with self.runtime.transaction() as connection:
+            jobs.requeue_unstarted_job(
+                connection, job_id=retry.id, lease_owner="retry",
+                lease_generation=retry.lease_generation,
+            )
+        self.assertEqual(self.claim_lease("next")[0].part, 2)
+
     def test_review_parts_run_side_by_side_while_the_main_job_waits(self) -> None:
         run, part_jobs = self.split_into_parts(
             self.pull_request(provider_id=1300, number=70),

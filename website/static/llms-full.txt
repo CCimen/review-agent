@@ -3636,8 +3636,14 @@ The team and connection caps count review jobs. A review is one job, except a
   With four slots, for example, both reviews together may use three.
 - **Workers:** a job also needs a free worker slot
   ([queue rules](OPERATIONS.md#queue-rules)).
-- **Fairness:** eligible teams take turns claiming work, with priority aging
-  within each team.
+- **Eligible teams take turns** claiming work. Within a team,
+  priority and waiting time determine the order. When a part reports, fails
+  or loses its lease to recovery, waiting time starts over for the remaining
+  parts. With one slot, a waiting review of equal priority can run before
+  the next part. Returning an unstarted lease leaves other parts in place.
+  Running parts keep their slots. Retry deadlines still apply. A lower
+  priority review may wait for its priority gap to age out again after each
+  part. Attempt statistics include expired part leases queued for retry.
 - **Quota:** teams that share a connection share its Codex account quota, which
   also counts any other use of that account. When Codex reports the account
   exhausted, its queued reviews wait without using an attempt

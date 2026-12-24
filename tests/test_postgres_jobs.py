@@ -32,7 +32,7 @@ from review_agent.review import (  # noqa: E402
 )
 from review_agent.github.source import ReviewSourceBytes  # noqa: E402
 from review_agent.domain.model_execution import ModelWindow  # noqa: E402
-from review_agent.tools import source as source_tools  # noqa: E402
+from review_agent.tools import parts as part_tools, source as source_tools  # noqa: E402
 from review_agent.review.tool_runtime import GatewaySourceSession  # noqa: E402
 from review_agent.domain.review import (  # noqa: E402
     ReviewPartPlan,
@@ -2013,6 +2013,8 @@ class PostgreSQLJobTests(unittest.TestCase):
             lease=lease,
             plan=ReviewPartPlan(parts=self.PART_FILES, unassigned=()),
         )
+        # Both reports fit in 7,000 characters, but the spare share does not.
+        notes = ["n" * 300] * 8
         earlier: list[tuple[int, ...]] = []
         for number, paths in enumerate(self.PART_FILES, start=1):
             _, part_lease = self.claim_lease(f"part-{number}")
@@ -2030,7 +2032,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 self.runtime,
                 run_id=run_id,
                 lease=part_lease,
-                report={"findings": [], "notes": [f"note from part {number}"]},
+                report={"findings": [], "notes": [f"note from part {number}", *notes]},
             )
         # A part that starts after another has reported is told what it found.
         self.assertEqual(earlier, [(), (1,)])
@@ -2054,7 +2056,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         with patch.object(psycopg.Cursor, "execute", count_reports):
             self.assertEqual(
                 review_parts.load_report(self.runtime, run_id=run_id, part=1),
-                (2, {"findings": [], "notes": ["note from part 1"]}),
+                (2, {"findings": [], "notes": ["note from part 1", *notes]}),
             )
             with self.assertRaisesRegex(review_parts.ReviewPartError, "no report"):
                 review_parts.load_report(self.runtime, run_id=run_id, part=3)
@@ -2065,6 +2067,33 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(
             review_parts.unread_reports(self.runtime, run_id=run_id, lease=final_lease),
             (2,),
+        )
+
+        # A retry cannot use the previous final session's receipt as proof
+        # that the reports fit its own smaller response window.
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "UPDATE review_agent.review_jobs SET last_heartbeat_at = started_at, "
+                "lease_expires_at = statement_timestamp() WHERE id = %s", (final.id,),
+            )
+            review_runs.recover_expired_jobs_in_transaction(connection, limit=1)
+        retry, lease = self.claim_lease("retry")
+        self.assertEqual((retry.id, retry.lease_generation), (final.id, final.lease_generation + 1))
+        window = ModelWindow(128_000, 7_000, 7_000, 102_400)
+        tool_runtime.register_execution_window(lease.job_id, lease.lease_generation, window)
+        self.addCleanup(tool_runtime.release_execution_window, lease.job_id, lease.lease_generation)
+        source = GatewaySourceSession(run_id=run_id, lease=lease, client=Mock())
+        with (
+            patch.object(part_tools, "gateway_source_session", return_value=source),
+            patch.object(part_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(tool_runtime, "postgres_runtime", return_value=self.runtime),
+        ):
+            result = json.loads(part_tools.review_part_report(
+                {"run_id": run_id, "part": 2}, session_id=lease.encode()
+            ))
+        self.assertIn("response budget", result.get("error", ""))
+        self.assertEqual(
+            review_parts.unread_reports(self.runtime, run_id=run_id, lease=lease), (1, 2)
         )
 
     def test_priority_aging_prevents_an_old_ready_job_from_starving(self) -> None:

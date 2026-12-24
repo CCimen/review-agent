@@ -130,10 +130,19 @@ class ReviewPartToolTests(unittest.TestCase):
                 limits.batch_result_max_chars,
                 limits.part_report_max_chars(12),
                 limits.part_report_max_chars(3),
+                # After eleven short reports the last part can spend only
+                # half the remaining space. Keep the other half in reserve.
+                limits.part_report_max_chars(12, committed=[1_000] * 11),
             ),
             # A run split into fewer parts gives each part's report a larger share.
-            (100_000, 32_000, 12_307, 40_000),
+            (100_000, 32_000, 12_307, 40_000, 74_500),
         )
+
+    def test_a_smaller_part_window_preserves_its_initial_share(self) -> None:
+        # Only the final session needs to fit the earlier reports together.
+        smaller = capacity.CapacityLimits(40_000, 5_000, 80_000)
+        earlier = [40_000, 40_000]
+        self.assertEqual(smaller.part_report_max_chars(3, committed=earlier), 20_000)
 
     def test_the_lease_fence_applies_its_execution_part_window_and_limits(self) -> None:
         small = ModelWindow(
@@ -535,12 +544,13 @@ class ReviewPartToolTests(unittest.TestCase):
                         1, {"findings": [finding()], "notes": ["save() can now return None"]}
                     ),
                 ),
-            )
+            ),
+            run_id=41,
         )
 
         self.assertEqual((payload["part"], payload["parts"], payload["changed_files"]), (3, 11, 62))
         self.assertRegex(payload["instruction"], r"part_notes .*no findings")
-        self.assertEqual(
+        self.assertGreater(
             payload["report_max_chars"], capacity.current().part_report_max_chars(11)
         )
         self.assertEqual(
@@ -562,6 +572,7 @@ class ReviewPartToolTests(unittest.TestCase):
         *,
         part: int,
         stage: Mock,
+        earlier: tuple[review_parts.PartReport, ...] = (),
         unread: tuple[int, ...] = (),
         **arguments: object,
     ) -> dict[str, Any]:
@@ -578,6 +589,7 @@ class ReviewPartToolTests(unittest.TestCase):
             patch.object(finding_tools, "postgres_runtime"),
             patch.object(part_tools, "postgres_runtime"),
             patch.object(review_parts, "planned_parts", return_value=12),
+            patch.object(review_parts, "committed_reports", return_value=earlier),
             patch.object(review_parts, "stage_report", stage),
             patch.object(
                 finding_tools.review_findings, "record_live_findings",
@@ -613,6 +625,19 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertEqual((done["stage"], done["candidates"]), ("part_recorded", 17))
         self.assertEqual(stored.call_args.kwargs["report"]["findings"], candidates)
 
+    def test_short_reports_leave_room_for_a_later_finding(self) -> None:
+        limits = capacity.CapacityLimits(7_000, 1_000, 7_000)
+        earlier = tuple(
+            review_parts.PartReport(i, {"findings": [], "notes": []}) for i in range(1, 6)
+        )
+        with capacity.execution(limits):
+            stored = Mock(return_value=6)
+            first = self.record([finding()], part=6, stage=stored)
+            self.assertIn(f"the limit is {limits.part_report_max_chars(12)}", first["error"])
+            done = self.record([finding()], part=6, stage=stored, earlier=earlier)
+        self.assertEqual(done.get("stage"), "part_recorded", done)
+        self.assertEqual(stored.call_args.kwargs["report"]["findings"], [finding()])
+
     def test_a_part_report_names_what_to_change_when_it_cannot_be_stored(self) -> None:
         never = Mock(side_effect=AssertionError("an invalid report must not be stored"))
         limit = capacity.current().part_report_max_chars(12)
@@ -620,6 +645,10 @@ class ReviewPartToolTests(unittest.TestCase):
         too_long = self.record(long_text, part=2, stage=never)["error"]
         self.assertIn(f"the limit is {limit}", too_long)
         self.assertIn("shorten", too_long)
+        # Another call may have committed the last report after the lease check.
+        complete = tuple(review_parts.PartReport(i, {}) for i in range(1, 13))
+        replay = self.record(long_text, part=2, stage=never, earlier=complete)
+        self.assertEqual(replay["error"], too_long)
         # A candidate moved to a note keeps its own claim, not only its place.
         self.assertIn("path, line, and the failure it claims", too_long)
 

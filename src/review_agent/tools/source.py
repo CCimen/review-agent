@@ -346,7 +346,8 @@ def review_begin(args: dict[str, Any], **context: Any) -> str:
             result["review_part"] = part_tools.briefing_payload(
                 review_parts.begin_part(
                     postgres_runtime(), run_id=ReviewRunId(run_id), lease=source.lease
-                )
+                ),
+                run_id=run_id,
             )
         elif initialized.parts:
             result["review_parts"] = part_tools.final_payload(initialized.parts)

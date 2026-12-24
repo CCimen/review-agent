@@ -140,7 +140,9 @@ async function verify(browser, width) {
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
-      "/api/teams/1/members": { items: members, next_offset: null },
+      "/api/teams/1/members": url.searchParams.get("offset") === "50"
+        ? { items: members, next_offset: null }
+        : { items: [{ ...member, user_id: "first", email: "first@example.test", role: "maintainer" }], next_offset: 50 },
       "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
@@ -747,6 +749,7 @@ async function verify(browser, width) {
 
   // Focus must be set before the next frame, whether the editor is closed or open.
   const memberEmail = page.getByRole("textbox", { name: /^Account email/ });
+  await click(btn("Next"));
   await btn("Viewer").waitFor();
   if (!touch) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
   for (let i = 0; i < 2; i++) {
@@ -764,11 +767,16 @@ async function verify(browser, width) {
     assert.deepEqual(writes.splice(0).map(({ email, role }) => [email, role]), [[member.email, expected]]);
   }
   await click(btn("Remove member"));
+  const memberRefresh = Promise.withResolvers();
+  await page.route("**/api/teams?limit=100", r => memberRefresh.promise.then(() => r.fallback()), { times: 1 });
   await click(btn("Remove member").last());
   await page.getByText("No members yet").waitFor();
   assert.equal(await memberEmail.inputValue(), "");
-  assert.match(await memberRole.innerText(), /Viewer/);
+  memberRefresh.resolve();
   await memberEmail.fill(member.email);
+  assert(await btn("Save membership").isDisabled());
+  await click(memberRole);
+  await click(page.getByRole("option", { name: /^Viewer/ }));
   await saveMembership("viewer");
   await click(btn("Viewer"));
   await selectLast(memberRole, /^Maintainer/);
@@ -776,6 +784,20 @@ async function verify(browser, width) {
   assert(await btn("Save membership").isEnabled());
   assert.equal(writes.length, 0);
   await saveMembership("maintainer");
+  await click(btn("Maintainer"));
+  assert(!(await memberEmail.isEditable()));
+  members[0].role = "viewer";
+  await page.clock.fastForward(10_001);
+  await btn("Viewer").waitFor();
+  assert.match(await memberRole.innerText(), /Viewer/);
+  assert(await btn("Save membership").isDisabled());
+  await memberEmail.press("Enter");
+  await click(btn("Choose another account"));
+  assert(await memberEmail.evaluate(el => el.matches(":focus")));
+  await memberEmail.fill(` ${member.email.toUpperCase()} `);
+  assert(await btn("Save membership").isDisabled());
+  await memberEmail.press("Enter");
+  assert.equal(writes.length, 0);
 
   await click(btn("Model and account"));
   await capacity.waitFor();

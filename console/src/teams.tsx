@@ -132,10 +132,11 @@ export function ConfirmAction({
         { ...body, reason: reasonLabel ? reason.trim() : label },
         AbortSignal.timeout(30_000),
       ),
-    onSuccess: async () => {
+    onSuccess: () => {
       setOpen(false);
-      await refresh();
+      const refreshing = refresh();
       done?.();
+      return refreshing;
     },
   });
   const denied =
@@ -746,7 +747,8 @@ export function TeamsPage() {
   );
 }
 
-const emptyMembership = { email: "", role: "viewer" } as const;
+// Entering an address can also update someone on another page.
+const emptyMembership = { email: "", role: "" } as const;
 
 function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const scope = useScope();
@@ -756,7 +758,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   type Member = TeamMemberPage["items"][number];
   const [draft, setDraft] = useState<{
     email: string;
-    role: TeamRole;
+    role: TeamRole | "";
     selected?: Member;
   }>(emptyMembership);
   const { email, role, selected } = draft;
@@ -856,10 +858,9 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
     { key: "active", header: "Access", width: pixel(150), renderCell: access },
   ];
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (member: { email: string; role: TeamRole }) =>
       write(`/api/teams/${team.id}/members`, "PUT", {
-        email,
-        role,
+        ...member,
         reason: "Team membership updated",
       } satisfies components["schemas"]["TeamMemberUpdate"]),
     onSuccess: async () => {
@@ -867,7 +868,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       await refresh();
     },
   });
-  const canSave = !!email.trim() && !unchanged && !save.isPending;
+  const canSave = !!email.trim() && role !== "" && !unchanged && !save.isPending;
   return (
     <>
       <Heading level={2}>Members</Heading>
@@ -889,7 +890,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
             <Form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (canSave) save.mutate();
+                if (canSave) save.mutate({ email, role });
               }}
             >
               <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
@@ -897,20 +898,21 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   <TextInput
                     ref={emailField}
                     isDisabled={save.isPending}
-                    label={"Account email"}
+                    label={selected ? "Account email (read-only)" : "Account email"}
                     type="email"
-                    isRequired={true}
+                    isReadOnly={!!selected}
+                    isRequired={!selected}
                     value={email}
                     onChange={(value) => {
                       save.reset();
-                      setDraft({ email: value, role: selected ? "viewer" : role });
+                      setDraft({ ...emptyMembership, email: value });
                     }}
                     {...({
-                      required: true,
+                      required: !selected,
                       maxLength: 320,
                     } satisfies InputHTMLAttributes<HTMLInputElement>)}
                   />
-                  <Text color="secondary">
+                  {!selected && <Text color="secondary">
                     The account must already exist and be active.{" "}
                     {isAdmin(scope.current.role) ? (
                       <>
@@ -924,11 +926,13 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                         member's address changes their role.
                       </>
                     )}
-                  </Text>
+                  </Text>}
                 </VStack>
                 <Selector
                   label="Team role"
-                  isDisabled={save.isPending}
+                  placeholder="Choose a role"
+                  isRequired
+                  isDisabled={!email.trim() || save.isPending}
                   presentation="adaptive"
                   options={[
                     { value: "viewer", label: "Viewer" },
@@ -954,6 +958,19 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   type="submit"
                   isDisabled={!canSave}
                 />
+                {selected && (
+                  <Button
+                    label="Choose another account"
+                    type="button"
+                    variant="secondary"
+                    isDisabled={save.isPending}
+                    onClick={() => {
+                      save.reset();
+                      setDraft(emptyMembership);
+                      emailField.current?.focus();
+                    }}
+                  />
+                )}
                 {unchanged && <Text color="secondary">Choose a different role to save.</Text>}
               </HStack>
             </Form>

@@ -116,10 +116,13 @@ class ToolContractTests(unittest.TestCase):
         transient = review_tool_runtime.source_error(
             GitHubGatewayRetryable("github_read_unavailable", retry_at=retry_at)
         )
-        for failure, terminal in ((transient, False), (review_tool_runtime.ToolInputError("invalid snapshot"), True)):
+        lease = review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3)
+        source = review_tool_runtime.GatewaySourceSession(41, lease, Mock())
+        lost = review_tool_runtime.postgres_jobs.ReviewJobLeaseLost(Mock())
+        for failure in (transient, lost, review_tool_runtime.ToolInputError("invalid snapshot")):
             with (
-                self.subTest(terminal=terminal),
-                patch.object(source_tools, "gateway_source_session", return_value=SimpleNamespace(run_id=41)),
+                self.subTest(failure=type(failure).__name__),
+                patch.object(source_tools, "gateway_source_session", return_value=source),
                 patch.object(source_tools, "pull_request_identity", return_value=("example/project", 1, {})),
                 patch.object(source_tools, "postgres_runtime"),
                 patch.object(source_tools, "installed_review_contract"),
@@ -131,17 +134,25 @@ class ToolContractTests(unittest.TestCase):
                         {"existing_run_id": 41}, model_window=WINDOW
                     )
                 )
-            self.assertEqual(mark_failed.called, terminal)
-            if not terminal:
+            if failure is transient:
+                mark_failed.assert_not_called()
                 self.assertTrue(result["retryable"])
                 self.assertEqual(result["retry_at"], retry_at.isoformat())
+            elif failure is lost:
+                mark_failed.assert_not_called()
+                self.assertIn("stop this review turn", result["error"])
+            else:
+                self.assertEqual(mark_failed.call_args.kwargs["lease"], lease)
 
     def test_delivery_keeps_transient_snapshot_failure_retryable(self) -> None:
         transient = review_tool_runtime.source_error(GitHubGatewayRetryable("github_read_unavailable"))
-        for failure, terminal in ((transient, False), (review_tool_runtime.ToolInputError("invalid snapshot"), True)):
+        lease = review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3)
+        source = review_tool_runtime.GatewaySourceSession(41, lease, Mock())
+        lost = review_tool_runtime.postgres_jobs.ReviewJobLeaseLost(Mock())
+        for failure in (transient, lost, review_tool_runtime.ToolInputError("invalid snapshot")):
             with (
-                self.subTest(terminal=terminal),
-                patch.object(deliver_tool, "gateway_source_session", return_value=SimpleNamespace(run_id=41)),
+                self.subTest(failure=type(failure).__name__),
+                patch.object(deliver_tool, "gateway_source_session", return_value=source),
                 patch.object(deliver_tool, "pull_request_identity", return_value=("example/project", 1, {"head": {"sha": "a" * 40}})),
                 patch.object(deliver_tool, "postgres_runtime"),
                 patch.object(review_runs, "load_live_run_state", return_value=SimpleNamespace(phase="reviewing", parts=0)),
@@ -150,10 +161,15 @@ class ToolContractTests(unittest.TestCase):
                 patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
             ):
                 result = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": 41}))
-            self.assertEqual(mark_failed.called, terminal)
             prepare.assert_not_called()
-            if not terminal:
+            if failure is transient:
+                mark_failed.assert_not_called()
                 self.assertTrue(result["retryable"])
+            elif failure is lost:
+                mark_failed.assert_not_called()
+                self.assertIn("stop this review turn", result["error"])
+            else:
+                self.assertEqual(mark_failed.call_args.kwargs["lease"], lease)
 
     def test_documentation_file_preserves_provider_retry_deadline(self) -> None:
         retry_at = datetime(2026, 10, 7, 18, 0, tzinfo=timezone.utc)

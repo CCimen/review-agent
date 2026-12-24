@@ -10,10 +10,11 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import psycopg
 
@@ -41,6 +42,7 @@ from review_agent.domain.review import (  # noqa: E402
 from review_agent.github.client import GitHubReadError
 from review_agent.github.source import ReviewSourceBytes, read_review_file_page
 from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
+from review_agent.postgres import jobs  # noqa: E402
 from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
 from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
 from review_agent.postgres.migrations import runner  # noqa: E402
@@ -430,22 +432,60 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual((run.status, run.failure_code), (ReviewStatus.FAILED, "pr_not_open"))
 
-    def test_live_inventory_persists_classifications_and_returns_summary(self) -> None:
+    def test_only_the_current_worker_can_register_the_live_inventory(self) -> None:
         run_id = self.start_run()
+        subject = review_runs.RunSubject(repository="team/coverage", pr_number=21, run_id=run_id)
+        with self.runtime.transaction() as connection:
+            jobs.enqueue_run(
+                connection, review_run_id=run_id, priority=0, max_attempts=3, active_job_limit=8,
+            )
 
-        summary = review_runs.register_live_changed_files(
-            self.runtime,
-            review_runs.RunSubject(
-                repository="team/coverage",
-                pr_number=21,
-                run_id=run_id,
-            ),
-            files=(
-                {"path": "backend/app.py", "status": "modified"},
-                {"path": ".github/workflows/ci.yml", "status": "added"},
-            ),
-            changed_files_reported=2,
-        )
+            def claim(owner: str) -> jobs.WorkerLeaseSession:
+                job = jobs.claim_next_job(
+                    connection, lease_owner=owner, lease_duration=timedelta(minutes=1),
+                    priority_aging_interval=timedelta(minutes=1),
+                )
+                assert job is not None
+                return jobs.WorkerLeaseSession(job.id, job.lease_generation)
+
+            old = claim("first")
+            jobs.requeue_unstarted_job(
+                connection, job_id=old.job_id, lease_owner="first", lease_generation=old.lease_generation,
+            )
+            current = claim("second")
+
+        with self.assertRaises(jobs.ReviewJobLeaseLost):
+            review_runs.register_live_changed_files(
+                self.runtime, subject, lease=old,
+                files=({"path": "stale.py", "status": "modified"},), changed_files_reported=1,
+            )
+        self.assertFalse(review_runs.fail_live_run(
+            self.runtime, subject, lease=old, failure_code="review_failed",
+        ))
+
+        def check_job_lock(*_args: object, **_kwargs: object) -> object:
+            # Try to take over at the exact write, without timing a thread.
+            with self.assertRaises(psycopg.errors.LockNotAvailable), psycopg.connect(DSN) as probe:
+                probe.execute(
+                    "SELECT id FROM review_agent.review_jobs WHERE id = %s FOR UPDATE NOWAIT",
+                    (current.job_id,),
+                )
+            return DEFAULT
+
+        with patch.object(
+            postgres_coverage, "insert_changed_files",
+            wraps=postgres_coverage.insert_changed_files, side_effect=check_job_lock,
+        ):
+            summary = review_runs.register_live_changed_files(
+                self.runtime,
+                subject,
+                lease=current,
+                files=(
+                    {"path": "backend/app.py", "status": "modified"},
+                    {"path": ".github/workflows/ci.yml", "status": "added"},
+                ),
+                changed_files_reported=2,
+            )
 
         self.assertEqual(summary.changed_files_registered, 2)
         self.assertTrue(summary.registration_complete)

@@ -37,6 +37,7 @@ _process_runtime: PostgreSQLRuntime | None = None
 _process_runtime_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 ReviewRunTerminal = review_runs.ReviewRunTerminal
+LEASE_LOST_MESSAGE = "review worker lease is no longer current; stop this review turn"
 _REVIEW_PART = "review_part"
 _MODEL_WINDOW = "model_window"
 
@@ -217,7 +218,7 @@ def source_error(exc: GitHubGatewayError) -> ToolInputError:
     if isinstance(exc, GitHubGatewayRetryable):
         return RetryableSourceError(retry_at=exc.retry_at)
     if isinstance(exc, GitHubGatewayRejected) and exc.reason == "review_job_lease_lost":
-        return ToolInputError("review worker lease is no longer current; stop this review turn")
+        return ToolInputError(LEASE_LOST_MESSAGE)
     if isinstance(exc, GitHubGatewayRejected) and exc.reason == "repository_not_authorized":
         return ToolInputError("repository access is no longer enabled for this review")
     return ToolInputError("GitHub source read could not be completed")
@@ -435,6 +436,7 @@ def mark_run_failed(
     repository: str,
     pr_number: int,
     run_id: int,
+    lease: postgres_jobs.WorkerLeaseSession,
     findings_count: int | None = None,
     failure_code: str = failure_codes.REVIEW_FAILED,
     failure_detail: str | None = None,
@@ -448,6 +450,7 @@ def mark_run_failed(
                 pr_number=pr_number,
                 run_id=run_id,
             ),
+            lease=lease,
             findings_count=findings_count,
             failure_code=failure_code,
             failure_detail=failure_detail,

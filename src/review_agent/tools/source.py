@@ -32,9 +32,11 @@ from ..review.source_initialization import (
     load_changed_files,
 )
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
+from ..postgres.jobs import ReviewJobLeaseLost
 from ..postgres.runtime import PostgreSQLRuntimeError
 from ..review.tool_runtime import (
     JsonObject,
+    LEASE_LOST_MESSAGE,
     ReviewRunTerminal,
     RetryableSourceError,
     ToolInputError,
@@ -294,7 +296,7 @@ def overview_payload(
 def review_begin(args: dict[str, Any], **context: Any) -> str:
     repository = ""
     number = 0
-    run_id = 0
+    source: GatewaySourceSession | None = None
     try:
         source = gateway_source_session(
             args, context, run_id_field="existing_run_id"
@@ -457,14 +459,17 @@ def review_begin(args: dict[str, Any], **context: Any) -> str:
         return output_json(result)
     except ReviewRunTerminal as terminal:
         return output_json(run_terminal_payload(terminal.run_id, terminal.failure_code))
+    except ReviewJobLeaseLost:
+        return error_output(LEASE_LOST_MESSAGE)
     except RetryableSourceError as exc:
         return error_output(exc)
     except review_contract.ReviewContractError as exc:
-        if repository and number and run_id:
+        if source is not None and repository and number:
             mark_run_failed(
                 repository=repository,
                 pr_number=number,
-                run_id=run_id,
+                run_id=source.run_id,
+                lease=source.lease,
                 failure_code=failure_codes.REVIEW_CONTRACT_CHANGED,
             )
         return error_output(exc)
@@ -474,21 +479,23 @@ def review_begin(args: dict[str, Any], **context: Any) -> str:
         review_runs.ReviewRunError,
         PostgreSQLRuntimeError,
     ) as exc:
-        if repository and number and run_id:
+        if source is not None and repository and number:
             mark_run_failed(
                 repository=repository,
                 pr_number=number,
-                run_id=run_id,
+                run_id=source.run_id,
+                lease=source.lease,
                 failure_code=failure_codes.REVIEW_FAILED,
                 failure_detail=tool_failure_detail(exc),
             )
         return error_output(exc)
     except Exception as exc:
-        if repository and number and run_id:
+        if source is not None and repository and number:
             mark_run_failed(
                 repository=repository,
                 pr_number=number,
-                run_id=run_id,
+                run_id=source.run_id,
+                lease=source.lease,
                 failure_code=failure_codes.REVIEW_FAILED,
                 failure_detail=tool_failure_detail(exc),
             )

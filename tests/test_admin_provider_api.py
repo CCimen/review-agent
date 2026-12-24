@@ -210,11 +210,26 @@ class HermesControlTests(unittest.TestCase):
                     client.quota(provider)
                 send.assert_not_called()
 
+    def test_ipv6_control_keeps_its_interface_and_port_on_the_request(self) -> None:
+        opener = _Opener([b'{"providers":[]}'])
+        client = HermesControlClient(
+            "http://[fe80:0::1%25Net0]:9120/",
+            TOKEN,
+            opener=opener,  # type: ignore[arg-type]
+        )
+        client.models()
+        self.assertEqual(opener.requests[0].host, "[fe80::1%Net0]:9120")
+
     def test_configuration_payload_and_redirect_rules_are_strict(self) -> None:
         for invalid in (
             "https://user:pass@hermes.test",
             "https://hermes.test/api",
             "https://hermes.test?token=x",
+            "http://host name:80",
+            "https://hermes%2etest:8080",
+            "http://her\tmes.test",
+            "\x01http://hermes.test",
+            "http://hermes.test:\n9120",
         ):
             with (
                 self.subTest(invalid=invalid),

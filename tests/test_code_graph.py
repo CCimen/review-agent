@@ -4,6 +4,7 @@ import io
 import json
 from contextlib import closing
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import tarfile
@@ -289,7 +290,25 @@ else:
             request = {"identity": GraphIdentity(1, 2, 3).to_mapping(), "operation": "prepare", "pattern": "", "target": ""}
             query = {**request, "identity": GraphIdentity(2, 3, 1).to_mapping(),
                      "operation": "query", "pattern": "symbol", "target": "example"}
+            remove = shutil.rmtree
+
+            def fail_after_indexing(work: Path) -> None:
+                if (work / "source" / "example.py").exists():
+                    raise OSError("workspace is busy")
+                remove(work)
+
             try:
+                with patch.object(shutil, "rmtree", side_effect=fail_after_indexing):
+                    first = {**request, "identity": GraphIdentity(3, 4, 1).to_mapping()}
+                    self.assertEqual(service.handle(first)["status"], "building")
+                    semantic = {**query, "pattern": "semantic"}
+                    deadline = time.monotonic() + 5
+                    while (result := service.handle(semantic))["status"] == "building" and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual(result["status"], "embeddings_unavailable")
+                    self.assertEqual(result["embedding_state"], "unavailable")
+                    self.assertFalse(ended.exists())
+
                 self.assertEqual(service.handle(request)["status"], "building")
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:

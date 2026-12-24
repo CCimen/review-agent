@@ -273,6 +273,10 @@ class CodeGraphService:
                     "repository_id": subject.repository_id, "head_sha": subject.head_sha,
                     "cache_identity": subject.cache_identity,
                 }
+                # The structural indexer runs without embeddings. Persist the
+                # configured state even if cleanup prevents the first attempt.
+                if subject.embeddings == "openai":
+                    manifest["embedding_state"] = "unavailable"
                 directory.mkdir(parents=True, exist_ok=True)
                 os.replace(stage / "graph.db", directory / "graph.db")
                 self._save_manifest(directory, manifest)

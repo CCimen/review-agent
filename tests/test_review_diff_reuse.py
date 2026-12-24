@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -327,6 +328,26 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
 
 class DiffCacheBoundsTests(unittest.TestCase):
+    def test_sparse_unicode_stays_cached_and_paged_in_characters(self) -> None:
+        key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 1)
+        text = "diff --git a/a.py b/a.py\n@@ -0,0 +1 @@\n+" + ("x" * 1021 + "漢🟢") * 80 + "\n"
+        diff = tools.domain_diff.prepare_rendered_diff(text)
+        cache = tools.ReviewDiffCache(max_bytes=2 * len(text.encode()))
+        value = tools.DiffSnapshot(diff)
+        cache.put(key, "rendered", value)
+        self.assertIs(cache.get(key, "rendered"), value)
+
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        for start in range(0, len(text), 9901):
+            result = diff.assemble(only_path="a.py", max_chars=9901, start_char=start)
+            stop = min(start + 9901, len(text))
+            self.assertEqual(result.text, text[start:stop])
+            self.assertEqual(result.next_start_char, stop if stop < len(text) else None)
+            self.assertEqual(result.page.content_sha256, digest)
+            self.assertEqual(result.path_total_chars, len(text))
+        batch = diff.assemble_paths(["a.py"], max_chars=len(text), max_cost=len(text), cost=len)
+        self.assertEqual(batch.text, text)
+
     def test_concurrent_runs_remain_isolated_while_evicting(self) -> None:
         cache = tools.ReviewDiffCache(max_entries=3)
         keys = [tools.DiffSnapshotKey("example/project", 1, run, 7, 3, "a" * 40, "b" * 40, 1) for run in range(8)]

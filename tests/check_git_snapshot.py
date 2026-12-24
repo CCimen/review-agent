@@ -61,6 +61,8 @@ def upstream(root: Path, git: str) -> HTTPServer:
     key.unlink()
 
     class UploadPack(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def do_GET(self) -> None:
             path, _, query = self.path.partition("?")
             if path not in {"/upstream/info/refs", "/upstream/git-upload-pack"}:
@@ -80,10 +82,20 @@ def upstream(root: Path, git: str) -> HTTPServer:
                 assert response.stdin and response.stdout
                 response.stdin.write(body)
                 response.stdin.close()
+                # Frame the CGI body explicitly. A bare TLS close without a
+                # length or terminating chunk is an interrupted read in GnuTLS.
                 self.send_response_only(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
                 self.flush_headers()
                 try:
-                    shutil.copyfileobj(response.stdout, self.wfile)
+                    while line := response.stdout.readline():
+                        self.wfile.write(line)
+                        if line in (b"\r\n", b"\n"):
+                            break
+                    while data := response.stdout.read(64 * 1024):
+                        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                    self.wfile.write(b"0\r\n\r\n")
                 except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
                     # An oversized pack is cut off while Git is still sending.
                     response.stdout.close()

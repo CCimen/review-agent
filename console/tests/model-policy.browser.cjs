@@ -18,6 +18,7 @@ async function verify(browser, width) {
   const team = { id: 1, name: "Platform", description: "API", role: "maintainer", revision: 1, repository_count: 1 };
   const member = { user_id: "member", email: "member@example.test", role: "viewer", active: true };
   const members = [member];
+  let loseRemovalResponse = false;
   const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
     revision: 2, max_concurrency: 4, allowed_routes: [] };
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
@@ -68,7 +69,7 @@ async function verify(browser, width) {
     }
     if (api === "/api/teams/1/members/member/remove" && req.method() === "POST") {
       members.length = 0;
-      return route.fulfill({ status: 204 });
+      return loseRemovalResponse ? route.abort() : route.fulfill({ status: 204 });
     }
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
@@ -749,6 +750,7 @@ async function verify(browser, width) {
 
   // Focus must be set before the next frame, whether the editor is closed or open.
   const memberEmail = page.getByRole("textbox", { name: /^Account email/ });
+  const memberRole = page.getByRole("combobox", { name: /^Team role/ });
   await click(btn("Next"));
   await btn("Viewer").waitFor();
   if (!touch) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
@@ -757,10 +759,14 @@ async function verify(browser, width) {
     assert.equal(await memberEmail.inputValue(), member.email);
     assert(await memberEmail.evaluate(el => el.matches(":focus")));
     assert(await btn("Save membership").isDisabled());
-    if (!touch) await page.keyboard.press("Enter");
+    if (!touch) {
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      await page.clock.runFor(17);
+      assert(await memberRole.evaluate(el => el.matches(":focus")));
+    }
   }
   if (!touch) await page.clock.resume();
-  const memberRole = page.getByRole("combobox", { name: /^Team role/ });
   async function saveMembership(expected) {
     await click(btn("Save membership"));
     await page.getByText("Membership saved.").waitFor();
@@ -768,16 +774,30 @@ async function verify(browser, width) {
   }
   await click(btn("Remove member"));
   const memberRefresh = Promise.withResolvers();
-  await page.route("**/api/teams?limit=100", r => memberRefresh.promise.then(() => r.fallback()), { times: 1 });
+  await page.route("**/api/teams/1/members?offset=50", r => memberRefresh.promise.then(() => r.fallback()), { times: 1 });
   await click(btn("Remove member").last());
-  await page.getByText("No members yet").waitFor();
+  await btn("Choose another account").waitFor({ state: "hidden" });
   assert.equal(await memberEmail.inputValue(), "");
   memberRefresh.resolve();
-  await memberEmail.fill(member.email);
-  assert(await btn("Save membership").isDisabled());
-  await click(memberRole);
-  await click(page.getByRole("option", { name: /^Viewer/ }));
-  await saveMembership("viewer");
+  await page.getByText("No members on this page").waitFor();
+  async function restoreViewer() {
+    await memberEmail.fill(member.email);
+    assert(await btn("Save membership").isDisabled());
+    await click(memberRole);
+    await click(page.getByRole("option", { name: /^Viewer/ }));
+    await saveMembership("viewer");
+  }
+  await restoreViewer();
+  await click(btn("Viewer"));
+  loseRemovalResponse = true;
+  await click(btn("Remove member"));
+  await click(btn("Remove member").last());
+  await page.getByText("Could not confirm the action.").waitFor();
+  await page.clock.fastForward(10_001);
+  await page.getByText("No members on this page").waitFor();
+  assert.equal(await memberEmail.inputValue(), "");
+  assert(await memberEmail.isEditable());
+  await restoreViewer();
   await click(btn("Viewer"));
   await selectLast(memberRole, /^Maintainer/);
   assert.match(await memberRole.innerText(), /Maintainer/);
@@ -794,6 +814,10 @@ async function verify(browser, width) {
   await memberEmail.press("Enter");
   await click(btn("Choose another account"));
   assert(await memberEmail.evaluate(el => el.matches(":focus")));
+  await memberEmail.fill("other@example.test");
+  await selectLast(memberRole, /^Maintainer/);
+  assert(await btn("Save membership").isEnabled());
+  if (touch) await memberEmail.tap();
   await memberEmail.fill(` ${member.email.toUpperCase()} `);
   assert(await btn("Save membership").isDisabled());
   await memberEmail.press("Enter");

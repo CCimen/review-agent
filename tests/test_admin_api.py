@@ -109,6 +109,8 @@ class AdminAPITests(unittest.TestCase):
         older = self.client.get(path, params={"before_id": current["id"]}).json()
         self.assertEqual(older["defaults_revision"], initial["defaults_revision"])
         self.assertEqual(older["history"][0]["settings"]["job_retry_seconds"], 30)
+        stale = {**body, "expected_revision": previous[0], "settings": older["history"][0]["settings"]}
+        self.assertEqual(self.client.put(path, json=stale).status_code, 409)
         os.environ["REVIEW_AGENT_JOB_RETRY_SECONDS"] = "47"
         self.assertEqual(self.client.put(path, json=body).status_code, 409)
         fresh = self.client.get(path).json()

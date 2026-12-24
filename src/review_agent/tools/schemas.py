@@ -92,6 +92,11 @@ REVIEW_AGENT_RELATED_CODE = {
     },
 }
 
+
+def _diff_max_chars(limits: capacity.CapacityLimits) -> int:
+    return max(limits.text_page_max_chars, limits.batch_result_max_chars)
+
+
 REVIEW_AGENT_PR_DIFF = {
     "name": "review_agent_pr_diff",
     "description": (
@@ -125,8 +130,11 @@ REVIEW_AGENT_PR_DIFF = {
             "max_chars": {
                 "type": "integer",
                 "minimum": capacity.MIN_TEXT_PAGE_CHARS,
-                "maximum": capacity.current().text_page_max_chars,
-                "default": capacity.current().text_page_max_chars,
+                "maximum": _diff_max_chars(capacity.current()),
+                "description": (
+                    "Optional limit on diff text. Omit to use the available budget for paths. "
+                    "Single-file reads and smaller model windows may return less."
+                ),
             },
             "start_char": {
                 "type": "integer",
@@ -153,8 +161,7 @@ def apply_capacity(limits: capacity.CapacityLimits) -> None:
     parameters = cast(dict[str, Any], REVIEW_AGENT_PR_DIFF["parameters"])
     properties = cast(dict[str, Any], parameters["properties"])
     max_chars = cast(dict[str, Any], properties["max_chars"])
-    max_chars["maximum"] = limits.text_page_max_chars
-    max_chars["default"] = limits.text_page_max_chars
+    max_chars["maximum"] = _diff_max_chars(limits)
 
 REVIEW_AGENT_PR_FILES = {
     "name": "review_agent_pr_files",

@@ -79,6 +79,7 @@ class RunFile:
     review_mode: str
     diff_state: DiffState
     is_changed_path: bool
+    first_unread_char: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +129,7 @@ class _RunFileRow:
     domain: str | None
     review_mode: str
     diff_state: str
+    first_unread_char: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +175,7 @@ def _file(row: _RunFileRow) -> RunFile:
         review_mode=row.review_mode,
         diff_state=state,
         is_changed_path=row.is_changed_path,
+        first_unread_char=row.first_unread_char,
     )
 
 
@@ -342,6 +345,7 @@ def list_run_files(
     changed_only: bool = True,
     diff_state: DiffState | None = None,
     part: int = 0,
+    lease_generation: int | None = None,
 ) -> RunFilePage:
     _require_transaction(connection)
     _run_identity(
@@ -384,13 +388,31 @@ def list_run_files(
         page_clauses.append(sql.SQL("path > %s"))
         page_parameters.append(cursor_path)
     page_parameters.append(limit + 1)
+    # A lookup must not consume a page. Only the reading attempt can resume.
+    # Main jobs have no stored read generation, so retries start from zero.
+    gap = sql.SQL("")
+    if changed_only and diff_state is DiffState.TRUNCATED and lease_generation is not None:
+        owner = sql.SQL("part IS NULL AND %s = 1")
+        if part:
+            owner = sql.SQL(
+                """EXISTS (SELECT 1 FROM review_agent.review_parts AS owner
+                   WHERE owner.review_run_id = file.review_run_id AND owner.part = file.part
+                     AND owner.read_generation = %s AND owner.report IS NULL)"""
+            )
+        gap = sql.SQL(
+            """, CASE WHEN diff_total_chars IS NOT NULL AND {}
+                THEN lower(int8multirange(int8range(0, diff_total_chars, '[)')) - diff_read_ranges)
+                END AS first_unread_char """
+        ).format(owner)
+        page_parameters.insert(0, lease_generation)
     with connection.cursor(row_factory=class_row(_RunFileRow)) as page_cursor:
         rows = page_cursor.execute(
             sql.SQL(
                 "SELECT id, path, change_status, previous_path, is_changed_path, "
                 "domain, review_mode, diff_state "
-                "FROM review_agent.review_run_files WHERE "
             )
+            + gap
+            + sql.SQL("FROM review_agent.review_run_files AS file WHERE ")
             + sql.SQL(" AND ").join(page_clauses)
             + sql.SQL(" ORDER BY path LIMIT %s"),
             tuple(page_parameters),

@@ -675,6 +675,7 @@ def load_live_changed_file_page(
     changed_only: bool = True,
     diff_state: DiffState | None = None,
     part: int = 0,
+    lease_generation: int | None = None,
 ) -> postgres_coverage.RunFilePage:
     load_live_snapshot(
         runtime,
@@ -695,6 +696,7 @@ def load_live_changed_file_page(
             changed_only=changed_only,
             diff_state=diff_state,
             part=part,
+            lease_generation=lease_generation,
         )
 
 

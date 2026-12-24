@@ -132,10 +132,11 @@ export function ConfirmAction({
         { ...body, reason: reasonLabel ? reason.trim() : label },
         AbortSignal.timeout(30_000),
       ),
-    onSuccess: async () => {
+    onSuccess: () => {
       setOpen(false);
-      await refresh();
+      const refreshing = refresh();
       done?.();
+      return refreshing;
     },
   });
   const denied =
@@ -746,16 +747,32 @@ export function TeamsPage() {
   );
 }
 
+// Entering an address can also update someone on another page.
+const emptyMembership = { email: "", role: "" } as const;
+
 function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const scope = useScope();
   const refresh = useTeamRefresh();
   const [offset, setOffset] = useState(0);
-  const [email, setEmail] = useState("");
   const emailField = useRef<HTMLInputElement>(null);
-  const [role, setRole] = useState<TeamRole>("viewer");
+  type Member = TeamMemberPage["items"][number];
+  const [draft, setDraft] = useState<{
+    email: string;
+    role: TeamRole | "";
+    selected?: Member & { offset: number };
+  }>(emptyMembership);
+  const { email, role, selected } = draft;
+  const unchanged = selected?.role === role;
   /** Null until someone touches the disclosure, so it can open itself for a
    *  team with nobody in it and close once the list has something to show. */
   const [addOpen, setAddOpen] = useState<boolean | null>(null);
+  const focusEmailOnOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (addOpen && focusEmailOnOpen.current) {
+      focusEmailOnOpen.current = false;
+      emailField.current?.focus();
+    }
+  }, [addOpen]);
   const query = useQuery({
     queryKey: ["team-members", team.id, offset, "scoped", scope.key],
     queryFn: ({ signal }) =>
@@ -764,8 +781,21 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         signal,
       ),
   });
-  type Member = TeamMemberPage["items"][number];
   const { compact, ref } = useTableLayout(maintain ? 720 : 560);
+  function prefill(member: Member, draftRole: TeamRole | "" = member.role) {
+    setDraft({ email: member.email, role: draftRole, selected: { ...member, offset } });
+  }
+  if (selected && query.isSuccess && !query.isFetching) {
+    const current = query.data.items.find(row => row.user_id === selected.user_id);
+    // Refresh the role and its baseline together. A poll must never enable Save.
+    if (current && current.role !== selected.role) prefill(current);
+    // Follow this account across pages and address changes without losing the draft role.
+    else if (current && (offset !== selected.offset || current.email !== email)) prefill(current, role);
+    // A missing row on another page says nothing about the selected member.
+    const wholeTeam = offset === 0 && query.data.next_offset === null;
+    if (!current && (offset === selected.offset || wholeTeam))
+      setDraft(emptyMembership);
+  }
   function memberRole(member: Member) {
     const label = member.role === "maintainer" ? "Maintainer" : "Viewer";
     if (!maintain) return label;
@@ -773,14 +803,16 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       <Button
         label={label}
         isDisabled={save.isPending}
-        variant="ghost"
         tooltip={`Change ${member.email}'s role`}
         onClick={() => {
           save.reset();
-          setEmail(member.email);
-          setRole(member.role);
-          setAddOpen(true);
-          requestAnimationFrame(() => emailField.current?.focus());
+          prefill(member);
+          // A later frame can steal focus back after Tab reaches the role picker.
+          if (addOpen) emailField.current?.focus();
+          else {
+            focusEmailOnOpen.current = true;
+            setAddOpen(true);
+          }
         }}
       />
     );
@@ -792,6 +824,9 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         label="Remove member"
         path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
         description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
+        done={() => setDraft(latest =>
+          latest.selected?.user_id === member.user_id ? emptyMembership : latest
+        )}
         danger
       />
     );
@@ -827,18 +862,17 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
     { key: "active", header: "Access", width: pixel(150), renderCell: access },
   ];
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (member: { email: string; role: TeamRole }) =>
       write(`/api/teams/${team.id}/members`, "PUT", {
-        email,
-        role,
+        ...member,
         reason: "Team membership updated",
       } satisfies components["schemas"]["TeamMemberUpdate"]),
     onSuccess: async () => {
-      setEmail("");
-      setRole("viewer");
+      setDraft(emptyMembership);
       await refresh();
     },
   });
+  const canSave = !!email.trim() && role !== "" && !unchanged && !save.isPending;
   return (
     <>
       <Heading level={2}>Members</Heading>
@@ -860,7 +894,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
             <Form
               onSubmit={(event) => {
                 event.preventDefault();
-                save.mutate();
+                if (canSave) save.mutate({ email, role });
               }}
             >
               <Grid gap={4} columns={{ minWidth: 240, max: 4, repeat: "fit" }}>
@@ -868,20 +902,21 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   <TextInput
                     ref={emailField}
                     isDisabled={save.isPending}
-                    label={"Account email"}
+                    label={selected ? "Account email (read-only)" : "Account email"}
                     type="email"
-                    isRequired={true}
+                    isReadOnly={!!selected}
+                    isRequired={!selected}
                     value={email}
                     onChange={(value) => {
                       save.reset();
-                      setEmail(value);
+                      setDraft({ ...emptyMembership, email: value });
                     }}
                     {...({
-                      required: true,
+                      required: !selected,
                       maxLength: 320,
                     } satisfies InputHTMLAttributes<HTMLInputElement>)}
                   />
-                  <Text color="secondary">
+                  {!selected && <Text color="secondary">
                     The account must already exist and be active.{" "}
                     {isAdmin(scope.current.role) ? (
                       <>
@@ -895,11 +930,13 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                         member's address changes their role.
                       </>
                     )}
-                  </Text>
+                  </Text>}
                 </VStack>
                 <Selector
                   label="Team role"
-                  isDisabled={save.isPending}
+                  placeholder="Choose a role"
+                  isRequired
+                  isDisabled={!email.trim() || save.isPending}
                   presentation="adaptive"
                   options={[
                     { value: "viewer", label: "Viewer" },
@@ -908,7 +945,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   value={role}
                   onChange={(value) => {
                     save.reset();
-                    setRole(value as TeamRole);
+                    setDraft({ ...draft, role: value as TeamRole });
                   }}
                 />
               </Grid>
@@ -923,8 +960,22 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                   label={String(save.isPending ? "Saving…" : "Save membership")}
                   variant="primary"
                   type="submit"
-                  isDisabled={save.isPending}
+                  isDisabled={!canSave}
                 />
+                {selected && (
+                  <Button
+                    label="Choose another account"
+                    type="button"
+                    variant="secondary"
+                    isDisabled={save.isPending}
+                    onClick={() => {
+                      save.reset();
+                      setDraft(emptyMembership);
+                      emailField.current?.focus();
+                    }}
+                  />
+                )}
+                {unchanged && <Text color="secondary">Choose a different role to save.</Text>}
               </HStack>
             </Form>
           </VStack>
@@ -938,6 +989,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       <Freshness query={query} />
       {query.data?.items.length ? (
         <VStack gap={4} ref={ref}>
+          {maintain && <Text>Select a member's role to edit it.</Text>}
           <Table
             aria-label="Team members"
             data={query.data.items}
@@ -950,10 +1002,12 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
           />
         </VStack>
       ) : query.data ? (
-        <Empty title="No members yet">
-          {maintain
-            ? "Add an existing account by email. A maintainer can then manage this team."
-            : "A maintainer can add accounts to this team."}
+        <Empty title={offset ? "No members on this page" : "No members yet"}>
+          {offset
+            ? "Choose Previous to return to the member list."
+            : maintain
+              ? "Add an existing account by email. A maintainer can then manage this team."
+              : "A maintainer can add accounts to this team."}
         </Empty>
       ) : null}
       {offset || query.data?.next_offset ? (

@@ -16,6 +16,11 @@ async function verify(browser, width) {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const team = { id: 1, name: "Platform", description: "API", role: "maintainer", revision: 1, repository_count: 1 };
+  const member = { user_id: "member", email: "member@example.test", role: "viewer", active: true };
+  const members = [member];
+  const otherMember = id => ({ ...member, user_id: id, email: id + "@example.test", role: "maintainer" });
+  let earlier = otherMember("first");
+  let loseRemovalResponse = false;
   const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
     revision: 2, max_concurrency: 4, allowed_routes: [] };
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
@@ -60,6 +65,19 @@ async function verify(browser, width) {
       const patch = req.postDataJSON();
       writes.push(patch);
       Object.assign(team, { name: patch.name, description: patch.description, revision: team.revision + 1 });
+    }
+    if (api === "/api/teams/1/members" && req.method() === "PUT") {
+      writes.push(req.postDataJSON());
+      members[0] = { ...member, role: req.postDataJSON().role };
+      return route.fulfill({ json: members[0] });
+    }
+    if (api === "/api/teams/1/members/first/remove" && req.method() === "POST") {
+      earlier = null;
+      return route.fulfill({ status: 204 });
+    }
+    if (api === "/api/teams/1/members/member/remove" && req.method() === "POST") {
+      members.length = 0;
+      return loseRemovalResponse ? route.abort() : route.fulfill({ status: 204 });
     }
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
@@ -133,7 +151,9 @@ async function verify(browser, width) {
       "/api/model-connections/1/models": models,
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: accessRevision },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
-      "/api/teams/1/members": { items: [], total: 0 },
+      "/api/teams/1/members": url.searchParams.get("offset") === "50"
+        ? { items: members, next_offset: null }
+        : { items: [earlier ?? members[0] ?? otherMember("next")], next_offset: 50 },
       "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
@@ -1015,6 +1035,97 @@ async function verify(browser, width) {
   assert.equal(await description.inputValue(), "API");
   assert.equal(writes.length, 0);
   await click(btn("Close details"));
+
+  // Focus must be set before the next frame, whether the editor is closed or open.
+  const memberEmail = page.getByRole("textbox", { name: /^Account email/ });
+  const memberRole = page.getByRole("combobox", { name: /^Team role/ });
+  await click(btn("Next"));
+  await btn("Viewer").waitFor();
+  if (!touch) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  for (let i = 0; i < 2; i++) {
+    await click(btn("Viewer"));
+    assert.equal(await memberEmail.inputValue(), member.email);
+    assert(await memberEmail.evaluate(el => el.matches(":focus")));
+    assert(await btn("Save membership").isDisabled());
+    if (!touch) {
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      await page.clock.runFor(17);
+      assert(await memberRole.evaluate(el => el.matches(":focus")));
+    }
+  }
+  if (!touch) await page.clock.resume();
+  async function saveMembership(expected) {
+    await click(btn("Save membership"));
+    await page.getByText("Membership saved.").waitFor();
+    assert.deepEqual(writes.splice(0).map(({ email, role }) => [email, role]), [[member.email, expected]]);
+  }
+  await click(btn("Remove member"));
+  const memberRefresh = Promise.withResolvers();
+  await page.route("**/api/teams/1/members?offset=50", r => memberRefresh.promise.then(() => r.fallback()), { times: 1 });
+  await click(btn("Remove member").last());
+  await btn("Choose another account").waitFor({ state: "hidden" });
+  assert.equal(await memberEmail.inputValue(), "");
+  memberRefresh.resolve();
+  await page.getByText("No members on this page").waitFor();
+  async function restoreViewer() {
+    await memberEmail.fill(member.email);
+    assert(await btn("Save membership").isDisabled());
+    await click(memberRole);
+    await click(page.getByRole("option", { name: /^Viewer/ }));
+    await saveMembership("viewer");
+  }
+  await restoreViewer();
+  await click(btn("Viewer"));
+  // Removing an earlier row moves the selected viewer onto page one.
+  await selectLast(memberRole, /^Maintainer/);
+  await click(btn("Previous"));
+  if (touch) {
+    member.email = "member2@example.test";
+    members[0].email = member.email;
+  }
+  await click(btn("Remove member"));
+  await click(btn("Remove member").last());
+  await btn("Viewer").waitFor();
+  assert.equal(await memberEmail.inputValue(), member.email);
+  assert.match(await memberRole.innerText(), /Maintainer/);
+  assert(await btn("Save membership").isEnabled());
+  assert(await btn("Next").isEnabled());
+  loseRemovalResponse = true;
+  await click(btn("Remove member"));
+  await click(btn("Remove member").last());
+  await page.getByText("Could not confirm the action.").waitFor();
+  await page.clock.fastForward(10_001);
+  await page.getByText("next@example.test", { exact: true }).waitFor();
+  assert(await btn("Next").isEnabled());
+  assert.equal(await memberEmail.inputValue(), "");
+  assert(await memberEmail.isEditable());
+  await restoreViewer();
+  await click(btn("Viewer"));
+  await selectLast(memberRole, /^Maintainer/);
+  assert.match(await memberRole.innerText(), /Maintainer/);
+  assert(await btn("Save membership").isEnabled());
+  assert.equal(writes.length, 0);
+  await saveMembership("maintainer");
+  await click(btn("Maintainer"));
+  assert(!(await memberEmail.isEditable()));
+  members[0].role = "viewer";
+  await page.clock.fastForward(10_001);
+  await btn("Viewer").waitFor();
+  assert.match(await memberRole.innerText(), /Viewer/);
+  assert(await btn("Save membership").isDisabled());
+  await memberEmail.press("Enter");
+  await click(btn("Choose another account"));
+  assert(await memberEmail.evaluate(el => el.matches(":focus")));
+  await memberEmail.fill("other@example.test");
+  await selectLast(memberRole, /^Maintainer/);
+  assert(await btn("Save membership").isEnabled());
+  if (touch) await memberEmail.tap();
+  await memberEmail.fill(` ${member.email.toUpperCase()} `);
+  assert(await btn("Save membership").isDisabled());
+  await memberEmail.press("Enter");
+  assert.equal(writes.length, 0);
+
   await click(btn("Model and account"));
   await capacity.waitFor();
   await click(editPolicy);

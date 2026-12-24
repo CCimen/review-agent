@@ -16,7 +16,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const previews = [], conflict = Promise.withResolvers();
   const firstPreview = Promise.withResolvers();
   const teamRead = Promise.withResolvers(), filtered = Promise.withResolvers(), sourceRead = Promise.withResolvers();
-  let stallPreview = false, dropRemoval = false, renamed = false;
+  let stallPreview = false, dropRemoval = false, dropAssignment = false, renamed = false;
   let nextOwner = touch ? null : 7;
   let revision = 1, moved = false, owner = null, holdTeam = false, repository;
   await page.addInitScript(() => {
@@ -91,6 +91,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     } });
     if (pathname === endpoint && req.method() === "PUT") {
       writes.push(req.postDataJSON());
+      if (dropAssignment) return;
       if (owner === 1) {
         owner = 7;
         return route.fulfill({ status: 204 });
@@ -354,5 +355,23 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await page.clock.fastForward(10_001);
   assert.deepEqual(previews, [[null, "7"], [null, "7"]]);
   assert.equal(writes.length, 7);
+
+  // The original form must recover a committed assignment without changing team or access.
+  owner = null;
+  dropAssignment = true;
+  await page.goto("/teams?assign_repository=41");
+  await press(assign);
+  await form.getByText(/Move org\/updated and its history to Billing/).waitFor();
+  const pending = page.waitForRequest(r => r.method() === "PUT");
+  await press(submit);
+  await pending;
+  owner = 7;
+  repository = "org/confirmed";
+  await page.evaluate(() => window.expireMove());
+  await press(refresh);
+  await page.getByText("org/confirmed now belongs to Billing", { exact: true }).waitFor();
+  await form.waitFor({ state: "hidden" });
+  await page.waitForURL(url => !url.searchParams.has("assign_repository"));
+  assert.deepEqual(writes.slice(7), [payload("v2")]);
   await page.close();
 };

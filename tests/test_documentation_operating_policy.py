@@ -249,6 +249,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             self.assertEqual(response.status_code, status, response.text)
         self.fixture.login("maintainer@example.com")
         self.save_team("manual")
+        self.assertTrue(self.save_repository(repository_id, "manual")["can_manage"])
         self.assertEqual(
             self.client.get(
                 f"/api/repositories/{self.repositories[2]}/documentation"
@@ -284,6 +285,42 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail(f"Expected {count} calls waiting for this transaction")
+
+    def test_ownership_preview_follows_a_rename_after_the_scoped_lookup(self) -> None:
+        repository_id = self.repositories[0]
+        execute = psycopg.Connection.execute
+        renamed_id = None
+
+        def rename_after_lookup(connection, query, params=None, **kwargs):
+            nonlocal renamed_id
+            cursor = execute(connection, query, params, **kwargs)
+            if (
+                renamed_id is None
+                and params == (repository_id,)
+                and isinstance(query, psycopg.sql.Composable)
+            ):
+                with psycopg.connect(DSN) as writer, writer.transaction():
+                    renamed_id = registry.ensure_repository(
+                        writer,
+                        registry.RepositoryDefinition(
+                            provider="github",
+                            provider_repository_id=930,
+                            full_name="example/new",
+                        ),
+                    ).id
+            return cursor
+
+        with patch.object(psycopg.Connection, "execute", rename_after_lookup):
+            response = self.client.get(
+                f"/api/repository-ownership/{repository_id}/preview",
+                params={"destination_team_id": self.other},
+            )
+        self.assertEqual(renamed_id, repository_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        self.assertEqual(preview["repository_id"], repository_id)
+        self.assertEqual(preview["repository"], "example/new")
+        self.assertEqual(preview["previous_team_id"], self.team)
 
     def test_ownership_preview_recovers_after_access_lock_timeout(self) -> None:
         from review_agent.postgres import team_access

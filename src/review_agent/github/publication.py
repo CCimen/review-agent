@@ -563,7 +563,8 @@ class GitHubIssueCommentGateway:
         remaining = max_pages
         page_size = 100
         smaller = {100: 25, 50: 25, 25: 5, 20: 10, 10: 5, 5: 1}
-        chunks_per_page = page_size // smaller[page_size]
+        quarter_size = smaller[page_size]
+        chunks_per_page = page_size // quarter_size
         seen_through = 0
 
         # Track a complete prefix up to 25 rows, or 50 if a half fits.
@@ -725,12 +726,17 @@ class GitHubIssueCommentGateway:
             # A split scan must fit the recheck in the original request budget.
             recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
             tail = newest_first and page == last_page and page > 1
-            # A summary can start a fourth quarter or push the old tail
-            # one page back. Reserve a read for every earlier page, including
-            # the cheapest possible recheck of the discovery page.
+            # A summary can start another quarter or push the old tail back
+            # one page. Only the last page can use fewer than four quarters.
+            # Reserve one read per intervening page and a first-page recheck.
+            available = remaining - (page - 2)
+            quarter_budget = min(chunks_per_page, available - first_minimum)
             can_quarter = (
                 newest_first and page > 1 and page >= last_page - 1
-                and first_minimum <= remaining - chunks_per_page - (page - 2) <= first_page_reads
+                # Finer splits of page one cannot fit even after skipping a probe.
+                and split_hints.get(1, quarter_size) >= quarter_size
+                and quarter_budget >= (2 if tail else chunks_per_page)
+                and available - quarter_budget <= first_page_reads
             )
             use_quarters = can_quarter and sizing is not None and sizing.quartered_tail == page
             if use_quarters:
@@ -761,20 +767,22 @@ class GitHubIssueCommentGateway:
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
                 if use_quarters:
-                    # Start at the fourth quarter, then work backwards.
-                    reserved = remaining - chunks_per_page
+                    reserved = remaining - quarter_budget
                 before_split = remaining
                 items = split(page, page_size, last, reserved)
-                # Learn only from actual quarter reads, or a half that
-                # overflowed into two quarters. Narrower splits cannot fit.
+                # Only predict a new quarter after seeing a real split.
+                # Two reads can also mean two successful halves, so require
+                # a capped first half in that case. Narrower splits cannot fit.
                 reads = before_split - remaining
                 hint = split_hints.get(page)
                 quarters = (
-                    hint is not None and hint >= smaller[page_size]
-                    and chunks_per_page - 1 <= reads <= chunks_per_page + 1
+                    hint is not None and hint >= quarter_size
+                    and (hint == quarter_size or reads >= chunks_per_page - 1)
+                    and reads <= chunks_per_page + 1
+                    and (quarter_budget - 1) * quarter_size <= len(items) <= quarter_budget * quarter_size
                 )
-                if quarters and len(items) >= page_size - smaller[page_size]:
-                    if tail:
+                if quarters:
+                    if tail and quarter_budget >= 3:
                         quartered_tail = page
                     if can_quarter and sizing is not None and reads >= chunks_per_page:
                         measured_page = page

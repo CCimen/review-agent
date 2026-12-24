@@ -443,6 +443,9 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([], 400, [""] * 50 + [large] * 50),
             ([], 500, [large] * 75),
             ([medium] * 100, 200, [large] * 75),
+            ([], 600, [large] * 50),
+            ([medium] * 100, 400, [large] * 50),
+            ([large] * 100, 200, [large] * 50),
             ([""] * 50 + [large] * 50, 0, ["界" * 47_000] * 14),
         ):
             with self.subTest(first=len(first), middle=middle, count=len(tail)):
@@ -461,6 +464,24 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     )
                     self.assertEqual([item.comment_id for item in comments], list(range(len(items), 0, -1)))
                     self.assertLessEqual(opener.open.call_count, 10)
+
+    def test_cold_scan_can_retry_a_tail_with_only_two_or_three_quarters_left(self) -> None:
+        for middle, tail in ((700, ["界" * 26_333] * 25), (600, ["x" * 61_500] * 50)):
+            with self.subTest(middle=middle):
+                bodies = [""] * middle + tail + ["s" * 40_000]
+                items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
+                opener = Mock(spec=urllib.request.OpenerDirector)
+                opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
+                gateway = GitHubIssueCommentGateway("token", opener=opener)
+                sizing = publication_module.CommentPageSizing()
+                with self.assertRaisesRegex(GitHubPublicationError, "github_comment_scan_budget_too_small") as caught:
+                    gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True, sizing=sizing)
+                self.assertTrue(caught.exception.retryable)
+                self.assertEqual(opener.open.call_count, 10)
+                opener.open.reset_mock()
+                result = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True, sizing=sizing)
+                self.assertEqual([item.comment_id for item in result], list(range(len(items), 0, -1)))
+                self.assertLessEqual(opener.open.call_count, 10)
 
     def test_retry_replans_a_cold_or_stale_comment_scan_without_reusing_rows(self) -> None:
         opener = Mock(spec=urllib.request.OpenerDirector)

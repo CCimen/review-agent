@@ -136,6 +136,15 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan.unassigned, ("c/migration.sql", "c/reader.py"))
 
+    def test_more_priority_files_cannot_displace_a_migration_that_fit_a_gap(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a.py", 16_000), ("b/migration.sql", 8_000), ("c/migration.sql", 16_000),
+             ("d/migration.sql", 8_000), ("e/migration.sql", 2_000)],
+            part_target=15_000, part_limit=20_000, max_parts=1,
+        )
+        # Prioritizing b and d loses e even though it raises the migration count.
+        self.assertEqual(plan.parts, (("a.py", "e/migration.sql"),))
+
     def test_a_shorter_migration_first_plan_must_catch_up_after_filling_gaps(self) -> None:
         tail = [
             ("b.py", 10_000), ("c.py", 5_000), ("d.py", 20_000), ("e.py", 2_000),

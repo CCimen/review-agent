@@ -338,8 +338,8 @@ def plan_review_parts(
 
     ``files`` pairs each changed path with its patch size. Use estimated
     batch overhead to balance sessions without excluding more files.
-    Paths are packed in path order unless putting migration and infrastructure
-    paths first fits more of them without reducing the file count. Smaller
+    Reordering must cover more migration and infrastructure files without
+    losing any of those paths or reducing the total file count. Smaller
     files may fill gaps within the selected parts. A file larger than the
     patch limit stays unassigned when the other patches require a split.
     """
@@ -357,39 +357,24 @@ def plan_review_parts(
             if _migration_path(path) or _infrastructure_path(path)
         }
 
-        def filled(groups: list[tuple[str, ...]]) -> ReviewPartPlan:
-            return _fill_part_gaps(groups, ordered, priority, part_limit)
-
-        def assigned_priority(groups: list[tuple[str, ...]]) -> int:
-            return sum(path in priority for group in groups for path in group)
-
         parts = parts[:max_parts]
-        assigned = assigned_priority(parts)
-        if assigned == len(priority):
-            return filled(parts)
+        original = _fill_part_gaps(parts, ordered, priority, part_limit)
+        missing = priority.intersection(original.unassigned)
+        if not missing:
+            return original
 
         # Stable within each tier. Keep neighbours together on a tie.
         readable.sort(key=lambda item: item[0] not in priority)
         candidate = _pack_in_order(readable, part_limit)[:max_parts]
-        original = filled(parts)
         if candidate == parts:
             return original
-        alternative = filled(candidate)
-
-        # A better prefix can still leave more files out after filling gaps.
+        alternative = _fill_part_gaps(candidate, ordered, priority, part_limit)
         if len(alternative.unassigned) > len(original.unassigned):
             return original
-        missing = priority.intersection(original.unassigned)
-        other_missing = priority.intersection(alternative.unassigned)
-        if len(other_missing) >= len(missing):
-            return original
 
-        # A shorter or tied prefix can catch up only if it keeps every
-        # priority file the filled path-order plan would have covered.
-        if other_missing < missing or (
-            assigned_priority(candidate) > assigned
-            and sum(map(len, candidate)) >= sum(map(len, parts))
-        ):
+        # A higher count can hide a lost migration. Compare the actual
+        # missing paths after both plans have filled their gaps.
+        if priority.intersection(alternative.unassigned) < missing:
             return alternative
         return original
 

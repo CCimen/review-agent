@@ -143,8 +143,9 @@ larger than the largest part, are together larger than that part
    path order. If they need more than twelve parts, the planner also tries
    putting [migration and infrastructure paths](./OPERATIONS.md#split-reviews)
    first. The planner fills gaps in each arrangement with smaller files
-   before comparing them. It switches only if more migration and infrastructure
-   files fit without reducing the total number of assigned files.
+   before comparing them. It switches only if the new plan keeps every
+   migration and infrastructure file that already fit, adds at least one
+   more of those files and assigns at least as many files overall.
 2. Each part runs as its own job and session. A part cannot report while a diff
    assigned to it is unread or only partly read; a diff GitHub cannot provide
    is recorded as unavailable.

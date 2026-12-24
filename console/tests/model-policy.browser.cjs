@@ -18,6 +18,8 @@ async function verify(browser, width) {
   const team = { id: 1, name: "Platform", description: "API", role: "maintainer", revision: 1, repository_count: 1 };
   const member = { user_id: "member", email: "member@example.test", role: "viewer", active: true };
   const members = [member];
+  const otherMember = id => ({ ...member, user_id: id, email: id + "@example.test", role: "maintainer" });
+  let earlier = otherMember("first");
   let loseRemovalResponse = false;
   const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
     revision: 2, max_concurrency: 4, allowed_routes: [] };
@@ -66,6 +68,10 @@ async function verify(browser, width) {
       writes.push(req.postDataJSON());
       members[0] = { ...member, role: req.postDataJSON().role };
       return route.fulfill({ json: members[0] });
+    }
+    if (api === "/api/teams/1/members/first/remove" && req.method() === "POST") {
+      earlier = null;
+      return route.fulfill({ status: 204 });
     }
     if (api === "/api/teams/1/members/member/remove" && req.method() === "POST") {
       members.length = 0;
@@ -143,7 +149,7 @@ async function verify(browser, width) {
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
       "/api/teams/1/members": url.searchParams.get("offset") === "50"
         ? { items: members, next_offset: null }
-        : { items: [{ ...member, user_id: "first", email: "first@example.test", role: "maintainer" }], next_offset: 50 },
+        : { items: [earlier ?? members[0] ?? otherMember("next")], next_offset: 50 },
       "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
@@ -789,12 +795,27 @@ async function verify(browser, width) {
   }
   await restoreViewer();
   await click(btn("Viewer"));
+  // Removing an earlier row moves the selected viewer onto page one.
+  await selectLast(memberRole, /^Maintainer/);
+  await click(btn("Previous"));
+  if (touch) {
+    member.email = "member2@example.test";
+    members[0].email = member.email;
+  }
+  await click(btn("Remove member"));
+  await click(btn("Remove member").last());
+  await btn("Viewer").waitFor();
+  assert.equal(await memberEmail.inputValue(), member.email);
+  assert.match(await memberRole.innerText(), /Maintainer/);
+  assert(await btn("Save membership").isEnabled());
+  assert(await btn("Next").isEnabled());
   loseRemovalResponse = true;
   await click(btn("Remove member"));
   await click(btn("Remove member").last());
   await page.getByText("Could not confirm the action.").waitFor();
   await page.clock.fastForward(10_001);
-  await page.getByText("No members on this page").waitFor();
+  await page.getByText("next@example.test", { exact: true }).waitFor();
+  assert(await btn("Next").isEnabled());
   assert.equal(await memberEmail.inputValue(), "");
   assert(await memberEmail.isEditable());
   await restoreViewer();

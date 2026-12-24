@@ -782,13 +782,15 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       ),
   });
   const { compact, ref } = useTableLayout(maintain ? 720 : 560);
-  function prefill(member: Member) {
-    setDraft({ email: member.email, role: member.role, selected: { ...member, offset } });
+  function prefill(member: Member, draftRole: TeamRole | "" = member.role) {
+    setDraft({ email: member.email, role: draftRole, selected: { ...member, offset } });
   }
   if (selected && query.isSuccess && !query.isFetching) {
     const current = query.data.items.find(row => row.user_id === selected.user_id);
     // Refresh the role and its baseline together. A poll must never enable Save.
     if (current && current.role !== selected.role) prefill(current);
+    // Follow this account across pages and address changes without losing the draft role.
+    else if (current && (offset !== selected.offset || current.email !== email)) prefill(current, role);
     // A missing row on another page says nothing about the selected member.
     const wholeTeam = offset === 0 && query.data.next_offset === null;
     if (!current && (offset === selected.offset || wholeTeam))

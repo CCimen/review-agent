@@ -1555,9 +1555,32 @@ async function verify(browser, width) {
   await click(teamLink);
   await page.waitForURL("/teams/1?team_id=1");
   // Going Back before the detail renders can cancel the read after HTTP completion.
-  await page.getByRole("heading", { name: demoted.name, level: 1, exact: true }).waitFor();
+  const teamHeading = page.getByRole("heading", { name: demoted.name, level: 1, exact: true });
+  await teamHeading.waitFor();
   await page.goBack();
   await accessRow.getByText(/Viewer/).waitFor();
+  if (touch) {
+    await accessRow.getByText("Your access", { exact: true }).waitFor();
+    assert((await teamLink.boundingBox()).height >= 44);
+  }
+  assert(await teamLink.evaluate(el => el === document.activeElement));
+
+  // Forward and Back revisit the same entry. A refresh can then remove the row.
+  await page.goForward();
+  await teamHeading.waitFor();
+  await page.clock.fastForward(10_001);
+  const releaseDirectory = Promise.withResolvers();
+  await page.route(directory, async r => {
+    await releaseDirectory.promise;
+    await r.fulfill({ json: kept });
+  }, { times: 1 });
+  await page.goBack();
+  await teamLink.waitFor();
+  assert(await teamLink.evaluate(el => el === document.activeElement));
+  releaseDirectory.resolve();
+  await teamLink.waitFor({ state: "detached" });
+  const teamsHeading = page.getByRole("heading", { name: "Teams", level: 1, exact: true });
+  assert(await teamsHeading.evaluate(el => el === document.activeElement));
 
   // Losing another membership changes access, not the selected workspace's role.
   const selectedOther = page.waitForResponse("**/api/teams/2");

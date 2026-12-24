@@ -8,8 +8,8 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import type { ComponentProps, InputHTMLAttributes, ReactNode, RefObject } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { To } from "react-router-dom";
 import {
   Link,
@@ -44,6 +44,7 @@ interface Scope {
   teams: TeamPage | undefined;
   key: string;
   directoryKey: string;
+  directoryReturns: RefObject<Map<string, string>>;
   path: (path: string) => string;
 }
 const ScopeContext = createContext<Scope | null>(null);
@@ -157,6 +158,7 @@ export function ScopeProvider({
   // Resolving a member's only workspace must not remount the team directory.
   const memberDirectory = current.role === "member" && !denied;
   const directoryKey = memberDirectory ? identity : key;
+  const directoryReturns = useRef(new Map<string, string>());
   const directory = useMatch("/teams");
   // Only an explicit team switch can discard the same owner's settings draft.
   const pageKey = useMatch("/settings") && current.role === "owner"
@@ -226,6 +228,7 @@ export function ScopeProvider({
         teams: teams.data,
         key,
         directoryKey,
+        directoryReturns,
         path,
       }}
     >

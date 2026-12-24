@@ -26,7 +26,7 @@ import {
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
   Team,
@@ -476,6 +476,12 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   const interruptedMoves = usePageMoves(tracker);
   const recheck = interruptedMoves?.rechecks[0];
   const scope = useScope();
+  const location = useLocation();
+  const entry = `${scope.directoryKey}:${location.key}`;
+  const returning = useNavigationType() === "POP";
+  const restored = useRef<typeof location | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const directoryTable = useRef<HTMLTableElement>(null);
   const [params, setParams] = useSearchParams();
   const search = params.get("search") ?? "";
   const [adding, setAdding] = useState(false);
@@ -515,13 +521,30 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       renderCell: (team) => (
         <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
           <VStack gap={1}>
-            <Link to={`/teams/${team.id}?team_id=${team.id}`}>
-              <Text wordBreak="break-word">{team.name}</Text>
+            <Link
+              id={`team-link-${team.id}`}
+              to={`/teams/${team.id}?team_id=${team.id}`}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                const targets = scope.directoryReturns.current;
+                targets.delete(entry);
+                targets.set(entry, event.currentTarget.id);
+                // Keep only recent entries, even in a long-lived operator session.
+                if (targets.size > 50) targets.delete(targets.keys().next().value!);
+              }}
+            >
+              <HStack as="span" vAlign="center" minHeight={compact ? 44 : undefined}>
+                <Text wordBreak="break-word" weight={compact ? "semibold" : undefined}>{team.name}</Text>
+              </HStack>
             </Link>
             {compact && (
               <>
+                <HStack gap={2} vAlign="center" wrap="wrap">
+                  <Text type="supporting">Your access</Text>
+                  <Text type="supporting" color="primary" weight="semibold">{access(team)}</Text>
+                </HStack>
                 <Text type="supporting">
-                  {access(team)} · {team.repository_count}{" "}
+                  {team.repository_count}{" "}
                   {team.repository_count === 1 ? "repository" : "repositories"} ·{" "}
                   {team.member_count}{" "}
                   {team.member_count === 1 ? "member" : "members"}
@@ -603,6 +626,8 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       return read<TeamPage>(`/api/teams?${params}`, request).catch(error => {
         if (request.reason?.name === "TimeoutError")
           throw new Error("The team list took too long to load.");
+        if (error instanceof APIError && error.status >= 500)
+          throw new APIError(error.status, "The team list is temporarily unavailable.");
         throw error;
       });
     },
@@ -610,11 +635,27 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   useEffect(() => {
     document.title = "Review Agent · Teams";
   }, []);
+  useLayoutEffect(() => {
+    if (!returning || restored.current === location || query.isPending) return;
+    const linkId = scope.directoryReturns.current.get(entry);
+    if (!linkId) return;
+    // Wait for a cached row to refresh. Forward and Back can revisit this entry.
+    if (query.isSuccess && !query.isFetching) restored.current = location;
+    // Let a user who started searching during a slow return keep the keyboard.
+    if (document.activeElement !== document.body && document.activeElement !== heading.current) return;
+    (document.getElementById(linkId) ?? heading.current)?.focus();
+  }, [location, entry, returning, query.isPending, query.isSuccess, query.isFetching, scope.directoryReturns]);
+  // The compact layout can move the focused row after the list first renders.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active && directoryTable.current?.contains(active))
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [compact]);
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
         <VStack gap={3}>
-          <Heading level={1}>Teams</Heading>
+          <Heading level={1} tabIndex={-1} ref={heading}>Teams</Heading>
           <Text as="p">
             {isAdmin(scope.current.role)
               ? "Platform administration · Manage team membership and repository ownership."
@@ -745,6 +786,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       {query.data?.items.length ? (
         <VStack gap={4} ref={ref}>
           <Table
+            ref={directoryTable}
             aria-label="Teams"
             data={query.data.items}
             columns={compact ? teamColumns.slice(0, 1) : teamColumns}

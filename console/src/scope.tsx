@@ -38,6 +38,7 @@ interface Scope {
   teamId: string | null;
   team: Team | undefined;
   teamKey: readonly (string | null)[];
+  directoryRole: (team: Team) => Team["role"];
   teamQuery: UseQueryResult<Team | null>;
   applyTeamUpdate: (saved: Team) => void;
   teams: TeamPage | undefined;
@@ -109,6 +110,10 @@ export function teamTab(params: URLSearchParams) {
   return params.get("tab") ?? "repositories";
 }
 
+function teamDetailKey(id: string | null, identity: string) {
+  return ["team", id, identity] as const;
+}
+
 export function ScopeProvider({
   current,
   children,
@@ -133,7 +138,7 @@ export function ScopeProvider({
   const teamId =
     routeTeamId ?? requestedTeamId ?? (onlyTeam ? String(onlyTeam.id) : null);
   const valid = teamId === null || /^[1-9]\d{0,18}$/.test(teamId);
-  const teamKey = useMemo(() => ["team", teamId, identity], [teamId, identity]);
+  const teamKey = useMemo(() => teamDetailKey(teamId, identity), [teamId, identity]);
   const selected = useQuery<Team | null>({
     queryKey: teamKey,
     queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
@@ -199,6 +204,11 @@ export function ScopeProvider({
         team: selected.data ?? undefined,
         teamKey,
         teamQuery: selected,
+        directoryRole(team) {
+          // Back can restore a fresh list that predates a visit to a team.
+          const detail = client.getQueryData<Team | null>(teamDetailKey(String(team.id), identity));
+          return detail && detail.revision > team.revision ? detail.role : team.role;
+        },
         applyTeamUpdate(saved) {
           const current = client.getQueryState<Team | null>(teamKey);
           if (

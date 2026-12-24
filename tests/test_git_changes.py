@@ -27,19 +27,30 @@ class GitChangesTests(unittest.TestCase):
         self.assertEqual(file["patch"], "@@ -1,2 +1,2 @@\n--- prior\n+++ current\n last\n")
         self.assertEqual(synthesize_file_diff(file), EDIT.split(b"\0\0")[1].decode())
 
-    def test_deleted_file_uses_its_old_blob_for_finding_context(self) -> None:
+    def test_removed_and_added_files_keep_the_blob_on_the_existing_side(self) -> None:
         zero = "0" * 40
+        addition = (
+            "diff --git a/new file b/new file\nnew file mode 100644\n"
+            f"index {zero}..{NEW}\n--- /dev/null\n+++ b/new file\t\n"
+            "@@ -0,0 +1 @@\n+added\n"
+        )
         raw = (
             f":100644 000000 {OLD} {zero} D\0gone\0"
-            "0\t1\tgone\0\0"
+            f":000000 100644 {zero} {NEW} A\0new file\0"
+            "0\t1\tgone\0" "1\t0\tnew file\0\0"
             "diff --git a/gone b/gone\ndeleted file mode 100644\n"
             f"index {OLD}..{zero}\n--- a/gone\n+++ /dev/null\n"
-            "@@ -1 +0,0 @@\n-removed\n"
+            f"@@ -1 +0,0 @@\n-removed\n{addition}"
         ).encode()
-        files = parse_changes(raw, reported=1, additions=0, deletions=1)
-        (context,) = load_changed_files(Mock(), git_files=files)
-        self.assertEqual(context["context_hash_source"], "blob")
-        self.assertEqual(context["context_hash"], OLD)
+        files = parse_changes(raw, reported=2, additions=1, deletions=1)
+        removed, added = files
+        self.assertEqual((removed["status"], added["status"]), ("removed", "added"))
+        self.assertEqual(synthesize_file_diff(added), addition)
+        contexts = load_changed_files(Mock(), git_files=files)
+        self.assertEqual(
+            [(row["context_hash_source"], row["context_hash"]) for row in contexts],
+            [("blob", OLD), ("blob", NEW)],
+        )
 
     def test_metadata_only_blocks_stay_attached_to_the_right_file(self) -> None:
         raw = (

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
+from review_agent import capacity  # noqa: E402
 from review_agent.domain.review import (  # noqa: E402
     CoverageState,
     DiffPage,
@@ -481,6 +482,31 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             [(item.path, item.diff_state) for item in index.sample_paths],
             [(paths[41], "truncated"), (paths[42], "unseen")],
         )
+
+    def test_file_list_resumes_at_the_last_path_that_fit_the_result(self) -> None:
+        _, _, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=100)
+        paths: list[str] = []
+        cursor = None
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
+            capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)),
+        ):
+            while len(paths) < 100:
+                payload = source_tools.pr_files.__wrapped__(
+                    {"run_id": source.run_id, "cursor": cursor, "diff_state": "unseen"}
+                )
+                self.assertLessEqual(len(payload), 7_000)
+                page = json.loads(payload)
+                self.assertEqual(page["total_matching"], 100)
+                self.assertTrue(page["items"])
+                paths.extend(item["path"] for item in page["items"])
+                cursor = page["next_cursor"]
+                if cursor is None:
+                    break
+                self.assertEqual(cursor, paths[-1])
+        self.assertIsNone(cursor)
+        self.assertCountEqual(paths, [f"src/{i}.py" for i in range(100)])
 
     def test_changed_file_pages_can_list_only_unread_diffs(self) -> None:
         run_id = self.start_run()

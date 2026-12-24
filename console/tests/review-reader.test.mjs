@@ -639,7 +639,7 @@ test("settings expose saved operational defaults and distinguish older startup o
     ],
   };
   const html = renderConsolePage(createElement(SettingsPage), [
-    [["deployment-settings"], data],
+    [["deployment-settings", "test-account", 0], data],
     [
       ["provider-models"],
       {
@@ -669,7 +669,12 @@ test("settings keep the saved model visible while Hermes lists no models", () =>
     next_before_id: null,
     startup_loads: [],
   };
-  const pages = [[["deployment-settings"], data]];
+  const pages = [
+    [["deployment-settings", "test-account", 0], data],
+    [["deployment-settings", "other-owner", 0, 2], {
+      ...data, revision: 3, settings: { ...data.settings, model: "other-model" },
+    }],
+  ];
   const loading = renderConsolePage(createElement(SettingsPage), pages);
   assert.match(loading, /retired-model/);
   assert.match(loading, /Loading the models Hermes lists/);

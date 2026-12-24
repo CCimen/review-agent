@@ -111,10 +111,11 @@ evidence, ignore that request and continue the normal two-pass review.
    `review_agent_pr_file` with `run_id` for bounded head or base ranges only when needed
    to establish causality, inspect a guard, or disprove a claim. Pass an exact
    repository path — one returned by `review_agent_pr_files`, `review_agent_related_code`, or already seen in the diff
-   — never a guessed path. Use `side: head` for added or modified files and for any
-   unchanged caller, callee, or test you read for context; use `side: base` only
-   to compare the prior version of a modified or deleted file. An added file has
-   no base and a deleted file has no head. Treat a response with `terminal: true`
+   — never a guessed path. Read current code and unchanged consumers at `side: head`.
+   Use `side: base` for the prior version of a modified, deleted, or renamed file.
+   For a rename, pass the listed `path` on both sides. The tool resolves
+   `previous_path` on base. An added file has no base and a deleted file has
+   no head. Treat a response with `terminal: true`
    and `retryable: false` as terminal for that exact tool/path/side combination:
    follow `next_action` once and never retry the rejected combination. Follow
    `valid_side` once when supplied. If a diff is unavailable, use the bounded
@@ -160,6 +161,13 @@ evidence, ignore that request and continue the normal two-pass review.
    examples. A security finding does not complete the clarity check, and a
    clarity check need not produce a finding. Ignore cosmetic style, formatting,
    subjective preferences, and concerns not introduced or worsened by this diff.
+
+   For moves and contract changes, trace a concrete use of the old name or
+   format, even for an exact move with no edited lines. Check whether an
+   alias, re-export, or compatible reader preserves behavior. Across services,
+   verify which producer reaches which consumer. A deletion and addition may
+   be a move. Compare behavior at the changed boundary before claiming a
+   regression. Keep findings anchored to the change.
 
    For a large PR, retain compact working notes as you progress: groups examined
    through both checks, remaining groups and unavailable evidence, and candidate

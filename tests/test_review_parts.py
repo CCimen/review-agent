@@ -242,13 +242,29 @@ class ReviewPartPlanTests(unittest.TestCase):
         self.assertEqual(plan.parts, ())
         self.assertEqual(plan.unassigned, ())
 
+    def test_overhead_balances_parts_without_displacing_a_patch_that_fits(self) -> None:
+        files = [("a", 1), ("b", 1), ("c", 1), ("d", 1)]
+        plan = review_domain.plan_review_parts(
+            files, part_target=40, part_limit=60, max_parts=2,
+            overhead={"a": 59, "b": 50, "c": 50, "d": 50},
+        )
+        self.assertEqual(plan.parts, (("a", "b"), ("c", "d")))
+        self.assertEqual(plan.unassigned, ())
+
+    def test_one_large_patch_does_not_raise_the_target_for_other_parts(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a", 60), ("b", 20), ("c", 20), ("d", 20)],
+            part_target=40, part_limit=60,
+        )
+        self.assertEqual(plan.parts, (("a",), ("b", "c"), ("d",)))
+
     def test_a_missing_patch_is_sized_from_its_changed_lines(self) -> None:
-        self.assertEqual(review_domain.changed_file_diff_size(patch="abc", changes=9), 3)
+        self.assertEqual(review_domain.changed_file_diff_size(patch_chars=3, changes=9), 3)
         self.assertEqual(
-            review_domain.changed_file_diff_size(patch=None, changes=100),
+            review_domain.changed_file_diff_size(patch_chars=0, changes=100),
             100 * review_domain.MISSING_PATCH_CHARS_PER_LINE,
         )
-        self.assertEqual(review_domain.changed_file_diff_size(patch=None, changes=0), 1)
+        self.assertEqual(review_domain.changed_file_diff_size(patch_chars=0, changes=0), 1)
 
 
 if __name__ == "__main__":

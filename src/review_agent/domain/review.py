@@ -206,10 +206,14 @@ PART_TARGET_WINDOW_FRACTION = 0.5
 # GitHub omits the patch of a very large or binary file. Measured on a 662-file
 # production pull request: 48 patch characters per changed line.
 MISSING_PATCH_CHARS_PER_LINE = 48
+# Listing, request and response framing beyond the patch and escaped paths.
+# Measured across 1,000 tiny changes: about 200 chars per file in batches,
+# compared with about 650 for an isolated file fetched to fill a gap.
+BATCHED_FILE_OVERHEAD_CHARS = 200
 
 
 def part_sizes(*, context_tokens: int, compaction_tokens: int) -> tuple[int, int]:
-    """Preferred and largest part, in diff characters, for one session window.
+    """Preferred and largest part, in estimated characters, for one session.
 
     The largest part is predicted to stay below the point where the session
     starts compacting, which reduces the risk that a part loses the diffs it
@@ -227,11 +231,21 @@ def part_sizes(*, context_tokens: int, compaction_tokens: int) -> tuple[int, int
     return min(limit, diff_chars(context_tokens * PART_TARGET_WINDOW_FRACTION)), limit
 
 
-def changed_file_diff_size(*, patch: str | None, changes: int) -> int:
-    """Diff characters a reviewer must read for one changed file."""
-    if patch:
-        return len(patch)
-    return max(1, changes * MISSING_PATCH_CHARS_PER_LINE)
+def changed_file_diff_size(*, patch_chars: int, changes: int) -> int:
+    return patch_chars or max(1, changes * MISSING_PATCH_CHARS_PER_LINE)
+
+
+def batched_file_overhead(*, path: str, previous_path: str | None, status: str) -> int:
+    """Listing, request and response framing in addition to the patch."""
+    # The path appears in the index, request and echo, then in two pairs
+    # of diff markers. Added/removed files have one /dev/null instead.
+    current = len(json.dumps(path, ensure_ascii=False)) - 2
+    if previous_path:
+        previous = len(json.dumps(previous_path, ensure_ascii=False)) - 2
+        paths = 5 * current + 3 * previous
+    else:
+        paths = (6 if status in {"added", "removed"} else 7) * current
+    return BATCHED_FILE_OVERHEAD_CHARS + paths
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,17 +257,25 @@ class ReviewPartPlan:
 
 
 def _pack_in_order(
-    files: Sequence[tuple[str, int]], budget: int
+    files: Sequence[tuple[str, int]],
+    patch_limit: int,
+    *,
+    costs: Mapping[str, int] | None = None,
+    budget: int | None = None,
 ) -> list[tuple[str, ...]]:
     parts: list[tuple[str, ...]] = []
     current: list[str] = []
-    used = 0
+    used = estimated = 0
     for path, size in files:
-        if current and used + size > budget:
+        cost = costs[path] if costs is not None else size
+        if current and (
+            used + size > patch_limit or (budget is not None and estimated + cost > budget)
+        ):
             parts.append(tuple(current))
-            current, used = [], 0
+            current, used, estimated = [], 0, 0
         current.append(path)
         used += size
+        estimated += cost
     parts.append(tuple(current))
     return parts
 
@@ -312,35 +334,25 @@ def plan_review_parts(
     part_target: int,
     part_limit: int,
     max_parts: int = MAX_REVIEW_PARTS,
+    overhead: Mapping[str, int] | None = None,
 ) -> ReviewPartPlan:
     """Split changed files into parts one reviewer session can read.
 
-    ``files`` pairs each changed path with its diff size. Paths are packed in
-    path order unless putting migration and infrastructure paths first fits
-    more of them without reducing the total file count. On overflow, smaller
-    files may fill gaps within the selected parts. Files larger than
-    ``part_limit`` remain unassigned in a split review. When the other files fit
-    ``part_limit`` the review is not split and nothing is excluded. Its single
-    session reads a larger file as far as it gets.
+    ``files`` pairs each changed path with its patch size. Use estimated
+    batch overhead to balance sessions without excluding more files.
+    Paths are packed in path order unless putting migration and infrastructure
+    paths first fits more of them without reducing the file count. Smaller
+    files may fill gaps within the selected parts. A file larger than the
+    patch limit stays unassigned when the other patches require a split.
     """
     ordered = sorted(files)
     oversized = tuple(path for path, size in ordered if size > part_limit)
     readable = [(path, size) for path, size in ordered if size <= part_limit]
-    total = sum(size for _, size in readable)
-    if total <= part_limit:
+    raw = sum(size for _, size in readable)
+    if len(readable) < 2 or (oversized and raw <= part_limit):
+        # A split would leave the oversized path out of every part.
         return ReviewPartPlan(parts=(), unassigned=())
-    # Whole files rarely fill a part exactly, so find the smallest part size
-    # that fits max_parts. Packing in a fixed order never needs more parts when
-    # the size grows.
-    low = min(part_limit, max(part_target, -(-total // max_parts)))
-    high = part_limit
-    while low < high:
-        middle = (low + high) // 2
-        if len(_pack_in_order(readable, middle)) <= max_parts:
-            high = middle
-        else:
-            low = middle + 1
-    parts = _pack_in_order(readable, low)
+    parts = _pack_in_order(readable, part_limit)
     if len(parts) > max_parts:
         priority = {
             path for path, _ in readable
@@ -380,6 +392,25 @@ def plan_review_parts(
         ):
             return alternative
         return original
+
+    # The patch limit is calibrated on real reviews. The estimated cost of
+    # tool calls is a balancing target, not a reason to drop assigned paths.
+    framing = overhead or {}
+    costs = {path: size + framing.get(path, 0) for path, size in readable}
+    total = sum(costs.values())
+    if total <= part_limit:
+        return ReviewPartPlan(parts=(), unassigned=())
+    low = max(part_target, -(-total // max_parts))
+    high = max(low, max(sum(costs[path] for path in part) for part in parts))
+    # The initial patch-only packing is feasible. A larger tool budget never
+    # needs more parts in fixed path order, so search for the smallest fit.
+    while low < high:
+        middle = (low + high) // 2
+        if len(_pack_in_order(readable, part_limit, costs=costs, budget=middle)) <= max_parts:
+            high = middle
+        else:
+            low = middle + 1
+    parts = _pack_in_order(readable, part_limit, costs=costs, budget=low)
     return ReviewPartPlan(parts=tuple(parts), unassigned=oversized)
 
 

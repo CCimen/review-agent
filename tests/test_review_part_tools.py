@@ -186,7 +186,7 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertEqual(capacity.current(), before)
 
     def initialize(
-        self, *, window: ModelWindow | None
+        self, *, window: ModelWindow | None, files: list[dict[str, object]] | None = None
     ) -> tuple[Any, Mock, Mock]:
         client = Mock()
         client.get_review_pull.return_value = SimpleNamespace(
@@ -194,7 +194,7 @@ class ReviewPartToolTests(unittest.TestCase):
         )
         client.get_changed_files_page.return_value = ReviewSourceBytes(
             state="ok", truncated=False, headers={},
-            body=json.dumps([
+            body=json.dumps(files or [
                 {"filename": f"src/{name}.py", "status": "modified", "sha": "c" * 40,
                  "additions": 1, "deletions": 1, "changes": 2, "patch": "+" * 300_000}
                 for name in "abc"
@@ -233,6 +233,22 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertGreater(len(plan.parts), 1)
         # The split released the lease: no snapshot is loaded with it afterwards.
         self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted"])
+
+    def test_patchless_moves_can_need_parts_due_to_their_old_paths(self) -> None:
+        # This window allows about 3,150 characters. Only the previous
+        # paths make the listing and diff exceed it.
+        files = [
+            {"filename": f"{name}.py", "previous_filename": "old/" * 100 + f"{name}.py",
+             "status": "renamed", "changes": 0}
+            for name in "abc"
+        ]
+        _, split, _ = self.initialize(
+            window=replace(WINDOW, context_tokens=20_000, compaction_tokens=16_000),
+            files=files,
+        )
+        plan = split.call_args.kwargs["plan"]
+        self.assertEqual(plan.parts, (("a.py",), ("b.py",), ("c.py",)))
+        self.assertEqual(plan.unassigned, ())
 
     def test_a_caller_that_may_not_split_initializes_as_before(self) -> None:
         result, split, snapshot = self.initialize(window=None)

@@ -183,7 +183,15 @@ class ChangedFilesIntegrationTests(unittest.TestCase):
         master[100]["patch"] = "@@ -1 +1 @@\n-x\n+y"
         master[99]["filename"] = "src/file_0001.py "
         master[101]["filename"] = "src\\file_0101.py"
-        full = source_tools.load_changed_files(self._source(master))
+        full = source_tools.load_changed_files(
+            self._source(master), patch_paths={f["filename"] for f in master}
+        )
+        inventory = source_tools.load_changed_files(self._source(master))
+        self.assertTrue(all(entry["patch"] is None for entry in inventory))
+        self.assertEqual(
+            [entry["patch_chars"] for entry in inventory],
+            [len(f["patch"]) for f in master],
+        )
         selected = source_tools.load_changed_files(
             self._source(master), patch_paths={"src/file_0001.py", "src/file_0101.py"}
         )

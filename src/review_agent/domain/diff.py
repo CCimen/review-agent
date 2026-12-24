@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+import zlib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, TypedDict
@@ -78,41 +79,72 @@ class AssembledBatch:
 _UTF8_BLOCK_CHARS = 16 * 1024
 
 
-def _storage_bytes(data: str | tuple[bytes, ...]) -> int:
-    return sys.getsizeof(data) + (0 if isinstance(data, str) else sum(map(sys.getsizeof, data)))
+@dataclass(frozen=True, slots=True)
+class _PackedPages:
+    blocks: tuple[bytes, ...]
+
+
+_BlockData = str | bytes | tuple[bytes, ...] | _PackedPages
+
+
+def _utf8_blocks(text: str) -> Iterable[bytes]:
+    for i in range(0, len(text), _UTF8_BLOCK_CHARS):
+        yield text[i:i + _UTF8_BLOCK_CHARS].encode("utf-8")
+
+
+def _storage_bytes(data: _BlockData) -> int:
+    if isinstance(data, _PackedPages):
+        return sys.getsizeof(data) + _storage_bytes(data.blocks)
+    return sys.getsizeof(data) + (sum(map(sys.getsizeof, data)) if isinstance(data, tuple) else 0)
 
 
 @dataclass(frozen=True, slots=True)
 class _DiffChunk:
     path: str
-    data: str | tuple[bytes, ...]
+    # Bare bytes are one locally compressed block. Tuples hold uncompressed UTF-8.
+    data: _BlockData
     chars: int
-    content_sha256: str
+    content_sha256: bytes
 
     @classmethod
     def create(cls, path: str, text: str) -> _DiffChunk:
         if text.isascii():
-            return cls(path, text, len(text), hashlib.sha256(text.encode()).hexdigest())
+            return cls(path, text, len(text), hashlib.sha256(text.encode()).digest())
 
         # One wide character can quadruple the storage of the whole Python string.
         # Split by character, never by byte, and hash the same UTF-8 bytes we keep.
-        blocks = tuple(
-            text[i:i + _UTF8_BLOCK_CHARS].encode("utf-8")
-            for i in range(0, len(text), _UTF8_BLOCK_CHARS)
-        )
+        blocks = tuple(_utf8_blocks(text))
         digest = hashlib.sha256()
         for block in blocks:
             digest.update(block)
         data = blocks if _storage_bytes(blocks) < sys.getsizeof(text) else text
-        return cls(path, data, len(text), digest.hexdigest())
+        return cls(path, data, len(text), digest.digest())
+
+    def compressed(self) -> _DiffChunk:
+        if isinstance(self.data, (bytes, _PackedPages)) or self.chars < 512:
+            return self
+        # Compress in character blocks so even a short page in a very large
+        # file can be read without inflating the entire file.
+        blocks = _utf8_blocks(self.data) if isinstance(self.data, str) else self.data
+        pages = tuple(zlib.compress(block, level=1) for block in blocks)
+        packed = pages[0] if len(pages) == 1 else _PackedPages(pages)
+        if _storage_bytes(packed) >= _storage_bytes(self.data):
+            return self
+        return _DiffChunk(self.path, packed, self.chars, self.content_sha256)
 
     def read(self, start: int = 0, end: int | None = None) -> str:
         if isinstance(self.data, str):
             return self.data[start:end]
+        if isinstance(self.data, bytes):
+            return zlib.decompress(self.data).decode("utf-8")[start:end]
         end = self.chars if end is None else end
         first, skip = divmod(start, _UTF8_BLOCK_CHARS)
         stop = (end - 1) // _UTF8_BLOCK_CHARS + 1
-        text = b"".join(self.data[first:stop]).decode("utf-8")
+        if isinstance(self.data, _PackedPages):
+            raw = b"".join(map(zlib.decompress, self.data.blocks[first:stop]))
+        else:
+            raw = b"".join(self.data[first:stop])
+        text = raw.decode("utf-8")
         return text[skip:skip + end - start]
 
 
@@ -127,19 +159,23 @@ class PreparedDiff:
         self._unavailable = tuple(unavailable)
         self._unavailable_set = frozenset(unavailable)
 
+    def compressed(self) -> PreparedDiff:
+        """Return a cache copy without modifying any active reader's snapshot."""
+        return PreparedDiff([chunk.compressed() for chunk in self._chunks], list(self._unavailable))
+
     @property
     def retained_bytes(self) -> int:
         # Count Python string storage, containers, and records, including Unicode.
-        # Shared path references are deliberately over-counted for a safe budget.
+        # The indexes reuse the same path objects. Their containers include the references.
         return (
             sys.getsizeof(self) + sys.getsizeof(self.__dict__)
             + sys.getsizeof(self._chunks) + sys.getsizeof(self._by_path)
             + sys.getsizeof(self._unavailable) + sys.getsizeof(self._unavailable_set)
-            + sum(sys.getsizeof(chunk) + 2 * sys.getsizeof(chunk.path)
+            + sum(sys.getsizeof(chunk) + sys.getsizeof(chunk.path)
                   + _storage_bytes(chunk.data) + sys.getsizeof(chunk.chars)
                   + sys.getsizeof(chunk.content_sha256)
                   for chunk in self._chunks)
-            + sum(2 * sys.getsizeof(path) for path in self._unavailable)
+            + sum(sys.getsizeof(path) for path in self._unavailable)
         )
 
     def assemble_paths(
@@ -212,7 +248,7 @@ class PreparedDiff:
                     path_total_chars=match.chars,
                     page=DiffPage(
                         path=only_path,
-                        content_sha256=match.content_sha256,
+                        content_sha256=match.content_sha256.hex(),
                         start_char=start_char,
                         end_char=end_char,
                         total_chars=match.chars,
@@ -241,7 +277,7 @@ class PreparedDiff:
                     truncated.append(chunk.path)
                     page = DiffPage(
                         path=chunk.path,
-                        content_sha256=chunk.content_sha256,
+                        content_sha256=chunk.content_sha256.hex(),
                         start_char=0,
                         end_char=max_chars,
                         total_chars=chunk.chars,

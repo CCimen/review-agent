@@ -161,7 +161,8 @@ REVIEW_AGENT_PR_FILES = {
     "description": (
         "Page the run-owned changed-file index for a pull request. Use after "
         "review_agent_begin to inspect changed paths by domain or review_mode "
-        "without loading the entire PR file list into context."
+        "without loading the entire PR file list into context. Pages may contain "
+        "fewer items than the limit. Follow next_cursor until it is null."
     ),
     "parameters": {
         "type": "object",

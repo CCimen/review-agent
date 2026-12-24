@@ -161,6 +161,29 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(shorter.unassigned, ("d.py", "e.py", "migrations/1.sql"))
 
+    def test_path_order_can_fit_both_migrations_and_an_extra_file_after_filling(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a.py", 13_000), ("b/migration.sql", 9_000),
+             ("c.py", 9_000), ("d/migration.sql", 5_000)],
+            part_target=15_000, part_limit=20_000, max_parts=2,
+        )
+
+        # Packing migrations first leaves c.py out. The last migration fits beside a.py.
+        self.assertEqual(
+            plan.parts, (("a.py", "d/migration.sql"), ("b/migration.sql", "c.py"))
+        )
+        self.assertEqual(plan.unassigned, ())
+
+    def test_path_order_can_fit_an_extra_migration_at_the_same_file_count(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a/migration.sql", 12_000), ("b/migration.sql", 9_000), ("c.py", 12_000),
+             ("d/migration.sql", 5_000), ("e/migration.sql", 8_500), ("f.py", 5_000)],
+            part_target=15_000, part_limit=20_000, max_parts=2,
+        )
+
+        # Both plans fit four paths. Only path order leaves room for e/migration.sql.
+        self.assertEqual(plan.unassigned, ("c.py", "f.py"))
+
     def test_a_priority_tie_before_filling_can_still_gain_a_migration(self) -> None:
         plan = review_domain.plan_review_parts(
             [("a.py", 5_000), ("migrations/1.sql", 10_000),

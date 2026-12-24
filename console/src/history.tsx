@@ -57,7 +57,7 @@ import {
   reviewStateTone,
 } from "./reviewProgress";
 import { RunControls } from "./runControls";
-import { ScopedLink as Link, useScope } from "./scope";
+import { routeIdKey, ScopedLink as Link, useScope } from "./scope";
 import {
   Copy,
   duration,
@@ -294,7 +294,7 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
   const query = useQuery({
     queryKey: [
       "review",
-      runId,
+      routeIdKey(runId),
       cursor,
       ...(purpose ? [purpose] : []),
       "scoped",

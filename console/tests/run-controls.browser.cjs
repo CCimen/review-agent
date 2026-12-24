@@ -8,6 +8,8 @@ module.exports = async function verifyRunControls(browser, dist, width) {
     locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
   });
   page.setDefaultTimeout(10000);
+  const review = touch ? "/history/024" : "/history/24";
+  const detailPath = "/api" + review;
   const run = "/api/history/24";
   const delay = "2030-01-03T21:40:00Z";
   const item = {
@@ -26,7 +28,7 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   const data = {
     "/api/me": { id: "admin", email: "admin@example.test", active: true, role: "admin", access_revision: 1 },
     "/api/teams": { items: [], total: 0 }, "/api/version": { version: "development" },
-    [run]: { can_maintain: true, item, requests: [item], markdown: null, next_cursor: null },
+    [detailPath]: { can_maintain: true, item, requests: [item], markdown: null, next_cursor: null },
     [run + "/controls"]: controls, [run + "/findings"]: { items: [], total: 0 },
   };
   const posts = [];
@@ -37,6 +39,7 @@ module.exports = async function verifyRunControls(browser, dist, width) {
     if (!pathname.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
     if (pathname === run + "/actions" && req.method() === "POST") {
       posts.push(req.postDataJSON());
+      if (posts.length > 1) return; // Hold the next action until its own deadline.
       controls.actions.release_retry.available = false;
       item.model_connection_paused = false;
       item.quota_wait_until = "2030-01-03T17:35:00Z";
@@ -50,12 +53,12 @@ module.exports = async function verifyRunControls(browser, dist, width) {
     return touch ? button.tap() : button.press("Enter");
   };
   const firstControls = page.waitForResponse("**" + run + "/controls");
-  await page.goto("/history/24");
+  await page.goto(review);
   await firstControls;
   await page.getByText("The model connection is paused.", { exact: true }).first().waitFor();
   // Controls finish first. The cached pause and quota must disappear in both views.
   let detail = Promise.withResolvers();
-  await page.route("**" + run, route => detail.promise.then(() => route.fallback()));
+  await page.route("**" + detailPath, route => detail.promise.then(() => route.fallback()));
   item.model_connection_paused = false;
   item.quota_wait_until = null;
   controls.actions.release_retry.available = true;
@@ -80,18 +83,22 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   await dialog.getByText(/Last review heartbeat:.*8:15/).waitFor();
   assert(await dialog.getByRole("button", { name: "Mark review as failed" }).isEnabled());
   await press("Go back");
+  const original = controls.job;
   await press("Remove retry delay");
   await dialog.getByRole("heading", { name: "Remove retry delay" }).waitFor();
   await page.context().setOffline(true);
   await dialog.getByText(/You’re offline/).waitFor();
   assert(await dialog.getByRole("button", { name: "Remove retry delay" }).isDisabled());
   item.model_connection_paused = true;
+  controls.job = { ...original, id: 20, lease_generation: 3, available_at: "2030-01-03T22:15:00Z" };
+  const reconnect = page.waitForResponse("**" + run + "/controls");
   await page.context().setOffline(false);
+  await reconnect;
   await dialog.getByText(/connection is paused/).waitFor();
   assert.equal(posts.length, 0);
   detail = Promise.withResolvers();
   const afterWrite = page.waitForRequest(
-    req => posts.length === 1 && new URL(req.url()).pathname === run,
+    req => posts.length === 1 && new URL(req.url()).pathname === detailPath,
     { timeout: 5000 },
   );
   await press("Remove retry delay");
@@ -106,8 +113,34 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   assert.doesNotMatch(await dialog.innerText(), /connection is paused/);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].action, "release_retry");
-  assert.equal(posts[0].expected_available_at, delay);
-  assert.equal(posts[0].expected_job_id, controls.job.id);
-  assert.equal(posts[0].expected_lease_generation, controls.job.lease_generation);
+  assert.equal(posts[0].expected_available_at, original.available_at);
+  assert.equal(posts[0].expected_job_id, original.id);
+  assert.equal(posts[0].expected_lease_generation, original.lease_generation);
+  assert.equal(posts[0].expected_status, original.status);
+
+  await press("Cancel review");
+  await page.evaluate(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = ms => {
+      if (ms !== 30_000) return timeout(ms);
+      const timer = new AbortController();
+      window.expireAction = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
+      return timer.signal;
+    };
+  });
+  const pending = page.waitForRequest("**" + run + "/actions");
+  await press("Cancel review");
+  await pending;
+  await dialog.getByRole("button", { name: "Saving…", disabled: true }).waitFor();
+  assert(await dialog.getByRole("button", { name: "Go back" }).isDisabled());
+  await Promise.all([
+    page.waitForResponse("**" + run + "/controls", { timeout: 5000 }),
+    page.waitForResponse("**" + detailPath, { timeout: 5000 }),
+    page.evaluate(() => window.expireAction()),
+  ]);
+  await dialog.getByText(/Could not confirm the action. It may have succeeded/).waitFor();
+  await press("Close");
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(posts.map(post => post.action), ["release_retry", "cancel"]);
   await page.close();
 };

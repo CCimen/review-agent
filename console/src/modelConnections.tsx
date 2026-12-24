@@ -43,7 +43,7 @@ import {
   providerNames,
 } from "./modelField";
 import { ConnectionQuota } from "./modelQuota";
-import { ScopedLink as Link, useScope } from "./scope";
+import { routeIdKey, ScopedLink as Link, useScope } from "./scope";
 import { ConfirmAction } from "./teams";
 import { Copy, Empty, Form, Freshness, time } from "./ui";
 
@@ -125,7 +125,7 @@ function changes(base: Fields, draft: Fields): Partial<Fields> {
 }
 
 function connectionKey(id: string | undefined, scope: string) {
-  return ["model-connections", "detail", id, "scoped", scope];
+  return ["model-connections", "detail", routeIdKey(id), "scoped", scope];
 }
 
 function ConnectionEditor({

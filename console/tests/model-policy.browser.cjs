@@ -97,6 +97,7 @@ async function verify(browser, width) {
       "/api/settings": settingsPage,
       "/api/providers/models": { capability: { configured: true }, items: models },
       "/api/model-connections/1": connection,
+      "/api/model-connections/01": connection,
       "/api/model-connections/1/pause-impact": {
         revision: 2, team_names: url.searchParams.get("team_id") === "1" ? [] : ["Payments"], has_more: false,
       },
@@ -160,10 +161,10 @@ async function verify(browser, width) {
   assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
 
   // A newer preview cannot authorize a pause against the older detail.
-  await page.goto("/model-connections/1");
+  await page.goto("/model-connections/01");
   await pause.waitFor();
-  const detail = page.waitForRequest("**/api/model-connections/1");
-  await page.route("**/api/model-connections/1", () => {}, { times: 1 });
+  const detail = page.waitForRequest("**/api/model-connections/01", { timeout: 5000 });
+  await page.route("**/api/model-connections/01", () => {}, { times: 1 });
   await page.route("**/pause-impact", r => r.fulfill({
     json: { revision: 3, team_names: ["New owner"], has_more: false },
   }), { times: 1 });

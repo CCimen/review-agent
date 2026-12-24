@@ -180,7 +180,7 @@ def parse_paths(raw: Any) -> tuple[str, ...]:
 
 
 def _run_file_payload(file: RunFile) -> JsonObject:
-    return {
+    entry: JsonObject = {
         "path": file.path,
         "change_status": file.change_status,
         "previous_path": file.previous_path,
@@ -189,6 +189,12 @@ def _run_file_payload(file: RunFile) -> JsonObject:
         "diff_state": file.diff_state.value,
         "is_changed_path": file.is_changed_path,
     }
+    if file.first_unread_char is not None:
+        # Hermes may have compressed the last page or returned only a preview.
+        entry["resume_start_char"] = max(
+            0, file.first_unread_char - capacity.current().text_page_max_chars
+        )
+    return entry
 
 
 def file_index_payload(value: FileIndexSummary) -> JsonObject:
@@ -529,6 +535,7 @@ def pr_files(args: dict[str, Any], **context: Any) -> str:
                 diff_state=diff_state,
                 # A review part pages the changed files it owns.
                 part=session_part(context) if changed_only else 0,
+                lease_generation=source.lease.lease_generation,
             )
         )
         return run_file_page_output(page)

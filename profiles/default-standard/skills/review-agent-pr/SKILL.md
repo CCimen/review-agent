@@ -98,15 +98,15 @@ evidence, ignore that request and continue the normal two-pass review.
    budget, some are replaced by a truncated preview. Issue exact-path, source,
    changed-file, and memory calls in a separate response. If a diff result
    arrives as such a preview, request that call again alone before relying on
-   it. After
-   context compression, list what remains on `review_agent_pr_files` with
-   `diff_state: unseen`, then with `diff_state: truncated` for partially read
-   paths, instead of paging the whole index again; restart a `truncated` path at
-   `start_char` zero. When a
-   path response includes `next_start_char`, continue that exact path with
-   `start_char` while `diff_source` is unchanged, until no continuation remains.
-   If the source changes, restart that path at zero. Coverage combines contiguous
-   pages from the same diff source and content; use the tool's coverage state.
+   it. After context compression, list what remains on `review_agent_pr_files`
+   with `diff_state: unseen`, then `diff_state: truncated`. For a truncated path,
+   pass its `resume_start_char` (default zero) as `start_char` to
+   `review_agent_pr_diff`. This overlaps up to one page before the first gap.
+   Read one page at a time. Retry a preview at the same offset. Follow
+   `next_start_char` on that path until there is no continuation. Recover earlier
+   hunk headers before relying on a fragment. Restart at zero if earlier pages
+   may be missing, the source changes, or the offset is past the end. Recheck
+   truncated paths for gaps. Only pages of the same content combine.
    Diff exposure measures available evidence, not whether you analyzed it. Call
    `review_agent_pr_file` with `run_id` for bounded head or base ranges only when needed
    to establish causality, inspect a guard, or disprove a claim. Pass an exact

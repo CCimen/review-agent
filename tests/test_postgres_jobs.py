@@ -27,9 +27,11 @@ from review_agent.review import (  # noqa: E402
     parts as review_parts,
     runs as review_runs,
     source_initialization as review_source_initialization,
+    tool_runtime,
 )
 from review_agent.github.source import ReviewSourceBytes  # noqa: E402
 from review_agent.domain.model_execution import ModelWindow  # noqa: E402
+from review_agent.tools import source as source_tools  # noqa: E402
 from review_agent.review.tool_runtime import GatewaySourceSession  # noqa: E402
 from review_agent.domain.review import (  # noqa: E402
     ReviewPartPlan,
@@ -1749,6 +1751,64 @@ class PostgreSQLJobTests(unittest.TestCase):
         resumed = initialize(part_lease, window=None)
         self.assertEqual((part.part, resumed.parts, resumed.parts_planned), (1, 3, 0))
         self.assertEqual(resumed.phase, "collecting_diff")
+
+    def test_truncated_listing_replays_one_page_before_the_first_gap(self) -> None:
+        run_id, main, subject = self.planned_review(provider_id=1331)
+        review_parts.split_review(
+            self.runtime, run_id=run_id, lease=main,
+            plan=ReviewPartPlan(parts=self.PART_FILES, unassigned=()),
+        )
+        job, lease = self.claim_lease("reader")
+        review_parts.begin_part(self.runtime, run_id=run_id, lease=lease)
+        client = Mock()
+        client.get_review_pull.return_value = SimpleNamespace(
+            repository=subject.repository, pr_number=subject.pr_number,
+            payload={"state": "open", "base": {"sha": "b" * 40}, "head": {"sha": "a" * 40},
+                     "changed_files": 3},
+        )
+        window = ModelWindow(500_000, 160_000, 200_000, 400_000)
+        size = source_tools.capacity.for_window(window).text_page_max_chars
+        text = "diff --git a/api/a.py b/api/a.py\n@@ -1 +1 @@\n-old\n+" + "å" * (4 * size) + "\n"
+        client.get_review_diff.return_value = ReviewSourceBytes("ok", text.encode(), False, {})
+        source = GatewaySourceSession(run_id=run_id, lease=lease, client=client)
+
+        tool_runtime.register_execution_window(job.id, job.lease_generation, window)
+        self.addCleanup(tool_runtime.release_execution_window, job.id, job.lease_generation)
+
+        def read(offset: int):
+            return json.loads(source_tools.pr_diff(
+                {"run_id": run_id, "path": "api/a.py", "start_char": offset},
+                session_id=lease.encode(),
+            ))
+
+        def truncated():
+            return json.loads(source_tools.pr_files(
+                {"run_id": run_id, "diff_state": "truncated"}, session_id=lease.encode()
+            ))["items"]
+
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(tool_runtime, "postgres_runtime", return_value=self.runtime),
+            patch.object(source_tools, "_diff_cache", source_tools.ReviewDiffCache()),
+        ):
+            read(3 * size)
+            self.assertEqual(truncated()[0]["resume_start_char"], 0)
+            read(0)
+            read(size)  # Lost before compression. The next gap starts at 2 * size.
+            entry, = truncated()
+            self.assertEqual(truncated(), [entry])
+            self.assertEqual(entry["resume_start_char"], size)
+            page = read(entry["resume_start_char"])
+            self.assertEqual(page["diff"], text[size:2 * size])
+            self.assertEqual(read(size), page)
+            for index in range(2, 5):
+                self.assertEqual(page["next_start_char"], index * size)
+                page = read(page["next_start_char"])
+            self.assertIsNone(page["next_start_char"])
+            self.assertEqual(truncated(), [])
+            summary = review_runs.summarize_coverage(self.runtime, run_id)
+            self.assertEqual(summary.changed_paths_with_complete_diff, 1)
 
     def test_a_part_reports_only_after_its_own_attempt_read_its_files(self) -> None:
         run_id, lease, subject = self.planned_review(provider_id=1321)

@@ -200,7 +200,9 @@ REVIEW_AGENT_PR_FILES = {
                 "enum": ["unseen", "complete", "truncated", "unavailable"],
                 "description": (
                     "Optional filter. Use unseen to list only changed paths whose diff "
-                    "has not been returned yet, for example after context compression."
+                    "has not been returned yet. For truncated paths, pass resume_start_char "
+                    "(default zero) to review_agent_pr_diff as start_char. It overlaps one "
+                    "page before the gap. Continue at next_start_char."
                 ),
             },
         },

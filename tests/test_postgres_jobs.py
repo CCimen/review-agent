@@ -1527,13 +1527,21 @@ class PostgreSQLJobTests(unittest.TestCase):
 
         retry, _ = self.claim_lease("retry")
         self.assertEqual(retry.part, 1)
-        enqueue(84)
+        later = enqueue(84)
         with self.runtime.transaction() as connection:
             jobs.requeue_unstarted_job(
                 connection, job_id=retry.id, lease_owner="retry",
                 lease_generation=retry.lease_generation,
             )
         self.assertEqual(self.claim_lease("next")[0].part, 2)
+        self.assertEqual(self.claim_lease("later")[0].review_run_id, later)
+
+        with self.runtime.transaction() as connection:
+            diagnostics = reporting.run_diagnostics(connection, run_id=run.run.id)
+        self.assertCountEqual(
+            [(item.part, item.lease_generation, item.failure_code) for item in diagnostics.attempts],
+            [(part, 1, failure_codes.JOB_LEASE_EXPIRED) for part in (1, 2)],
+        )
 
     def test_review_parts_run_side_by_side_while_the_main_job_waits(self) -> None:
         run, part_jobs = self.split_into_parts(

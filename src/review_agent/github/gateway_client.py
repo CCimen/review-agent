@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 import re
 from collections.abc import Sequence
 from typing import Literal, cast
@@ -301,13 +302,16 @@ class ReviewGitHubGatewayClient:
     def get_large_review_diff(
         self, *, run_id: int, job_id: int, lease_generation: int,
     ) -> bytes:
-        return self._request_bytes(
-            "POST", READ_REVIEW_SOURCE_PATH,
-            {"operation": "large_diff", "run_id": run_id, "job_id": job_id,
-             "lease_generation": lease_generation},
-            headers={"Content-Type": "application/json", "Accept": "application/gzip"},
-            max_response_bytes=git_snapshot.MAX_COMPRESSED,
-        )
+        try:
+            return self._request_bytes(
+                "POST", READ_REVIEW_SOURCE_PATH,
+                {"operation": "large_diff", "run_id": run_id, "job_id": job_id,
+                 "lease_generation": lease_generation},
+                headers={"Content-Type": "application/json", "Accept": "application/gzip"},
+                max_response_bytes=git_snapshot.MAX_COMPRESSED,
+            )
+        except (ConnectionError, IncompleteRead) as exc:
+            raise GitHubGatewayRetryable("large_diff_interrupted") from exc
 
     def get_changed_files_page(
         self,
@@ -528,9 +532,14 @@ class ReviewGitHubGatewayClient:
             ) as response:
                 raw = response.read(max_response_bytes + 1)
         except urllib.error.HTTPError as exc:
-            raw = exc.read(_MAX_RESPONSE_BYTES + 1)
             status = exc.code
-            exc.close()
+            try:
+                raw = exc.read(_MAX_RESPONSE_BYTES + 1)
+            except (ConnectionError, IncompleteRead, TimeoutError):
+                # Preserve the HTTP rejection or retry even if its reason was lost.
+                raw = b""
+            finally:
+                exc.close()
             reason, retry_at = _error_details(raw)
             if status == 409:
                 raise GitHubGatewayRejected(reason) from exc

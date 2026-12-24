@@ -885,7 +885,10 @@ class ReviewGitHubGateway:
                     raise GitHubGatewayRetryable("large_diff_busy")
                 data = github.request_large_diff(scope.repository, comparison.comparison_sha, scope.head_sha)
             except GitHubReadError as exc:
-                if exc.kind in {"timeout", "unreachable"}:
+                if (
+                    exc.kind in {"timeout", "unreachable", "http_error"}
+                    and exc.retryable and exc.retry_at is None
+                ):
                     raise GitHubGatewayRetryable("large_diff_interrupted") from exc
                 if exc.kind not in {"response_too_large", "diff_unavailable"} and exc.status != 422:
                     raise

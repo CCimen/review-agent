@@ -1127,6 +1127,7 @@ class ToolContractTests(unittest.TestCase):
                 result = json.loads(
                     source_tools._pr_diff_from_patches(
                         source=source,
+                        pull={"changed_files": 1},
                         repository=self.repository,
                         number=1,
                         run_id=41,

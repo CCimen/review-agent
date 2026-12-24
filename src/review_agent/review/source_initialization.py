@@ -134,11 +134,16 @@ def _large_changes(
         return None
 
 
+class _GitInventoryMismatch(ToolInputError):
+    """The gateway could not reproduce a registered Git inventory."""
+
+
 def registered_git_changes(
     source: GatewaySourceSession,
     runtime: PostgreSQLRuntime,
     *,
     reported: int,
+    pull: JsonObject,
 ) -> list[ChangedFile] | None:
     """A full inventory beyond the REST ceiling can only come from Git.
 
@@ -151,11 +156,10 @@ def registered_git_changes(
         inventory = coverage.registered_inventory(connection, run_id=ReviewRunId(source.run_id))
     if len(inventory) <= changed_files.GITHUB_PR_FILES_LIMIT:
         return None
-    _, _, pull = pull_request_identity(source)
     files = _large_changes(source, pull)
     if (files is None or len(files) != reported or len(files) != len(inventory)
             or any(inventory.get(f["path"]) != (f["status"], f["previous_path"]) for f in files)):
-        raise ToolInputError("could not restore the registered Git comparison")
+        raise _GitInventoryMismatch("could not restore the registered Git comparison")
     return files
 
 
@@ -357,9 +361,17 @@ def initialize_review(
         planned = 0
         if split_window is not None:
             if files is None:
-                files = load_changed_files(
-                    source, git_files=registered_git_changes(source, runtime, reported=changed_files_reported),
-                )
+                try:
+                    git_files = registered_git_changes(
+                        source, runtime, reported=changed_files_reported, pull=pull,
+                    )
+                except _GitInventoryMismatch:
+                    # A push can invalidate a cold Git fetch. Supersede that
+                    # run before treating a mismatch on unchanged commits as an error.
+                    snapshot(phase)
+                    raise
+                files = load_changed_files(source, git_files=git_files)
+                del git_files
                 pull = snapshot(phase)
             planned = _split_large_review(source, runtime, files, split_window)
         if planned:

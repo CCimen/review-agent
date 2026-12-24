@@ -276,6 +276,27 @@ class ReviewPartToolTests(unittest.TestCase):
             ["accepted", "fetching_pr"],
         )
 
+    def test_a_complete_git_comparison_registers_paths_beyond_the_rest_limit(self) -> None:
+        from tests.test_review_diff_reuse import mode_change_diff
+
+        client = Mock()
+        source = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        paths = [f"src/{i:04}.py" for i in range(3001)]
+        client.get_large_review_diff.return_value = mode_change_diff(paths)
+        pull = dict(PULL, changed_files=len(paths), additions=0, deletions=0)
+        state = unregistered_state()
+        with (
+            patch.object(review_runs, "load_live_run_state", return_value=state),
+            patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+            patch.object(review_runs, "advance_live_phase"),
+            patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
+        ):
+            review_source_initialization.initialize_review(
+                source, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+            )
+        self.assertEqual([item["path"] for item in register.call_args.kwargs["files"]], paths)
+        client.get_changed_files_page.assert_not_called()
+
     def test_interrupted_git_listing_retries_until_the_final_job_attempt(self) -> None:
         client = Mock()
         session = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
@@ -319,6 +340,45 @@ class ReviewPartToolTests(unittest.TestCase):
             self.assertEqual(client.get_large_review_diff.call_count, 5)
             self.assertEqual(client.get_changed_files_page.call_count, 3)
             self.assertEqual(register.call_count, 2)
+
+    def test_push_during_planning_resume_supersedes_the_registered_review(self) -> None:
+        state = unregistered_state()
+        index = replace(state.file_index, changed_files_reported=3001,
+                        changed_files_registered=3001, registration_complete=True)
+        client = Mock()
+        source = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+        pull = dict(PULL, changed_files=3001, additions=1, deletions=0)
+        pushed = dict(pull, head={"sha": "c" * 40}, changed_files=3000)
+        client.get_review_pull.side_effect = [
+            SimpleNamespace(repository=REPOSITORY, pr_number=1, payload=item)
+            for item in (pull, pull, pushed)
+        ]
+        client.get_large_review_diff.side_effect = GitHubGatewayRejected("large_diff_unavailable")
+
+        def validate(_runtime, subject, *, phase, pull_loader):
+            self.assertEqual(phase, "fetching_pr")
+            current = pull_loader()
+            if current.head_sha != HEAD:
+                raise review_runs.ReviewRunTerminal(subject.run_id, newly_terminalized=True)
+            return SimpleNamespace(pull=current.payload)
+
+        with (
+            patch.object(source_tools, "gateway_source_session", return_value=source),
+            patch.object(source_tools, "postgres_runtime", return_value=runtime()),
+            patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
+            patch.object(review_runs, "load_live_run_state",
+                         return_value=replace(state, phase="fetching_pr", file_index=index)),
+            patch.object(review_runs, "load_live_snapshot", side_effect=validate),
+            patch.object(review_source_initialization.coverage, "registered_inventory",
+                         return_value={f"{i}.py": ("modified", None) for i in range(3001)}),
+            patch.object(source_tools, "mark_run_failed") as failed,
+            patch.object(review_parts, "split_review") as split,
+        ):
+            result = json.loads(source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW))
+        self.assertEqual(result.get("status"), "superseded", result)
+        failed.assert_not_called()
+        split.assert_not_called()
+        client.get_changed_files_page.assert_not_called()
 
     def test_resuming_collection_retries_short_inventories_but_not_the_api_limit(self) -> None:
         initial = unregistered_state()

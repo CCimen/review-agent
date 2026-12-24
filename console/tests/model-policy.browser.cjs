@@ -435,6 +435,8 @@ async function verify(browser, width) {
   };
   await page.route("**/api/teams/1", hold);
   const pending = page.waitForRequest(patch);
+  // The deadline must start even when the browser reports a stale offline state.
+  await page.evaluate(() => dispatchEvent(new Event("offline")));
   await click(btn("Save team"));
   await pending;
   await stayWhileSaving();
@@ -444,6 +446,7 @@ async function verify(browser, width) {
   const failedRead = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.status() === 503);
   await page.route("**/api/teams/1", r => r.fulfill({ status: 503 }), { times: 1 });
   await deadline.evaluate(timer => timer.abort(new DOMException("Deadline", "TimeoutError")));
+  await page.evaluate(() => dispatchEvent(new Event("online")));
   await failedRead;
   await page.getByText("Could not confirm the team update").waitFor();
   assert.equal(await limit.inputValue(), "9");
@@ -506,20 +509,44 @@ async function verify(browser, width) {
   assert.equal(logouts, 1);
   assert.equal(puts.length, 2);
 
-  // A team denial must hide cached details before the account poll returns.
-  const member = { id: "member", email: "member@example.test", active: true, role: "member", access_revision: 1 };
-  await page.route("**/api/me", route => route.fulfill({ json: member }));
+  // Denial must survive a successful save that was already in flight.
+  const owner = { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 };
+  await page.route("**/api/me", route => route.fulfill({ json: owner }));
   await page.goto(teamUrl);
-  const heading = page.getByRole("heading", { name: team.name, exact: true });
-  await heading.waitFor();
   await click(editPolicy);
   await save.waitFor();
+  await click(btn("Edit details"));
+  await teamName.fill("Late");
+  const late = Promise.withResolvers();
+  await page.route("**/api/teams/1", r => patch(r.request())
+    ? late.promise.then(() => r.fulfill({ json: { ...team, name: "Late", revision: team.revision + 1 } }))
+    : r.fallback());
+  const pendingEdit = page.waitForRequest(patch);
+  await click(btn("Save team"));
+  const editing = await pendingEdit;
   const account = Promise.withResolvers();
   await page.route("**/api/me", route => account.promise.then(() => route.fallback()));
   await page.route("**/api/teams/1", route => route.fulfill({ status: 404, json: {} }));
   await page.clock.fastForward(10_001);
-  await page.getByText("Team access is unavailable").waitFor();
-  assert.equal(await heading.or(editPolicy).count(), 0);
+  const denied = page.getByText("Team access is unavailable");
+  await denied.waitFor();
+  const details = page.getByRole("heading", { name: /^(Latest|Late)$/ }).or(editPolicy);
+  assert.equal(await details.count(), 0);
+  const reread = Promise.withResolvers();
+  await page.route("**/api/teams/1", route => reread.promise.then(() => route.fallback()));
+  const checking = page.waitForRequest(r => r.method() === "GET" && r.url().endsWith("/api/teams/1"));
+  late.resolve();
+  assert((await editing.response())?.ok());
+  const teamRefresh = await checking;
+  async function stillDenied() {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await denied.isVisible());
+    assert.equal(await details.count(), 0);
+  }
+  await stillDenied();
+  reread.resolve();
+  assert.equal((await teamRefresh.response())?.status(), 404);
+  await stillDenied();
   const refreshed = page.waitForResponse("**/api/me");
   account.resolve();
   await refreshed;

@@ -389,9 +389,11 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result.changed_files_reported, 2)
         self.assertFalse(result.file_index.registration_complete)
         self.assertEqual(result.subject.run_id, 41)
-        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "collecting_diff"])
+        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
         self.assertTrue(all(call.args[0] is runtime for call in snapshot.call_args_list))
-        advance.assert_called_once_with(runtime, result.subject, "fetching_pr")
+        self.assertEqual([call.args for call in advance.call_args_list], [
+            (runtime, result.subject, "fetching_pr"), (runtime, result.subject, "collecting_diff"),
+        ])
         self.assertEqual(register.call_args.kwargs["files"][0]["path"], "src/app.py")
         self.assertEqual(register.call_args.kwargs["changed_files_reported"], 2)
         graph.assert_not_called()

@@ -103,7 +103,7 @@ def parse_changes(
     if not raw and reported == additions == deletions == 0:
         return []
     boundary = raw.find(b"\0\0")
-    if boundary < 0 or not raw.endswith(b"\n") or raw.find(b"\0", boundary + 2) >= 0:
+    if boundary < 0 or not raw.endswith(b"\n"):
         raise ValueError("Incomplete Git output")
     cursor = 0
 
@@ -165,6 +165,9 @@ def parse_changes(
         opaque = binary and entry.before != entry.after
         try:
             patch = str(body, "utf-8")
+            # Git samples the start of a file for binary detection. A later
+            # NUL cannot be stored as PostgreSQL text or shown as a patch.
+            opaque = opaque or "\0" in patch
         except UnicodeDecodeError:
             # One byte per character preserves the ASCII framing for validation.
             # Do not expose a guessed encoding as source text.

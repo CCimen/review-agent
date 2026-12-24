@@ -234,7 +234,7 @@ class ReviewPartToolTests(unittest.TestCase):
         )
         self.assertGreater(len(plan.parts), 1)
         # The split released the lease: no snapshot is loaded with it afterwards.
-        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted"])
+        self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
 
     def test_patchless_moves_can_need_parts_due_to_their_old_paths(self) -> None:
         # This window allows about 3,150 characters. Only the previous
@@ -273,17 +273,18 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertEqual(result.parts_planned, 0)
         self.assertEqual(
             [call.kwargs["phase"] for call in snapshot.call_args_list],
-            ["accepted", "collecting_diff"],
+            ["accepted", "fetching_pr"],
         )
 
-    def test_only_unsupported_git_comparisons_can_fall_back_before_registration(self) -> None:
+    def test_interrupted_git_listing_retries_until_the_final_job_attempt(self) -> None:
         client = Mock()
         session = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
         pull = dict(PULL, changed_files=3001, additions=1, deletions=0)
         client.get_large_review_diff.side_effect = [
             GitHubGatewayRetryable("large_diff_interrupted"),
             b"\x1f\x8b",
-            GitHubGatewayRejected("large_diff_unavailable"),
+            GitHubGatewayRetryable("large_diff_interrupted"),
+            b"\x1f\x8b",
             GitHubGatewayRejected("large_diff_unavailable"),
         ]
         client.get_changed_files_page.return_value = ReviewSourceBytes("ok", b"[]", False, {})
@@ -293,6 +294,9 @@ class ReviewPartToolTests(unittest.TestCase):
             patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)) as snapshot,
             patch.object(review_runs, "advance_live_phase"),
             patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
+            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease", side_effect=[
+                SimpleNamespace(attempt_count=attempt, max_attempts=3) for attempt in (1, 2, 3, 3)
+            ]),
         ):
             def initialize() -> None:
                 review_source_initialization.initialize_review(
@@ -305,15 +309,16 @@ class ReviewPartToolTests(unittest.TestCase):
                 register.assert_not_called()
                 client.get_changed_files_page.assert_not_called()
             initialize()
+            initialize()
             self.assertEqual(register.call_args.kwargs["changed_files_reported"], 3001)
             self.assertEqual(register.call_args.kwargs["files"], [])
-            # Metadata changed during the next download. No fallback or registration.
+            # A change during REST fallback must prevent registration.
             snapshot.side_effect = [SimpleNamespace(pull=pull), SimpleNamespace(pull=dict(pull, additions=2))]
             with self.assertRaises(review_tool_runtime.RetryableSourceError):
                 initialize()
-            self.assertEqual(client.get_large_review_diff.call_count, 4)
-            client.get_changed_files_page.assert_called_once()
-            register.assert_called_once()
+            self.assertEqual(client.get_large_review_diff.call_count, 5)
+            self.assertEqual(client.get_changed_files_page.call_count, 3)
+            self.assertEqual(register.call_count, 2)
 
     def test_resuming_collection_retries_short_inventories_but_not_the_api_limit(self) -> None:
         initial = unregistered_state()

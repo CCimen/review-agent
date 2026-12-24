@@ -4156,10 +4156,10 @@ within 12 MiB. The worker checks file and line totals, paths, rename pairs and
 hunks before registering files. Changed binary files and non-UTF-8 patches remain unavailable
 as text without hiding other changed paths.
 
-Timeouts and interrupted transfers are retryable. If Git cannot supply a
-complete comparison, for example after a skipped
-rename search, an unsupported file type or a size limit, the initial listing
-can still use REST. A run that already registered the full Git inventory
+An interrupted or busy Git comparison can be retried. On the final job
+attempt the initial listing can still use REST. Unsupported paths, skipped
+rename searches, unsupported file types and known size limits allow that
+fallback immediately. A run that already registered the full Git inventory
 must reproduce those paths and rename pairs on reload. It cannot switch to a
 shorter list. Permission checks still apply to every read.
 

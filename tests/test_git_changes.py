@@ -49,13 +49,14 @@ class GitChangesTests(unittest.TestCase):
         self.assertEqual(file["patch_state"], "binary")
         self.assertIsNone(synthesize_file_diff(file))
 
-    def test_non_utf8_hunks_are_counted_but_get_no_text_coverage(self) -> None:
-        raw = EDIT.replace(b"current", b"caf\xe9")
-        (file,) = parse_changes(raw, reported=1, additions=1, deletions=1)
-        self.assertEqual((file["path"], file["changes"]), ("new\nname", 2))
-        self.assertIsNone(synthesize_file_diff(file))
-        with self.assertRaises(ValueError):
-            parse_changes(raw.removesuffix(b" last\n"), reported=1, additions=1, deletions=1)
+    def test_non_text_hunks_are_counted_but_get_no_text_coverage(self) -> None:
+        for content in (b"caf\xe9", b"x" * 10_000 + b"\0"):
+            raw = EDIT.replace(b"current", content)
+            (file,) = parse_changes(raw, reported=1, additions=1, deletions=1)
+            self.assertEqual((file["path"], file["changes"]), ("new\nname", 2))
+            self.assertIsNone(synthesize_file_diff(file))
+            with self.assertRaises(ValueError):
+                parse_changes(raw.removesuffix(b" last\n"), reported=1, additions=1, deletions=1)
 
     def test_incomplete_or_disagreeing_sources_are_rejected(self) -> None:
         for reason, raw in {

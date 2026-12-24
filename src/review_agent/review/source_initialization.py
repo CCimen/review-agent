@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from ..github import changed_files, git_changes, git_snapshot
-from ..postgres import coverage
+from ..postgres import coverage, jobs
 from . import (
     contract as review_contract,
     parts as review_parts,
@@ -27,7 +27,7 @@ from ..domain.review import (
     plan_review_parts,
 )
 from ..domain.model_execution import ModelWindow
-from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected
+from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected, GitHubGatewayRetryable
 from ..postgres.coverage import FileIndexSummary
 from ..postgres.runtime import PostgreSQLRuntime
 from .tool_runtime import (
@@ -87,6 +87,8 @@ def _page_reader(source: GatewaySourceSession) -> changed_files.RequestFn:
 def _large_changes(
     source: GatewaySourceSession,
     pull: JsonObject,
+    *,
+    initial_registration: PostgreSQLRuntime | None = None,
 ) -> list[ChangedFile] | None:
     if not changed_files.GITHUB_PR_FILES_LIMIT < pull["changed_files"] <= git_snapshot.MAX_FILES:
         return None
@@ -95,19 +97,33 @@ def _large_changes(
             run_id=source.run_id, job_id=source.lease.job_id,
             lease_generation=source.lease.lease_generation,
         )
+        stream = zlib.decompressobj(wbits=31)
+        try:
+            raw = stream.decompress(packed, git_snapshot.MAX_DIFF + 1)
+        except zlib.error as exc:
+            raise GitHubGatewayRetryable("large_diff_interrupted") from exc
+        if len(raw) > git_snapshot.MAX_DIFF:
+            return None
+        if not stream.eof or stream.unused_data:
+            raise GitHubGatewayRetryable("large_diff_interrupted")
     except GitHubGatewayError as exc:
         if isinstance(exc, GitHubGatewayRejected) and exc.reason == "large_diff_unavailable":
             return None
+        if (
+            initial_registration is not None
+            and isinstance(exc, GitHubGatewayRetryable)
+            and exc.reason in {"large_diff_interrupted", "large_diff_busy"}
+        ):
+            # A persistent Git failure should still leave the final attempt
+            # the ordinary REST prefix. Never change an existing inventory.
+            with initial_registration.transaction() as connection:
+                job = jobs.require_live_lease(
+                    connection, review_run_id=ReviewRunId(source.run_id),
+                    job_id=source.lease.job_id, lease_generation=source.lease.lease_generation,
+                )
+            if job.attempt_count >= job.max_attempts:
+                return None
         raise source_error(exc) from exc
-    try:
-        stream = zlib.decompressobj(wbits=31)
-        raw = stream.decompress(packed, git_snapshot.MAX_DIFF + 1)
-    except zlib.error as exc:
-        raise RetryableSourceError(retry_at=None) from exc
-    if len(raw) > git_snapshot.MAX_DIFF:
-        return None
-    if not stream.eof or stream.unused_data:
-        raise RetryableSourceError(retry_at=None)
     try:
         return git_changes.parse_changes(
             raw, reported=pull["changed_files"], additions=pull["additions"],
@@ -205,11 +221,10 @@ def load_changed_files(
 def _split_large_review(
     source: GatewaySourceSession,
     runtime: PostgreSQLRuntime,
-    files: list[JsonObject] | None,
+    inventory: list[JsonObject],
     window: ModelWindow,
 ) -> int:
     """Split a review too large for one session; return the number of parts."""
-    inventory = files if files is not None else load_changed_files(source)
     target, limit = part_sizes(
         context_tokens=window.context_tokens,
         compaction_tokens=window.compaction_tokens,
@@ -313,15 +328,15 @@ def initialize_review(
             and not file_index.changed_files_registered
             and changed_files.GITHUB_PR_FILES_LIMIT < pull.get("changed_files", 0) <= git_snapshot.MAX_FILES
         ):
-            original = pull
-            git_files = _large_changes(source, pull)
-            # A push during a cold download must supersede the run before
-            # registration can freeze the inventory or enqueue any parts.
-            pull = snapshot(phase)
-            if any(pull.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
-                raise RetryableSourceError(retry_at=None)
+            git_files = _large_changes(source, pull, initial_registration=runtime)
         files = load_changed_files(source, git_files=git_files)
         del git_files
+        # A push during Git or any REST page must stop the run before
+        # registration freezes the inventory or planning enqueues parts.
+        original = pull
+        pull = snapshot(phase)
+        if any(pull.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
+            raise RetryableSourceError(retry_at=None)
         try:
             reported = int(pull.get("changed_files") or 0)
         except (TypeError, ValueError):
@@ -338,16 +353,14 @@ def initialize_review(
 
     if phase == "fetching_pr":
         # A split releases the calling session's lease, so nothing may follow it.
-        if split_window is not None and files is None and changed_files_reported > changed_files.GITHUB_PR_FILES_LIMIT:
-            files = load_changed_files(
-                source, git_files=registered_git_changes(source, runtime, reported=changed_files_reported),
-            )
-            pull = snapshot(phase)
-        planned = (
-            _split_large_review(source, runtime, files, split_window)
-            if split_window is not None
-            else 0
-        )
+        planned = 0
+        if split_window is not None:
+            if files is None:
+                files = load_changed_files(
+                    source, git_files=registered_git_changes(source, runtime, reported=changed_files_reported),
+                )
+                pull = snapshot(phase)
+            planned = _split_large_review(source, runtime, files, split_window)
         if planned:
             return InitializedReview(
                 repository=repository,
@@ -360,7 +373,7 @@ def initialize_review(
                 started_at=persisted.started_at,
                 parts_planned=planned,
             )
-        pull = snapshot("collecting_diff")
+        review_runs.advance_live_phase(runtime, subject, "collecting_diff")
         phase = "collecting_diff"
 
     return InitializedReview(

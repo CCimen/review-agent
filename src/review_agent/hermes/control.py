@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
+from ipaddress import IPv6Address
 from typing import Literal, cast
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -369,20 +370,54 @@ def validate_session_id(value: str) -> str:
 
 
 def _origin(value: str) -> str:
-    parsed = urlsplit(value.strip())
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or parsed.path not in {"", "/"}
-    ):
+    """Use one spelling per control origin for requests and catalog uniqueness."""
+    try:
+        # urlsplit removes some control characters before parsing.
+        value = value.strip()
+        if re.search(r"[\s\x00-\x1f\x7f\\]", value):
+            raise ValueError
+        parsed = urlsplit(value)
+        host, port = parsed.hostname, parsed.port
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not host
+            or port == 0
+            or parsed.netloc.endswith(":")
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in {"", "/"}
+        ):
+            raise ValueError
+        if "[" in parsed.netloc:
+            # Older urlsplit versions can silently discard text beside brackets.
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", parsed.netloc):
+                raise ValueError
+            address, scoped, zone = host.partition("%")
+            if scoped:
+                # urllib decodes the host once. Escape only the IPv6 zone separator.
+                zone = zone.removeprefix("25")
+                if not re.fullmatch(r"[a-zA-Z0-9._~-]+", zone):
+                    raise ValueError
+                zone = "%25" + zone
+            host = f"[{IPv6Address(address)}{zone}]"
+        else:
+            # Use the same IDNA encoding as the HTTP client. Reject lossy
+            # mappings rather than silently changing the configured hostname.
+            for label in host.split("."):
+                if not label.isascii() and label.encode("idna").decode("idna") != label:
+                    raise ValueError
+            host = host.encode("idna").decode("ascii")
+            if "%" in host:
+                raise ValueError
+    except ValueError:
         raise HermesControlConfigurationError(
             "Hermes control URL must be one HTTP origin"
-        )
-    return f"{parsed.scheme}://{parsed.netloc}"
+        ) from None
+    default_port = 443 if parsed.scheme == "https" else 80
+    suffix = "" if port is None or port == default_port else f":{port}"
+    return f"{parsed.scheme}://{host}{suffix}"
 
 
 def _text(value: object, *, field: str, maximum: int) -> str:

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
-from uuid import UUID
+import traceback
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 import psycopg
 
@@ -36,15 +40,85 @@ from review_agent.hermes.quota import (
 
 class ConnectionConfigurationTests(unittest.TestCase):
     def test_invalid_shared_control_names_the_setting(self) -> None:
-        with self.assertRaisesRegex(
-            ConnectionConfigurationError, "REVIEW_AGENT_HERMES_CONTROL_URL"
+        for endpoint in (
+            "hermes.test/api", "[::1", "hermes.test:private-value",
+            "hermes..test", "x" * 64 + ".test",
+            "hermes.test:65536", "[::1]9120", "extra[::1]",
         ):
-            load_controls(
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaisesRegex(
+                    ConnectionConfigurationError, "REVIEW_AGENT_HERMES_CONTROL_URL"
+                ) as error:
+                    load_controls(
+                        {
+                            "REVIEW_AGENT_HERMES_CONTROL_URL": f"http://{endpoint}",
+                            "REVIEW_AGENT_HERMES_CONTROL_TOKEN": "local-test-control-token",
+                        }
+                    )
+                self.assertNotIn(
+                    "private-value", "".join(traceback.format_exception(error.exception))
+                )
+
+    def test_catalog_read_errors_are_distinguishable_from_bad_credentials(self) -> None:
+        self.assertIsNone(load_controls({"REVIEW_AGENT_HERMES_CONTROL_URL": "\n"})["shared"].client)
+        catalog = Path(self.enterContext(TemporaryDirectory())) / "connections.json"
+        config = {"REVIEW_AGENT_CONNECTIONS_FILE": str(catalog)}
+        with self.assertRaisesRegex(ConnectionConfigurationError, "Cannot read"):
+            load_controls(config)
+        catalog.write_text("[", encoding="utf-8")
+        with self.assertRaisesRegex(ConnectionConfigurationError, "valid JSON"):
+            load_controls(config)
+        with self.assertRaisesRegex(ConnectionConfigurationError, "CONTROL_TOKEN"):
+            load_controls({
+                "REVIEW_AGENT_HERMES_CONTROL_URL": "https://hermes.test",
+                "REVIEW_AGENT_HERMES_CONTROL_TOKEN": "x" * 4097,
+            })
+
+    def test_catalog_requires_distinct_valid_control_origins_including_shared(self) -> None:
+        catalog = Path(self.enterContext(TemporaryDirectory())) / "connections.json"
+
+        def load(shared: str, origin: str) -> dict[str, ManagedControl]:
+            row = {"key": "other", "control_url": origin, "token_env": "OTHER_TOKEN"}
+            catalog.write_text(json.dumps([row]), encoding="utf-8")
+            return load_controls(
                 {
-                    "REVIEW_AGENT_HERMES_CONTROL_URL": "http://hermes.test/api",
+                    "REVIEW_AGENT_HERMES_CONTROL_URL": shared,
                     "REVIEW_AGENT_HERMES_CONTROL_TOKEN": "local-test-control-token",
+                    "REVIEW_AGENT_CONNECTIONS_FILE": str(catalog),
+                    "OTHER_TOKEN": "local-test-other-token",
                 }
             )
+
+        for shared, origin in (
+            ("https://hermes.test", "https://HERMES.test:443/"),
+            ("http://hermes.test:80", "http://hermes.test"),
+            ("https://bücher.xn--p1ai", "https://xn--bcher-kva.xn--p1ai"),
+            ("http://[::1]:9120", "http://[0:0:0:0:0:0:0:1]:9120"),
+            ("http://[fe80::1%25Net0]", "http://[fe80::1%Net0]"),
+        ):
+            with self.subTest(origin=origin):
+                with self.assertRaisesRegex(ConnectionConfigurationError, "multiple connections"):
+                    load(shared, origin)
+
+        for origin in (
+            "http://other.test:private-value",
+            "http://other.test:0",
+            "http://other.test:",
+        ):
+            with self.subTest(origin=origin):
+                with self.assertRaisesRegex(ConnectionConfigurationError, "control_url") as error:
+                    load("http://hermes.test", origin)
+                self.assertNotIn(
+                    "private-value", "".join(traceback.format_exception(error.exception))
+                )
+
+        controls = load("http://[::1]:9120\r\n", "http://[::1]:9121")
+        self.assertEqual(set(controls), {"shared", "other"})
+        with self.assertRaisesRegex(ConnectionConfigurationError, "Catalog control token"):
+            load_controls({
+                "REVIEW_AGENT_CONNECTIONS_FILE": str(catalog),
+                "OTHER_TOKEN": "invalid\x00token",
+            })
 
 
 @unittest.skipUnless(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import hmac
 import re
 from typing import Literal, cast
@@ -40,6 +41,7 @@ from .publication import (
     COMMENT_RECOVERY_UNCONFIRMED,
     CheckRun,
     CheckRunScan,
+    CommentPageSizing,
     GitHubIssueCommentGateway,
     GitHubPublicationError,
     InlineReviewComment,
@@ -323,6 +325,8 @@ class ReviewPublicationGateway:
         if not self._profile:
             raise GitHubGatewayProtocolError("profile is required")
         self._github_factory = github_factory or _bounded_publication_gateway
+        # Clients are short-lived. Keep sizing only, never comments or credentials.
+        self._comment_sizing = lru_cache(maxsize=128)(_new_comment_sizing)
 
     def execute(self, request: PublicationGatewayRequest) -> PublicationResult:
         scope = self._require_authority(request)
@@ -340,6 +344,7 @@ class ReviewPublicationGateway:
 
         def operation(token: str) -> PublicationResult:
             github = self._github_factory(token)
+            sizing = self._comment_sizing(request.scope_id) if request.scope_kind == "publication" else None
 
             def before_write() -> None:
                 pull = (
@@ -398,7 +403,9 @@ class ReviewPublicationGateway:
                     raise GitHubPublicationError("github_check_subject_mismatch")
                 return result
             if request.operation in _WRITES:
-                return _execute_write(github, scope, request, authorized_body, self._tokens.app_bot_login(), before_write)
+                return _execute_write(
+                    github, scope, request, authorized_body, self._tokens.app_bot_login(), before_write, sizing,
+                )
             if request.operation == "verify_issue_comment":
                 assert request.comment_id is not None
                 part = scope.next_part
@@ -420,7 +427,7 @@ class ReviewPublicationGateway:
                     publication_key=historical.publication_key)
                 return [item for number, comment_id in enumerate(historical.comment_ids, 1)
                         for item in by_part.get(number, ()) if item.comment_id == comment_id]
-            return _execute_read(github, scope, request)
+            return _execute_read(github, scope, request, sizing)
 
         result = self._provider(scope.provider_repository_id, operation,
             purpose="documentation_publication" if scope.purpose is ReviewPurpose.DOCUMENTATION or "check_run" in request.operation else "publication")
@@ -679,9 +686,14 @@ def _verify_issue_comment(
     return current
 
 
+def _new_comment_sizing(_publication_id: int) -> CommentPageSizing:
+    return CommentPageSizing()
+
+
 def _execute_write(
     github: GitHubIssueCommentGateway, scope: _PublicationScope, request: PublicationGatewayRequest,
     body: str | None, bot_login: str, before_write: Callable[[], None],
+    sizing: CommentPageSizing | None,
 ) -> PublicationResult:
     """Reconcile only App-owned objects on this PR, using the frozen write payload."""
     repository, pr = scope.repository, scope.pr_number
@@ -723,7 +735,9 @@ def _execute_write(
         before_write()
         return github.create_pull_request_review(repository, pr, commit_id=publication.head_sha, body=body, comments=comments)
 
-    listed = github.list_issue_comments(repository, pr, max_pages=PUBLICATION_REQUEST_MAX_PAGES, newest_first=True)
+    listed = github.list_issue_comments(
+        repository, pr, max_pages=PUBLICATION_REQUEST_MAX_PAGES, newest_first=True, sizing=sizing,
+    )
     if scope.failure is not None:
         marker = failure_status_marker(scope.failure.run_id, scope.failure.head_sha, purpose=scope.purpose)
         existing = next((item for item in listed if item.author_login.casefold() == bot_login.casefold()
@@ -757,6 +771,7 @@ def _execute_read(
     github: GitHubIssueCommentGateway,
     scope: _PublicationScope,
     request: PublicationGatewayRequest,
+    sizing: CommentPageSizing | None,
 ) -> PublicationResult:
     if request.operation == "current_user":
         raise GitHubGatewayProtocolError(
@@ -771,6 +786,7 @@ def _execute_read(
             scope.pr_number,
             max_pages=request.max_pages,
             newest_first=request.newest_first,
+            sizing=sizing,
         )
     assert request.operation == "list_pull_request_review_comments" and request.max_pages is not None
     return github.list_pull_request_review_comments(

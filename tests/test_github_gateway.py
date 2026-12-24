@@ -438,6 +438,8 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             ([medium] * 100, 0, ["界" * 43_700] * 15),
             ([medium] * 100, 300, ["界" * 43_700] * 15),
             ([medium] * 100, 300, ["界" * 27_500] * 24),
+            ([medium] * 100, 300, ["🙂" * 61_500] * 8),
+            ([], 400, [large] * 100),
             ([""] * 50 + [large] * 50, 0, ["界" * 47_000] * 14),
         ):
             with self.subTest(first=len(first), middle=middle, count=len(tail)):
@@ -445,14 +447,45 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
                 opener = Mock(spec=urllib.request.OpenerDirector)
                 opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
-                gateway = GitHubIssueCommentGateway("token", opener=opener)
+                sizing = publication_module.CommentPageSizing()
                 for summary in (False, True):
                     if summary:
                         items.append({"id": len(items) + 1, "body": "s" * 40_000, "user": {}})
                     opener.open.reset_mock()
-                    comments = gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
+                    gateway = GitHubIssueCommentGateway("token", opener=opener)
+                    comments = gateway.list_issue_comments(
+                        "org/repo", 42, max_pages=10, newest_first=True, sizing=sizing,
+                    )
                     self.assertEqual([item.comment_id for item in comments], list(range(len(items), 0, -1)))
                     self.assertLessEqual(opener.open.call_count, 10)
+
+    def test_retry_replans_a_cold_or_stale_comment_scan_without_reusing_rows(self) -> None:
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        service = ReviewPublicationGateway(
+            postgres=Mock(), tokens=Mock(), profile="repo",
+            github_factory=lambda _: GitHubIssueCommentGateway("token", opener=opener),
+        )
+        scope = publication_gateway_module._PublicationScope(1, "org/repo", 42, publication=Mock())
+        self.enterContext(patch.object(service, "_require_authority", return_value=scope))
+        request = PublicationGatewayRequest("publication", 17, "publisher", 1, "list_issue_comments",
+                                            max_pages=10, newest_first=True)
+        # A previous process has already appended the summary on page six.
+        bodies = [""] * 400 + ["x" * 61_500] * 100 + ["summary"]
+        items = [{"id": i, "body": body, "user": {}} for i, body in enumerate(bodies, 1)]
+        opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
+        for generation in (1, 3):
+            if generation == 3:
+                # Page five now fits. Spending four reads there would starve page four.
+                for item in items[300:500]:
+                    item["body"] = "y" * 25_000 if item["id"] <= 400 else ""
+            opener.open.reset_mock()
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "github_comment_scan_budget_too_small"):
+                service.execute(replace(request, lease_generation=generation))
+            self.assertEqual(opener.open.call_count, 10)
+            opener.open.reset_mock()
+            result = service.execute(replace(request, lease_generation=generation + 1))
+            self.assertEqual([c.body for c in result], [item["body"] for item in reversed(items)])
+            self.assertLessEqual(opener.open.call_count, 10)
 
     def test_summary_after_two_oversized_pages_leaves_room_to_scan_for_a_continuation(self) -> None:
         body = "x" * 25_000

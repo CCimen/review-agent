@@ -333,6 +333,13 @@ def _review_comment_from_json(value: object) -> PullRequestReviewComment:
     )
 
 
+@dataclass(slots=True)
+class CommentPageSizing:
+    """Optional scheduling hint between scans of one publication."""
+
+    quartered_tail: int | None = None
+
+
 class GitHubIssueCommentGateway:
     def __init__(
         self,
@@ -548,6 +555,7 @@ class GitHubIssueCommentGateway:
         *,
         max_pages: int = PUBLICATION_DEFAULT_MAX_PAGES,
         newest_first: bool = False,
+        sizing: CommentPageSizing | None = None,
     ) -> list[IssueComment]:
         endpoint = f"/repos/{_owner_repo(repository)}/issues/{issue_number}/comments"
         if type(max_pages) is not int or not 1 <= max_pages <= PUBLICATION_REQUEST_MAX_PAGES:
@@ -561,15 +569,26 @@ class GitHubIssueCommentGateway:
         # Track a complete prefix up to 25 rows, or 50 if a half fits.
         # Read all actual comments from complete responses.
         split_hints: dict[int, int] = {}
+        used_hint = False
+        measured_interior = None
+
+        def exhausted(*, rechecking_first: bool = False) -> GitHubPublicationError:
+            # Only retry a budget miss if the next scan can use a different
+            # schedule. Discard a stale prediction or learn from a cold probe.
+            retry = used_hint or (rechecking_first and measured_interior is not None)
+            if sizing is not None and retry:
+                sizing.quartered_tail = None if used_hint else measured_interior
+            return GitHubPublicationError(
+                "github_comment_scan_budget_too_small", operation="list_issue_comments",
+                retryable=retry,
+            )
 
         def fetch(
             number: int, size: int, *, hint_page: int | None = None,
         ) -> tuple[list[IssueComment] | None, int]:
             nonlocal remaining, seen_through
             if remaining == 0:
-                raise GitHubPublicationError(
-                    "github_comment_scan_budget_too_small", operation="list_issue_comments"
-                )
+                raise exhausted(rechecking_first=number == 1 and size == page_size)
             remaining -= 1
             if size == page_size:
                 hint_page = number
@@ -584,6 +603,8 @@ class GitHubIssueCommentGateway:
                     probe_split=newest_first and hint_page is not None,
                 )
             except _OversizedCommentPage as exc:
+                if not remaining and used_hint:
+                    raise exhausted() from exc
                 if size == 1 or not remaining:
                     raise
                 # Preserve discovery even when the response body was capped.
@@ -630,8 +651,8 @@ class GitHubIssueCommentGateway:
             small = 50 if hint == 50 else smaller[size]
             # A capped first quarter can take a probe plus five reads.
             # If that cannot fit, pick a divisor of 100 covered by the prefix.
-            if number == last and hint is not None and 10 <= hint < 25 and available <= 5:
-                small = 20 if hint >= 20 else 10
+            if number == last and hint is not None and 5 <= hint < 25 and available <= 5:
+                small = next(width for width in (20, 10, 5) if width <= hint)
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
@@ -666,7 +687,7 @@ class GitHubIssueCommentGateway:
                     # the lower half. Its prefix also starts the original page.
                     lower = number == last and small == 50 and part == first and not any(chunks)
                     chunk, end = fetch(part, small, hint_page=number if lower else None)
-                    if lower and chunk is None and end == first and 10 <= split_hints[number] < 25:
+                    if lower and chunk is None and end == first and 5 <= split_hints[number] < 25:
                         # Repartition all 100 rows: twenties do not divide 50.
                         return split(number, size, last, reserved)
                 if number == last and end > tail:
@@ -697,6 +718,7 @@ class GitHubIssueCommentGateway:
 
         comments: list[IssueComment] = []
         split_tail = False
+        quartered_tail = None
         for page in pages:
             # Recheck the first boundary after reading the tail. A deletion
             # can otherwise hide the comment that moved from page two to one.
@@ -706,6 +728,11 @@ class GitHubIssueCommentGateway:
             # two halves. Even then the second half may need two quarters.
             # Skip a speculative tail probe when either split fits exactly.
             tail = newest_first and page == last_page and page > 1
+            # At this boundary a redundant probe costs the page-one recheck.
+            tight_interior = (
+                newest_first and page == last_page - 1 and page > 2
+                and remaining == chunks_per_page + page - 2 + first_page_reads
+            )
             # Two tail reads plus one per interior page consume 'page' reads.
             after_halves = remaining - page
             if tail and after_halves in (first_minimum, first_page_reads):
@@ -713,12 +740,15 @@ class GitHubIssueCommentGateway:
                 items, last = None, last_page
             elif page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page
+            elif tight_interior and sizing is not None and sizing.quartered_tail == page:
+                # A summary can push a measured full tail into the interior.
+                # Fetch all four quarters again instead of probing first.
+                used_hint = True
+                items, last = None, last_page
             elif (
                 newest_first and 1 < page < last_page
                 and remaining == (page - 1) * chunks_per_page + first_page_reads
             ):
-                # A full-size probe could spend the last read needed to
-                # recheck page one after splitting the interior windows.
                 items, last = None, last_page
             else:
                 items, last = fetch(page, page_size)
@@ -730,6 +760,11 @@ class GitHubIssueCommentGateway:
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
                 items = split(page, page_size, last, reserved)
+                if len(items) == page_size and split_hints.get(page) == 25:
+                    if tail:
+                        quartered_tail = page
+                    elif tight_interior and sizing is not None:
+                        measured_interior = page
                 if tail and not items:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             comments.extend(reversed(items) if newest_first else items)
@@ -742,6 +777,8 @@ class GitHubIssueCommentGateway:
             for a, b in pairwise(comments)
         ):
             raise GitHubPublicationError("github_comments_changed", retryable=True)
+        if sizing is not None and newest_first and quartered_tail is not None:
+            sizing.quartered_tail = quartered_tail
         return comments
 
     def issue_comment_on_pull(self, repository: str, pr_number: int, comment_id: int) -> IssueComment:

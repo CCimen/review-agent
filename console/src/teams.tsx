@@ -22,7 +22,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
@@ -325,10 +325,11 @@ function TeamEditor({ team, done }: { team?: Team; done?: () => void }) {
 
 type MoveTracker = ReturnType<typeof useInterruptedMoves>;
 
-function usePageMoves(tracker: MoveTracker) {
+function usePageMoves(tracker: MoveTracker, tab?: string) {
   // A role can load and disappear again, restoring the original scope key
   // without restoring the form that submitted the transfer.
-  const [view] = useState(() => Symbol());
+  // Changing tabs also unmounts the form. Recheck on return to the same team.
+  const view = useMemo(() => Symbol(tab), [tab]);
   return tracker?.(view);
 }
 
@@ -406,7 +407,10 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
               label="Assign to this team"
               isDisabled={assigning}
               aria-expanded={false}
-              onClick={() => setSelection({ repo: assignRepository, team: team.id })}
+              onClick={() => {
+                interruptedMoves?.leaveDestination(assignRepository);
+                setSelection({ repo: assignRepository, team: team.id });
+              }}
             />
           ))}
         </HStack>
@@ -895,12 +899,17 @@ function TeamRepositories({
   const requested = params.get("request") === "1";
   const [after, setAfter] = useState(0);
   const [repository, setRepository] = useState("");
-  const [destination, setDestination] = useState("");
+  const [destination, selectDestination] = useState("");
   /** The repository a move started from, so the panel names its subject and
    *  the confirmation applies to it rather than to whichever row is found. */
-  const [moving, setMoving] = useState<TeamRepository | null>(null);
+  const [moving, setMoving] = useState<(TeamRepository & { after: number }) | null>(null);
+  function setDestination(value: string) {
+    if (moving && value !== destination) interruptedMoves?.leaveDestination(moving.repository_id);
+    selectDestination(value);
+  }
   const pending = usePendingOwnershipIds();
   const transferring = moving !== null && pending.has(moving.repository_id);
+  const checking = interruptedMoves?.rechecks.some(move => move.repositoryId === moving?.repository_id);
   const [teamSearch, setTeamSearch] = useState("");
   const [moved, setMoved] = useState<{ message: string; repositoryId: number } | null>(null);
   const destinationSearch = useRef<HTMLInputElement>(null);
@@ -984,7 +993,8 @@ function TeamRepositories({
             renderCell: (repo: TeamRepository) => (
               <VStack gap={1} hAlign="start">
                 {moving?.repository_id === repo.repository_id ? (
-                  <Text type="supporting">{destination ? "Confirm the move above" : "Choose a destination above"}</Text>
+                  <Text type="supporting">{checking ? "Check the earlier move above" :
+                    destination ? "Confirm the move above" : "Choose a destination above"}</Text>
                 ) : (
                   <Button
                     label="Move to another team"
@@ -996,7 +1006,7 @@ function TeamRepositories({
                       setTeamSearch("");
                       if (moved) interruptedMoves?.dismiss(moved.repositoryId);
                       setMoved(null);
-                      setMoving(repo);
+                      setMoving({ ...repo, after });
                     }}
                   />
                 )}
@@ -1161,24 +1171,28 @@ function TeamRepositories({
                 ) : null}
               </>
             ) : null}
-            {moving && destination ? (
+            {moving && destination && !checking ? (
               <OwnershipDocumentationAction
                 key={`${scope.current.id}:${team.id}:${moving.repository_id}:${destination}`}
                 label="Confirm move"
                 repositoryId={moving.repository_id}
                 destinationTeamId={Number(destination)}
                 expectedTeamId={team.id}
+                missingFromSource={moving.after === after && query.isSuccess
+                  ? !query.data.items.some(row => row.repository_id === moving.repository_id)
+                  : undefined}
                 trackMove={interruptedMoves?.trackMove}
                 done={(message) => {
                   setMoved({ message, repositoryId: moving.repository_id });
                   setMoving(null);
-                  setDestination("");
+                  selectDestination("");
                 }}
               />
             ) : null}
           </VStack>
         </Collapsible>
       ) : null}
+      {interruptedMoves?.rechecks.map(move => move.inForm && <RecheckMove key={move.repositoryId} {...move} />)}
       {admin && moved && (
         <OwnershipReceipt title={moved.message} dismiss={() => {
           interruptedMoves?.dismiss(moved.repositoryId);
@@ -1444,10 +1458,10 @@ export function RepositoryRequests({
 }
 
 export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
-  const interruptedMoves = usePageMoves(tracker);
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params);
+  const interruptedMoves = usePageMoves(tracker, tab);
   const [editing, setEditing] = useState(false);
   const query = scope.teamQuery;
   useEffect(() => {
@@ -1459,7 +1473,7 @@ export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: Mo
   return (
     <>
       {tab === "repositories" && (!query.error || isTemporaryFailure(query.error)) &&
-        interruptedMoves?.rechecks.map((move) => <RecheckMove key={move.repositoryId} {...move} />)}
+        interruptedMoves?.rechecks.map(move => !move.inForm && <RecheckMove key={move.repositoryId} {...move} />)}
       {team ? (
         <>
           <VStack gap={3}>

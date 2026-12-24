@@ -285,6 +285,23 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"Expected {count} calls waiting for this transaction")
 
+    def test_ownership_preview_recovers_after_access_lock_timeout(self) -> None:
+        from review_agent.postgres import team_access
+
+        url = f"/api/repository-ownership/{self.repositories[0]}/preview"
+        params = {"destination_team_id": self.other}
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            team_access.lock_access_change(connection)
+            response = self.client.get(url, params=params)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(
+                response.json(),
+                {"detail": "Review data is temporarily unavailable. Retry shortly."},
+            )
+        response = self.client.get(url, params=params)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["previous_team_id"], self.team)
+
     def test_waiting_preview_and_former_maintainer_observe_committed_transfer(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
         from uuid import UUID

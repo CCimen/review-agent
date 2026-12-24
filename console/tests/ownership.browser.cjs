@@ -17,6 +17,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const firstPreview = Promise.withResolvers();
   const teamRead = Promise.withResolvers(), filtered = Promise.withResolvers(), sourceRead = Promise.withResolvers();
   let stallPreview = false, dropRemoval = false, renamed = false;
+  let nextOwner = touch ? null : 7;
   let revision = 1, moved = false, owner = null, holdTeam = false, repository;
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -57,6 +58,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     }
     if (pathname === "/api/teams/1/repositories/42/remove" && req.method() === "POST") {
       moved = true;
+      nextOwner = null;
       return dropRemoval ? route.abort("failed") : route.fulfill({ status: 204 });
     }
     if (pathname === transfer + "/preview") {
@@ -64,7 +66,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       const json = {
         repository_id: 42, repository: moved ? "org/renamed" : "org/service",
         destination_team_id: 7, destination_team_name: renamed ? "Billing" : "Payments",
-        previous_team_id: !moved ? 1 : touch || dropRemoval ? null : 7,
+        previous_team_id: moved ? nextOwner : 1,
         before: mode, after: mode, revision: moved || renamed ? "after" : "before",
       };
       if (touch && !moved) await firstPreview.promise;
@@ -151,6 +153,11 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     await form.getByText(/The earlier request may still complete/).waitFor();
     assert(await submit.isEnabled());
     assert.equal(writes.length, 2);
+    // Switching to Sales cannot settle the queued assignment to Billing.
+    await press(assign.last());
+    await page.getByText("org/billing is unassigned.", { exact: true }).waitFor();
+    await page.getByText("The earlier move to Billing may still complete.").waitFor();
+    assert.equal(await submit.count(), 0);
     owner = 7;
     release.resolve();
     await press(refresh);
@@ -330,6 +337,22 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await page.getByText(/Move org\/service and its history to Payments/).waitFor();
   assert(await confirm.isEnabled());
   await removeRepository();
+  assert.equal(writes.length, 7);
+
+  // Another admin moves the only repository without changing our access.
+  moved = false;
+  previews.length = 0;
+  await openMove();
+  await page.getByText(/Move org\/service and its history to Payments/).waitFor();
+  assert(await confirm.isEnabled());
+  nextOwner = 8;
+  moved = true;
+  await page.clock.fastForward(10_001);
+  await page.getByText("No repositories assigned", { exact: true }).waitFor();
+  await page.getByText("org/renamed is assigned to team #8.", { exact: true }).waitFor();
+  assert(await confirm.isDisabled());
+  await page.clock.fastForward(10_001);
+  assert.deepEqual(previews, [[null, "7"], [null, "7"]]);
   assert.equal(writes.length, 7);
   await page.close();
 };

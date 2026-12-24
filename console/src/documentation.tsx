@@ -914,6 +914,7 @@ type OwnershipAction = {
   repositoryId: number;
   destinationTeamId: number;
   expectedTeamId: number | null;
+  missingFromSource?: boolean;
   label: string;
   done: (message: string) => void;
   trackMove?: (repositoryId: number, destinationTeamId: number) => {
@@ -1098,19 +1099,20 @@ function useOwnershipPreview(repositoryId: number, destinationTeamId: number, en
 type TrackedMove = Pick<OwnershipAction, "repositoryId" | "destinationTeamId"> & {
   view: symbol;
   uncertain?: boolean;
+  displaced?: boolean;
 };
 
 // The scope can remount on either an access revision or a late team role.
 // Keep identifiers, never the old preview, across that boundary.
 export function useInterruptedMoves(current: Account | null | undefined) {
-  const { key, pathname, search, state } = useLocation();
+  const { pathname, search, state } = useLocation();
   const source = teamIdFromPath(pathname);
   const assigning = pathname === "/teams";
   const params = new URLSearchParams(search);
-  // Searching and paging change the location key, not the assignment.
+  // Search, paging and tabs do not settle an in-flight write.
   const repository = assigning ? params.get("assign_repository") : null;
   const sessionFor = (repo: string | null) => JSON.stringify([
-    pathname, params.get("team_id"), current?.id, current?.role, repo, assigning ? null : key,
+    pathname, params.get("team_id"), current?.id, current?.role, repo,
   ]);
   const session = sessionFor(repository);
   const [tracked, setTracked] = useState<{ session: string; moves: TrackedMove[] }>({
@@ -1149,17 +1151,22 @@ export function useInterruptedMoves(current: Account | null | undefined) {
       };
     },
     assignmentId: assigning ? moves[0]?.repositoryId : undefined,
+    leaveDestination(repositoryId: number) {
+      // Replacing the keyed form loses its error, not the queued request.
+      const move = moves.find(item => item.repositoryId === repositoryId && item.view === view);
+      if (move?.uncertain && !move.displaced) replaceMove(move, { ...move, displaced: true });
+    },
     dismiss: (repositoryId: number) => {
       const match = moves.find((move) => move.repositoryId === repositoryId);
       if (match) replaceMove(match);
     },
-    rechecks: moves.filter((move) => move.view !== view)
-      .map((move) => ({ ...move, dismiss: () => replaceMove(move) })),
+    rechecks: moves.filter(move => move.view !== view || move.displaced)
+      .map(move => ({ ...move, inForm: move.view === view, dismiss: () => replaceMove(move) })),
   });
 }
 
 export function RecheckMove({
-  repositoryId, destinationTeamId, dismiss, onConfirmed,
+  repositoryId, destinationTeamId, uncertain, dismiss, onConfirmed,
 }: TrackedMove & { dismiss: () => void; onConfirmed?: () => void }) {
   const pending = usePendingOwnershipIds().has(repositoryId);
   const query = useOwnershipPreview(repositoryId, destinationTeamId, !pending);
@@ -1178,10 +1185,15 @@ export function RecheckMove({
       status="warning"
       title={`Could not confirm the assignment for repository #${repositoryId}`}
       description={verified ? currentOwner(preview) : "Check who owns the repository before trying again."}
+      collapsible={false}
       isDismissable
       onDismiss={dismiss}
       endContent={<Button ref={focusIfLost} label="Refresh assignment preview" onClick={() => void query.refetch()} />}
-    />
+    >
+      {uncertain && verified && (
+        <Text wordBreak="break-word">The earlier move to {preview.destination_team_name} may still complete.</Text>
+      )}
+    </Banner>
   );
 }
 
@@ -1189,6 +1201,7 @@ function OwnershipDocumentationConfirmation({
   repositoryId,
   destinationTeamId,
   expectedTeamId,
+  missingFromSource,
   label,
   done,
   close,
@@ -1211,6 +1224,18 @@ function OwnershipDocumentationConfirmation({
   const preview = save.isPending ? save.variables : confirmedHere ? query.data : undefined;
   const verified = matchesAssignment(preview, repositoryId, destinationTeamId);
   const ownershipChanged = verified && preview.previous_team_id !== expectedTeamId;
+  // A list poll can reveal a transfer before our access changes. Recheck
+  // once, and only if a local removal hasn't already updated this preview.
+  const [checkedMissing, setCheckedMissing] = useState(false);
+  const checkMissing = missingFromSource && !checkedMissing && settled && verified && !ownershipChanged;
+  useEffect(() => {
+    // A different page or a failed list read does not prove the row returned.
+    if (missingFromSource === false) setCheckedMissing(false);
+    if (checkMissing) {
+      setCheckedMissing(true);
+      void query.refetch();
+    }
+  }, [missingFromSource, checkMissing, query.refetch]);
   const atDestination = ownershipChanged && preview.previous_team_id === destinationTeamId;
   const refresh = usePolicyRefresh();
   const recovered = atDestination && stale && settled;
@@ -1220,7 +1245,7 @@ function OwnershipDocumentationConfirmation({
     done(ownershipMessage(preview));
     void refresh(preview);
   }, [recovered, preview, save, done, refresh]);
-  const canSave = verified && !ownershipChanged && (!stale || canRetry) && settled && !save.isPending;
+  const canSave = verified && !ownershipChanged && !checkMissing && (!stale || canRetry) && settled && !save.isPending;
   return (
     <Form
       onSubmit={(event) => {

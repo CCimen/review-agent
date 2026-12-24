@@ -489,16 +489,16 @@ context-file allowance from the model's window. See the upstream
 
 ### Split reviews
 
-A code review is reviewed in parts when its changed files, not counting any
-file whose own diff exceeds the largest part, together exceed the largest part;
-[Large pull requests](./HOW_REVIEWS_WORK.md#5-large-pull-requests)
-describes how. Documentation reviews are never split.
+The [planner](./HOW_REVIEWS_WORK.md#5-large-pull-requests) estimates the
+characters needed to list and read each changed file. It uses this estimate
+to balance work within the limit on patch characters. Documentation reviews
+are never split.
 
 | Rule | Value |
 | --- | --- |
-| A review is split when | the diffs that each fit the largest part together exceed it |
-| Preferred part | about half the context window: about 372,000 diff characters at 500,000 tokens, 192,000 at 272,000 |
-| Largest part | below the compression threshold: about 608,000 diff characters at 500,000 tokens, 321,000 at 272,000 |
+| A review is split when | two or more files together exceed the largest part including listing and diff metadata, subject to the oversized-file rule below |
+| Preferred part | about half the context window, around 372,000 characters at 500,000 tokens, 192,000 at 272,000 |
+| Patch limit per part | based on the compression threshold, around 608,000 patch characters at 500,000 tokens, 321,000 at 272,000 |
 | Parts in one review | at most 12 |
 | Jobs of one review that run at once | at most 3, and at most the model connection's concurrency minus one, but never fewer than 1 |
 | Report one part hands in | the smaller of `result_max_chars` and the per-response limit, divided by the review's number of parts plus one, and at most the per-result limit. By default, with 160,000 as that smaller value: 40,000 serialized characters in a three-part review, 12,307 in a twelve-part one |
@@ -516,7 +516,14 @@ Cost and accounting:
   parts. `review-agent-admin jobs list` names each job's `part`; `0` is the main
   job. Queue health does not count a main job waiting for its parts as waiting
   or due work.
-- When path order would exceed twelve parts, the planner tries migration
+- The estimate includes the patch, about 200 characters per file for
+  batched tool calls, and the JSON-escaped paths in the listing, request
+  and response. An edit counts the path seven times, an addition or deletion
+  six. A move counts the current path five times and the old path three
+  times, even when it has no patch. If the estimate would require more
+  than twelve parts, the planner allows more metadata per part to keep
+  the same paths assigned. Context compression can still occur.
+- When the patches alone exceed twelve parts, the planner tries migration
   paths (containing `alembic` or case-insensitive `migration`) and infrastructure
   paths (`.github/`, root `Dockerfile` and `compose.yaml`) first. It preserves
   path order within each group. It switches only if more priority files fit

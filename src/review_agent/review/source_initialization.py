@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Set
 import hashlib
 import json
 import logging
@@ -17,6 +18,7 @@ from . import (
 from ..domain.diff import ChangedFile
 from ..domain.review import (
     ReviewRunId,
+    batched_file_overhead,
     changed_file_diff_size,
     part_sizes,
     plan_review_parts,
@@ -93,9 +95,9 @@ def load_changed_files(
     source: GatewaySourceSession,
     maximum: int = changed_files.GITHUB_PR_FILES_LIMIT,
     *,
-    patch_paths: set[str] | None = None,
+    patch_paths: Set[str] = frozenset(),
 ) -> list[JsonObject]:
-    """Keep every file's metadata and context hash, but only requested patch bodies."""
+    """Keep lengths for planning and bodies only for requested suggestions."""
     def context(entry: ChangedFile) -> JsonObject:
         blob_sha = entry["blob_sha"]
         patch_text = entry["patch"] or ""
@@ -113,9 +115,6 @@ def load_changed_files(
                 ).encode("utf-8")
             ).hexdigest()
         )
-        patch = entry["patch"]
-        if patch_paths is not None and entry["path"] not in patch_paths:
-            patch = None
         return {
             "path": entry["path"],
             "status": entry["status"],
@@ -124,7 +123,8 @@ def load_changed_files(
             "deletions": entry["deletions"],
             "changes": entry["changes"],
             "patch_available": bool(patch_text),
-            "patch": patch,
+            "patch_chars": len(patch_text),
+            "patch": entry["patch"] if entry["path"] in patch_paths else None,
             "patch_state": entry["patch_state"],
             "context_hash": context_hash,
             "context_hash_source": "blob" if is_blob else "patch",
@@ -153,7 +153,7 @@ def _split_large_review(
             (
                 str(item["path"]),
                 changed_file_diff_size(
-                    patch=patch if isinstance((patch := item.get("patch")), str) else None,
+                    patch_chars=item["patch_chars"],
                     changes=int(item.get("changes") or 0),
                 ),
             )
@@ -161,6 +161,12 @@ def _split_large_review(
         ),
         part_target=target,
         part_limit=limit,
+        overhead={
+            item["path"]: batched_file_overhead(
+                path=item["path"], previous_path=item.get("previous_path"), status=item["status"]
+            )
+            for item in inventory
+        },
     )
     planned = review_parts.split_review(
         runtime, run_id=ReviewRunId(source.run_id), lease=source.lease, plan=plan
@@ -170,7 +176,7 @@ def _split_large_review(
         # coverage for them.
         logger.info(
             "Review run %s split into %s parts for a %s-token window "
-            "(target %s, limit %s diff chars); %s changed files unassigned",
+            "(target %s estimated chars, patch limit %s chars), %s changed files unassigned",
             source.run_id,
             planned,
             window.context_tokens,

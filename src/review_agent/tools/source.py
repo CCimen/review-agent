@@ -198,7 +198,8 @@ def file_index_payload(value: FileIndexSummary) -> JsonObject:
         "by_domain": dict(value.by_domain),
         "by_review_mode": dict(value.by_review_mode),
         "by_change_status": dict(value.by_change_status),
-        "sample_paths": [_run_file_payload(item) for item in value.sample_paths],
+        "by_diff_state": dict(value.by_diff_state),
+        "sample_paths": [],
     }
 
 
@@ -412,7 +413,20 @@ def review_begin(args: dict[str, Any], **context: Any) -> str:
             rendered = output_json(result)
         if len(rendered) > capacity.current().result_max_chars:
             return error_output("review overview exceeded the configured result_max_chars")
-        return rendered
+
+        # Examples are optional. Keep the counts and instructions even when
+        # long names would push the serialized overview over the result limit.
+        remaining = capacity.current().result_max_chars - len(rendered)
+        sample: list[JsonObject] = []
+        for item in file_index.sample_paths:
+            entry = _run_file_payload(item)
+            size = len(output_json(entry)) + bool(sample)  # comma between items
+            if size > remaining:
+                break
+            sample.append(entry)
+            remaining -= size
+        result["file_index"]["sample_paths"] = sample
+        return output_json(result)
     except ReviewRunTerminal as terminal:
         return output_json(run_terminal_payload(terminal.run_id, terminal.failure_code))
     except RetryableSourceError as exc:

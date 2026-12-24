@@ -99,6 +99,7 @@ def unregistered_state() -> review_runs.LiveRunState:
             by_domain=(),
             by_review_mode=(),
             by_change_status=(),
+            by_diff_state=(),
             sample_paths=(),
         ),
         resolved_config=resolve_review_subject(

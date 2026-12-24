@@ -19,6 +19,7 @@ import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import {
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -191,25 +192,38 @@ function teamChange(original: string, saved: string) {
   return original !== saved ? `Original: ${label(original)} · Saved: ${label(saved)}` : undefined;
 }
 
+function teamUpdateKey(accountId: string, teamId: string | null) {
+  return ["save-team-details", accountId, teamId];
+}
+
+function teamAccessDenied(error: unknown) {
+  return error instanceof APIError && [401, 403, 404].includes(error.status);
+}
+
 function TeamEditor({
   team,
+  tab,
   done,
   nameInput,
   reportDraft,
 }: {
   team?: Team;
-  done: (status: "saved" | "checking") => void;
+  tab?: string;
+  done: (status: "saved") => void;
   nameInput?: RefObject<HTMLInputElement | null>;
   reportDraft?: (status: DraftStatus) => void;
 }) {
   const refresh = useTeamRefresh();
-  const { teamQuery, applyTeamUpdate } = useScope();
+  const { current, teamQuery, applyTeamUpdate } = useScope();
   const size = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
   const [edit, setEdit] = useState<{
+    tab?: string;
     base?: Team;
     name: string;
     description: string;
   } | null>(null);
+  // Keep observing the save after navigation discards the draft.
+  if (edit && edit.tab !== tab) setEdit(null);
   const base = edit?.base ?? team;
   const { name, description } = edit ?? team ?? { name: "", description: "" };
   const nameChanged = !base || teamValue(name) !== teamValue(base.name);
@@ -217,6 +231,7 @@ function TeamEditor({
   const dirty = nameChanged || descriptionChanged;
   const conflict = team && base && team.revision !== base.revision;
   const save = useMutation({
+    mutationKey: team ? teamUpdateKey(current.id, String(team.id)) : undefined,
     networkMode: team ? "always" : "online",
     retry: false,
     mutationFn: () =>
@@ -238,11 +253,7 @@ function TeamEditor({
       void refresh();
     },
     onError: (error) => {
-      // A confirmed tab change can unmount the editor during this save.
-      if (team && error instanceof APIError && [401, 403, 404].includes(error.status)) {
-        done("checking");
-        void refresh();
-      }
+      if (team && teamAccessDenied(error)) void refresh();
     },
   });
   useDraftStatus(reportDraft, save.isPending ? "saving" : dirty ? "editing" : null);
@@ -285,7 +296,7 @@ function TeamEditor({
           isRequired={true}
           isReadOnly={save.isPending}
           value={name}
-          onChange={(value) => setEdit({ base, name: value, description })}
+          onChange={(value) => setEdit({ tab, base, name: value, description })}
           {...({
             required: true,
             maxLength: 80,
@@ -300,7 +311,7 @@ function TeamEditor({
           }
           isReadOnly={save.isPending}
           value={description}
-          onChange={(value) => setEdit({ base, name, description: value })}
+          onChange={(value) => setEdit({ tab, base, name, description: value })}
           {...({
             maxLength: 500,
           } satisfies InputHTMLAttributes<HTMLInputElement>)}
@@ -323,6 +334,7 @@ function TeamEditor({
               isDisabled={!dirty}
               onClick={() =>
                 reconcile({
+                  tab,
                   base: team,
                   name: nameChanged ? name : team.name,
                   description: descriptionChanged ? description : team.description,
@@ -338,6 +350,12 @@ function TeamEditor({
             />
           </HStack>
         </>
+      ) : team && save.error instanceof APIError && save.error.status === 409 ? (
+        <Banner
+          status="warning"
+          title="Team details not saved"
+          description="The team changed before your update. Check the latest details before editing again."
+        />
       ) : team && save.isError && isTemporaryFailure(save.error) ? (
         <Banner
           status="warning"
@@ -1444,20 +1462,41 @@ export function TeamDetail() {
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params);
   const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
-  const cache = useQueryClient().getQueryCache();
-  useEffect(() => {
-    if (editor !== "checking") return;
+  const client = useQueryClient();
+  const cache = client.getQueryCache();
+  // A visit to another team or an access revision change remounts this page.
+  const update = useMutationState({
+    filters: { mutationKey: teamUpdateKey(scope.current.id, scope.teamId), exact: true },
+    select: ({ state, mutationId }) => ({
+      pending: state.status === "pending",
+      denial: teamAccessDenied(state.error) ? mutationId : null,
+    }),
+  }).at(-1);
+  const checking = editor === "checking";
+  function retryAccess() {
+    void client.invalidateQueries({ queryKey: ["me"], exact: true }, { cancelRefetch: true });
+    void client.invalidateQueries({ queryKey: scope.teamKey, exact: true }, { cancelRefetch: true });
+  }
+  useLayoutEffect(() => {
+    if (!checking && update?.denial == null) return;
     // Invalidation survives paused or failed reads. Resetting either query
     // would discard a sibling policy draft even if access is unchanged.
     const account = cache.find({ queryKey: ["me"] });
-    const team = cache.find({ queryKey: ["team", scope.teamId], type: "active", exact: false });
-    function check() {
-      if (account?.state.isInvalidated === false && team?.state.isInvalidated === false)
-        setEditor("denied");
+    const team = cache.find({ queryKey: scope.teamKey });
+    const verified = () => account?.state.isInvalidated === false && team?.state.isInvalidated === false;
+    if (verified()) {
+      // A completed check from an earlier visit should not reopen its notice.
+      setEditor((previous) => previous === "open" || previous === "checking" ? "denied" : previous);
+      return;
     }
-    check();
-    return cache.subscribe(check);
-  }, [editor, cache, scope.teamId]);
+    if (!checking) {
+      setEditor("checking");
+      return;
+    }
+    return cache.subscribe(() => {
+      if (verified()) setEditor("denied");
+    });
+  }, [checking, update?.denial, cache, scope.teamKey]);
   const editing = editor === "open";
   const [details, setDetails] = useState<DraftStatus>(null);
   const [policy, setPolicy] = useState<DraftStatus>(null);
@@ -1514,31 +1553,35 @@ export function TeamDetail() {
                 href={`/overview?team_id=${team.id}`}
                 as={ScopedAnchor}
               />
-              {isAdmin(scope.current.role) && editor !== "checking" ? (
+              {isAdmin(scope.current.role) && !checking ? (
                 <Button
                   ref={editButton}
                   label={
                     !editing ? "Edit details" : details ? "Discard team edits" : "Close details"
                   }
                   variant={editing ? "secondary" : "ghost"}
-                  isDisabled={editing && details === "saving"}
+                  isDisabled={editor === null ? update?.pending : editing && details === "saving"}
                   aria-expanded={editing}
                   onClick={() => setEditor(editing ? null : "open")}
                 />
               ) : null}
             </HStack>
-            {(editor === "denied" || editor === "checking") && (
+            {(editor === "denied" || checking) && (
               <Banner
                 status="error"
                 title="Team details not saved"
-                description={editor === "checking"
-                  ? "Access was denied. Your draft was discarded. Checking your access…"
-                  : "Access was denied. Your draft was discarded."}
+                description={checking
+                  ? "Your team edits were discarded. Editing stays locked until your account and team access are confirmed."
+                  : "Access was denied. Your team edits were discarded."}
+                collapsible={false}
+                endContent={checking &&
+                  <Button label="Retry access check" variant="secondary" onClick={retryAccess} />
+                }
               />
             )}
             {editing && isAdmin(scope.current.role) ? (
               <TeamEditor
-                key={tab}
+                tab={tab}
                 team={team}
                 nameInput={nameInput}
                 reportDraft={setDetails}

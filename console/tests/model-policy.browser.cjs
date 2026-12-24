@@ -519,6 +519,8 @@ async function verify(browser, width) {
   await click(btn("Edit details"));
   await teamName.fill("Rejected");
   const accessCheck = Promise.withResolvers();
+  const reject = Promise.withResolvers();
+  let retryAccess = false;
   if (touch) await page.route("**/api/me", async route => {
     await accessCheck.promise;
     await route.fulfill({ status: 401, json: {} });
@@ -526,15 +528,25 @@ async function verify(browser, width) {
   let rejected = 0;
   const refuse = async route => {
     if (!patch(route.request())) {
-      if (!touch && rejected) await accessCheck.promise;
+      if (!touch && rejected && !retryAccess) await accessCheck.promise;
       return route.fallback();
     }
     rejected++;
+    if (touch) await reject.promise;
     return route.fulfill({ status: touch ? 401 : 403, json: {} });
   };
   await page.route("**/api/teams/1", refuse);
   const checkingAccount = page.waitForRequest("**/api/me");
+  const started = page.waitForRequest(patch);
   await click(btn("Save team"));
+  await started;
+  if (touch) {
+    await click(btn("Members"));
+    await click(btn("Leave page"));
+    await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
+    assert(!await teamName.isEditable() && !await description.isEditable());
+    reject.resolve();
+  }
   const checkMe = await checkingAccount;
   await teamName.waitFor({ state: "hidden" });
   if (!touch) {
@@ -544,13 +556,18 @@ async function verify(browser, width) {
     team.revision++;
   }
   assert.equal(await btn("Edit details").count(), 0);
-  accessCheck.resolve();
   if (touch) {
+    accessCheck.resolve();
     await btn("Sign in").waitFor();
     await page.goto(teamUrl);
     await click(editPolicy);
   } else {
+    await page.clock.fastForward(10_001);
+    assert.equal(await btn("Edit details").count(), 0);
+    retryAccess = true;
+    await click(btn("Retry access check"));
     await btn("Edit details").waitFor();
+    accessCheck.resolve();
     assert(await page.getByText("Team details not saved").isVisible());
     assert.equal(await limit.inputValue(), "9");
   }

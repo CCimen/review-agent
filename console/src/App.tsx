@@ -522,7 +522,7 @@ function Application({
   const { pathname, search: routeSearch } = useLocation();
   const me = useQuery({
     queryKey: ["me"],
-    queryFn: ({ signal }) => readCurrentAccount(signal),
+    queryFn: ({ signal }) => readCurrentAccount(AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
     retry: false,
   });
   const signedOut = me.data === null;

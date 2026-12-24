@@ -9,7 +9,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ComponentProps, InputHTMLAttributes, ReactNode } from "react";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { To } from "react-router-dom";
 import {
   Link,
@@ -36,6 +36,7 @@ interface Scope {
   allTeamsLabel: string;
   teamId: string | null;
   team: Team | undefined;
+  teamKey: readonly (string | null)[];
   teamQuery: UseQueryResult<Team>;
   applyTeamUpdate: (saved: Team) => void;
   teams: TeamPage | undefined;
@@ -123,10 +124,10 @@ export function ScopeProvider({
   const teamId =
     routeTeamId ?? requestedTeamId ?? (onlyTeam ? String(onlyTeam.id) : null);
   const valid = teamId === null || /^[1-9]\d{0,18}$/.test(teamId);
-  const teamKey = ["team", teamId, identity];
+  const teamKey = useMemo(() => ["team", teamId, identity], [teamId, identity]);
   const selected = useQuery({
     queryKey: teamKey,
-    queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, signal),
+    queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
     enabled: valid && teamId !== null,
     retry: false,
   });
@@ -182,6 +183,7 @@ export function ScopeProvider({
         allTeamsLabel: current.role === "member" ? "All my teams" : "All teams",
         teamId,
         team: selected.data,
+        teamKey,
         teamQuery: selected,
         applyTeamUpdate(saved) {
           const current = client.getQueryState<Team>(teamKey);

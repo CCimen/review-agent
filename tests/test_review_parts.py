@@ -174,16 +174,42 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan.unassigned, ())
 
-    def test_path_order_can_fit_an_extra_migration_at_the_same_file_count(self) -> None:
+    def test_an_extra_migration_cannot_reduce_total_coverage_after_filling(self) -> None:
         plan = review_domain.plan_review_parts(
-            [("a/migration.sql", 12_000), ("b/migration.sql", 9_000), ("c.py", 12_000),
-             ("d/migration.sql", 5_000), ("e/migration.sql", 8_500), ("f.py", 5_000),
-             ("g/migration.sql", 20_000)],
+            [("a.py", 11_000), ("b/migration.sql", 20_000),
+             ("c.py", 7_000), ("d/migration.sql", 20_000)],
             part_target=15_000, part_limit=20_000, max_parts=2,
         )
 
-        # Neither plan fits g. Only path order covers e at the same file count.
-        self.assertEqual(plan.unassigned, ("c.py", "f.py", "g/migration.sql"))
+        # Both prefixes fit two files. Only path order leaves room for c.py.
+        self.assertEqual(plan.unassigned, ("d/migration.sql",))
+
+    def test_a_tie_after_filling_keeps_the_migrations_in_the_path_order_plan(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a/migration.sql", 14_000), ("b/migration.sql", 10_000), ("c.py", 11_000),
+             ("d/migration.sql", 10_000), ("e/migration.sql", 7_000)],
+            part_target=15_000, part_limit=20_000, max_parts=2,
+        )
+
+        # Both plans fit three migrations. Keep e, which filled the gap beside b.
+        self.assertEqual(plan.unassigned, ("c.py", "d/migration.sql"))
+
+    def test_fitting_more_files_cannot_cost_a_migration_after_filling(self) -> None:
+        files = [
+            ("a/migration.sql", 12_000), ("b/migration.sql", 9_000), ("c.py", 12_000),
+            ("d/migration.sql", 5_000), ("e/migration.sql", 8_500), ("f.py", 5_000),
+            ("g/migration.sql", 20_000),
+        ]
+
+        def missing(*extra: tuple[str, int]) -> tuple[str, ...]:
+            return review_domain.plan_review_parts(
+                [*files, *extra], part_target=15_000, part_limit=20_000, max_parts=2
+            ).unassigned
+
+        # Only path order covers e. Keep it both on a tie and when putting
+        # migrations first fits another file beside b and d.
+        self.assertEqual(missing(), ("c.py", "f.py", "g/migration.sql"))
+        self.assertEqual(missing(("ff.py", 3_000)), ("c.py", "f.py", "ff.py", "g/migration.sql"))
 
     def test_a_priority_tie_before_filling_can_still_gain_a_migration(self) -> None:
         plan = review_domain.plan_review_parts(

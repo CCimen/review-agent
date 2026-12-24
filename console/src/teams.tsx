@@ -468,7 +468,11 @@ export function TeamsPage() {
   const { compact, ref } = useTableLayout(assignRepository ? 928 : 712);
   function access(team: Team) {
     if (isAdmin(scope.current.role)) return "Platform admin";
-    return team.role === "maintainer" ? "Maintainer" : "Viewer";
+    // A detail read can overtake a list poll, or the other way round.
+    const selected = scope.team;
+    const latest = selected?.id === team.id && selected.revision > team.revision
+      ? selected : team;
+    return latest.role === "maintainer" ? "Maintainer" : "Viewer";
   }
   function assignment(team: Team) {
     if (!assignRepository) return null;
@@ -566,7 +570,7 @@ export function TeamsPage() {
     setParams(next, { replace: true });
   });
   const query = useQuery({
-    queryKey: ["teams", "list", search, after, "scoped", scope.key],
+    queryKey: ["teams", "list", search, after, "scoped", scope.directoryKey],
     queryFn: ({ signal }) =>
       read<TeamPage>(
         `/api/teams?${new URLSearchParams({ search, after_id: after })}`,

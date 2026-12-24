@@ -1481,6 +1481,50 @@ async function verify(browser, width) {
   await page.getByText("The previous team details were rejected.", { exact: true }).waitFor();
   assert.equal(await page.getByText(duplicate, { exact: true }).count(), 0);
   assert(await btn("Create team").isEnabled());
+
+  // A member can start using the directory before their only workspace loads.
+  const workspace = Promise.withResolvers();
+  let directoryReads = 0;
+  let selectorReads = 0;
+  const remaining = { ...team, id: 2, name: "Other workspace", role: "viewer" };
+  await page.route("**/api/teams?search=*", r => {
+    directoryReads++;
+    return r.fallback();
+  });
+  await page.route("**/api/me", r => r.fulfill({ json: { ...owner, id: "reader", role: "member" } }));
+  await page.route("**/api/teams?limit=100", async r => {
+    selectorReads++;
+    await workspace.promise;
+    await r.fulfill({ json: { items: [team], total: 1 } });
+  });
+  await page.route("**/api/teams/1", r =>
+    r.fulfill({ json: { ...team, revision: team.revision + 1, role: "viewer" } }));
+  await page.goto("/teams");
+  const teamLink = page.getByRole("link", { name: team.name, exact: true });
+  await teamLink.focus();
+  const selectedTeam = page.waitForResponse("**/api/teams/1");
+  workspace.resolve();
+  await (await selectedTeam).finished();
+  await page.waitForURL("/teams?team_id=1");
+  await afterRender();
+  assert(await teamLink.evaluate(el => el === document.activeElement));
+  assert.equal(directoryReads, 1);
+  assert.equal(selectorReads, 1);
+  await page.getByRole("row").filter({ has: teamLink }).getByText(/Viewer/).waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForURL("/teams/1?team_id=1");
+  // Back can reuse this account's list, but a denial must replace it.
+  await page.route("**/api/teams?search=*", () => {});
+  await page.goBack();
+  await teamLink.waitFor();
+  await page.route("**/api/teams/1", r => r.fulfill({ status: 404, json: {} }));
+  await page.route("**/api/teams?search=*", r =>
+    r.fulfill({ json: { items: [remaining], total: 1 } }));
+  const deniedTeam = page.waitForResponse("**/api/teams/1");
+  await page.clock.fastForward(10_001);
+  await (await deniedTeam).finished();
+  await teamLink.waitFor({ state: "hidden" });
+  await page.getByRole("link", { name: remaining.name, exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
   await page.close();

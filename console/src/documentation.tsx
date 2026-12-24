@@ -1070,13 +1070,10 @@ function useOwnershipPreview(repositoryId: number, destinationTeamId: number, en
   const scope = useScope();
   return useQuery({
     enabled,
-    queryKey: [
-      "ownership-documentation",
-      repositoryId,
-      destinationTeamId,
-      "scoped",
-      scope.key,
-    ],
+    // Keep the access boundary, but a failed team filter must not cancel
+    // this global admin read. Discard its result on unmount.
+    queryKey: ["ownership-documentation", repositoryId, destinationTeamId, scope.key],
+    gcTime: 0,
     queryFn: ({ signal }) =>
       read<OwnershipPreview>(
         // This admin-only check must see unassigned repositories and ones
@@ -1094,11 +1091,11 @@ function useOwnershipPreview(repositoryId: number, destinationTeamId: number, en
 }
 
 type TrackedMove = Pick<OwnershipAction, "repositoryId" | "destinationTeamId"> & {
-  revision: number;
+  view: symbol;
 };
 
-// Keep only IDs above the access-revision remount. Even a successful PUT can
-// finish just before the operator's own team membership is refreshed.
+// The scope can remount on either an access revision or a late team role.
+// Keep identifiers, never the old preview, across that boundary.
 export function useInterruptedMoves(current: Account | null | undefined) {
   const { key, pathname, search, state } = useLocation();
   const source = teamIdFromPath(pathname);
@@ -1121,49 +1118,45 @@ export function useInterruptedMoves(current: Account | null | undefined) {
     setTracked({ session, moves: retained ? tracked.moves : [] });
   }
   if ((!source && !assigning) || !current || !isAdmin(current.role)) return null;
-  const revision = current.access_revision;
 
   function forget(move: TrackedMove) {
     setTracked((previous) => ({
       ...previous, moves: previous.moves.filter((item) => item !== move),
     }));
   }
-  function trackMove(repositoryId: number, destinationTeamId: number) {
-    const move = { repositoryId, destinationTeamId, revision };
-    setTracked((previous) => ({
-      session, moves: [...previous.moves.filter((item) => item.repositoryId !== repositoryId), move],
-    }));
-    return () => forget(move);
-  }
   const moves = tracked.session === session ? tracked.moves : [];
-  return {
-    trackMove,
+  return (view: symbol) => ({
+    trackMove(repositoryId: number, destinationTeamId: number) {
+      const move = { repositoryId, destinationTeamId, view };
+      setTracked((previous) => ({
+        session, moves: [...previous.moves.filter((item) => item.repositoryId !== repositoryId), move],
+      }));
+      return () => forget(move);
+    },
     assignmentId: assigning ? moves[0]?.repositoryId : undefined,
     dismiss: (repositoryId: number) => {
       const match = moves.find((move) => move.repositoryId === repositoryId);
       if (match) forget(match);
     },
-    rechecks: moves.filter((move) => move.revision !== revision)
+    rechecks: moves.filter((move) => move.view !== view)
       .map((move) => ({ ...move, dismiss: () => forget(move) })),
-  };
+  });
 }
 
 export function RecheckMove({
   repositoryId, destinationTeamId, dismiss, onConfirmed,
 }: TrackedMove & { dismiss: () => void; onConfirmed?: () => void }) {
   const pending = usePendingOwnershipIds().has(repositoryId);
-  // Resolving a selected team's role changes the scope key a second time.
-  const loadingTeam = useScope().teamQuery.isLoading;
-  const query = useOwnershipPreview(repositoryId, destinationTeamId, !pending && !loadingTeam);
+  const query = useOwnershipPreview(repositoryId, destinationTeamId, !pending);
   const preview = query.data;
-  const verified = !pending && !loadingTeam && query.isSuccess && query.fetchStatus === "idle" &&
+  const verified = !pending && query.isSuccess && query.fetchStatus === "idle" &&
     matchesAssignment(preview, repositoryId, destinationTeamId);
   const confirmed = verified && preview.previous_team_id === destinationTeamId;
   useEffect(() => {
     if (confirmed) onConfirmed?.();
   }, [confirmed, onConfirmed]);
   if (pending) return <Text role="status">Saving assignment for repository #{repositoryId}…</Text>;
-  if (loadingTeam || query.isPending || query.isFetching) return <Text role="status">Checking repository ownership…</Text>;
+  if (query.isPending || query.isFetching) return <Text role="status">Checking repository ownership…</Text>;
   if (confirmed) return <OwnershipReceipt title={ownershipMessage(preview)} dismiss={dismiss} />;
   return (
     <Banner

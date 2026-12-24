@@ -316,7 +316,15 @@ function TeamEditor({ team, done }: { team?: Team; done?: () => void }) {
 
 type MoveTracker = ReturnType<typeof useInterruptedMoves>;
 
-export function TeamsPage({ interruptedMoves }: { interruptedMoves: MoveTracker }) {
+function usePageMoves(tracker: MoveTracker) {
+  // A role can load and disappear again, restoring the original scope key
+  // without restoring the form that submitted the transfer.
+  const [view] = useState(() => Symbol());
+  return tracker?.(view);
+}
+
+export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
+  const interruptedMoves = usePageMoves(tracker);
   const recheck = interruptedMoves?.rechecks[0];
   const scope = useScope();
   const [params, setParams] = useSearchParams();
@@ -864,7 +872,7 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
 }
 
 function TeamRepositories({
-  interruptedMoves,
+  interruptedMoves: tracker,
   team,
   maintain,
 }: {
@@ -872,6 +880,7 @@ function TeamRepositories({
   team: Team;
   maintain: boolean;
 }) {
+  const interruptedMoves = usePageMoves(tracker);
   const scope = useScope();
   const refresh = useTeamRefresh();
   const [params] = useSearchParams();

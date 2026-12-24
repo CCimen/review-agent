@@ -14,7 +14,8 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const writes = [], release = Promise.withResolvers();
   const transfer = "/api/repository-ownership/42", timeout = Promise.withResolvers();
   const previews = [], conflict = Promise.withResolvers();
-  let remounted = false, moved = false, assigned = false, owner = null;
+  const teamRead = Promise.withResolvers(), filtered = Promise.withResolvers();
+  let revision = 1, moved = false, owner = null, holdTeam = false, repository = "org/api";
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = ms => {
@@ -24,22 +25,25 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       return controller.signal;
     };
   });
-  await page.route("**/*", route => {
+  await page.route("**/*", async route => {
     const req = route.request(), { origin, pathname, searchParams } = new URL(req.url());
     if (origin !== "http://console.test") return route.abort();
     if (pathname.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, pathname) });
     if (!pathname.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
     if (pathname === "/api/me") return route.fulfill({ json: {
-      id: "operator", email: "admin@example.test", role: "admin", active: true, access_revision: assigned ? 3 : remounted ? 2 : 1,
+      id: "operator", email: "admin@example.test", role: "admin", active: true, access_revision: revision,
     } });
     if (pathname === "/api/teams") {
       const search = searchParams.get("search");
       const items = search === "other" ? [] : search === "Sales" ? [{ ...team, id: 8, name: "Sales" }] : [team];
       return route.fulfill({ json: { items, total: items.length } });
     }
-    if (pathname === "/api/teams/1") return route.fulfill({ json: {
-      id: 1, name: "Source", role: "maintainer", revision: 1, repository_count: moved ? 0 : 1,
-    } });
+    if (pathname === "/api/teams/1") {
+      if (holdTeam) await teamRead.promise;
+      return route.fulfill({ json: {
+        id: 1, name: "Source", role: "maintainer", revision: 1, repository_count: moved ? 0 : 1,
+      } });
+    }
     if (pathname === "/api/teams/1/repositories") return route.fulfill({ json: {
       items: moved ? [] : [{ repository_id: 42, repository: "org/service", enabled: true }], next_after_id: null,
     } });
@@ -58,13 +62,13 @@ module.exports = async function verifyOwnership(browser, dist, width) {
         : route.abort("timedout"));
     }
     if (pathname === endpoint + "/preview") return route.fulfill({ json: {
-      repository_id: 41, previous_team_id: owner, destination_team_id: Number(searchParams.get("destination_team_id")),
-      repository: assigned ? "org/current" : writes.length ? "org/billing" : "org/api",
+      repository_id: 41, repository, previous_team_id: owner, destination_team_id: Number(searchParams.get("destination_team_id")),
       destination_team_name: writes.length ? "Billing" : "Payments",
       before: { ...mode, source: "unassigned" }, after: { ...mode, source: "team" }, revision: writes.length ? "v2" : "v1",
     } });
     if (pathname === endpoint && req.method() === "PUT") {
       writes.push(req.postDataJSON());
+      if (holdTeam) return filtered.promise.then(() => route.fulfill({ status: 204 }));
       if (moved) return conflict.promise.then(() => route.fulfill({ status: 409, json: { detail: "Owner changed." } }));
       if (writes.length === 1) return route.fulfill({ status: 409, json: { detail: "Preview changed." } });
       return release.promise.then(() => route.fulfill({ status: 204 }));
@@ -86,6 +90,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const refresh = button("Refresh assignment preview");
   await refresh.waitFor();
   assert(await submit.isDisabled());
+  repository = "org/billing";
   await press(refresh);
   await form.getByText("Move org/billing and its history to Billing.", { exact: true }).waitFor();
   await refresh.waitFor({ state: "hidden" });
@@ -147,7 +152,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     assert.equal(target.pathname, "/teams");
     assert.equal(target.searchParams.get("assign_repository"), "42");
   } else {
-    remounted = true;
+    revision = 2;
     await page.clock.fastForward(10_001);
     await page.getByText(/Moving org\/service/).waitFor({ state: "hidden" });
     await button("Move to another team").waitFor();
@@ -170,7 +175,8 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await page.getByRole("main").getByRole("combobox", { name: "Find a team", exact: true }).fill("other");
   await page.clock.fastForward(300);
   await page.getByText("No matching teams", { exact: true }).waitFor();
-  assigned = true;
+  revision = 3;
+  repository = "org/current";
   await page.clock.fastForward(10_001);
   await form.waitFor({ state: "hidden" });
   owner = 8;
@@ -185,5 +191,34 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await page.goBack();
   assert.equal(new URL(page.url()).pathname, "/teams/1");
   assert.deepEqual(writes.slice(3), [payload("v2")]);
+
+  // The selected team's role can arrive before a 204, or still be unknown
+  // after a committed PUT times out and the admin's access revision changes.
+  owner = null;
+  holdTeam = !touch;
+  await page.goto("/teams?assign_repository=41&team_id=1");
+  await press(assign);
+  await form.getByText(/Move org\/current/).waitFor();
+  holdTeam = true;
+  const sending = page.waitForRequest(r => r.method() === "PUT");
+  await press(submit);
+  await sending;
+  if (touch) {
+    const reading = page.waitForRequest(r => new URL(r.url()).pathname === "/api/teams/1");
+    revision++;
+    await page.clock.fastForward(10_001);
+    await reading;
+  } else teamRead.resolve();
+  await form.waitFor({ state: "hidden" });
+  owner = 7;
+  repository = "org/verified";
+  if (touch) await page.evaluate(() => window.expireMove());
+  else filtered.resolve();
+  await page.getByText("org/verified now belongs to Billing", { exact: true }).waitFor();
+  await page.waitForURL(url => !url.searchParams.has("assign_repository"));
+  assert.equal(new URL(page.url()).search, "?team_id=1");
+  assert.deepEqual(writes.slice(4), [payload("v2")]);
+  teamRead.resolve();
+  filtered.resolve();
   await page.close();
 };

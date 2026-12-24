@@ -1488,11 +1488,13 @@ async function verify(browser, width) {
   const otherLink = page.getByRole("link", { name: remaining.name, exact: true });
   const directory = "**/api/teams?search=*";
   const focused = el => el.evaluate(node => node === document.activeElement);
+  const teamsHeading = page.getByRole("heading", { name: "Teams", level: 1, exact: true });
 
   // An admin can open a row while the selected team's role is still loading.
   const loadRole = Promise.withResolvers();
+  let approved = false;
   const twoTeams = r => r.fulfill({ json: {
-    items: [team, { ...remaining, pending_requests: 3 }], total: 2,
+    items: [team, { ...remaining, pending_requests: approved ? 0 : 1 }], total: 2,
   } });
   await page.route(directory, twoTeams);
   await page.route("**/api/teams/1", r => loadRole.promise.then(() => r.fulfill({ json: team })), { times: 1 });
@@ -1504,14 +1506,54 @@ async function verify(browser, width) {
   await page.goBack();
   await teamLink.waitFor();
   assert(await focused(teamLink));
-  // Requests for another team must replace the previously remembered row.
+  // Two visits to the same URL can point back to different rows.
+  await page.goForward();
+  await teamHeading.waitFor();
+  if (touch) await click(btn("Open navigation"));
+  await click(page.getByRole("link", { name: "Teams", exact: true }));
+  await page.waitForURL("/teams?team_id=1");
   await page.route("**/api/teams/2", r => r.fulfill({ json: remaining }));
-  await page.route("**/api/repository-requests?team_id=2", r => r.fulfill({ json: { pending: 0, items: [] } }));
-  await click(page.getByRole("row").filter({ has: otherLink }).locator('a[href*="tab=requests"]'));
-  await page.getByRole("heading", { name: "Repository requests", level: 2, exact: true }).waitFor();
+  await page.route("**/api/teams/2/repositories?*", r => r.fulfill({ json: { items: [] } }));
+  await click(otherLink);
+  await page.getByRole("heading", { name: remaining.name, level: 1, exact: true }).waitFor();
   await page.goBack();
   await otherLink.waitFor();
   assert(await focused(otherLink));
+  await page.goBack();
+  await teamHeading.waitFor();
+  await page.goBack();
+  await teamLink.waitFor();
+  assert(await focused(teamLink));
+
+  // Approving another team's last request changes the admin's own revision.
+  const request = { id: 8, team_id: 2, team_name: remaining.name, status: "pending",
+    repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" };
+  await page.route("**/api/repository-requests?team_id=2", r => r.fulfill({ json:
+    approved ? { pending: 0, items: [] } : { pending: 1, items: [request] },
+  }));
+  await page.route("**/api/teams/2/documentation", r => r.fulfill({ json: { default_mode: "off", items: [] } }));
+  await page.route("**/8/approve", r => {
+    approved = true;
+    return r.fulfill({ json: { ...request, status: "approved" } });
+  });
+  const requestsLink = page.getByRole("row").filter({ has: otherLink }).locator('a[href*="tab=requests"]');
+  await click(requestsLink);
+  await click(approval);
+  await page.route("**/api/me", r => r.fulfill({ json: { ...owner, access_revision: 2 } }));
+  const approvalAccount = page.waitForResponse("**/api/me");
+  await click(approval.nth(1));
+  assert.equal((await (await approvalAccount).json()).access_revision, 2);
+  await page.getByText("0 pending", { exact: true }).waitFor();
+  await page.goBack();
+  await otherLink.waitFor();
+  assert.equal(await requestsLink.count(), 0);
+  assert(await focused(otherLink));
+
+  // A later poll can remove a link even when Back found fresh data.
+  await page.route(directory, r => r.fulfill({ json: { items: [team], total: 1 } }), { times: 1 });
+  await page.clock.fastForward(10_001);
+  await otherLink.waitFor({ state: "detached" });
+  assert(await focused(teamsHeading));
   await page.unroute(directory, twoTeams);
 
   // A member can start using the directory before their only workspace loads.
@@ -1628,7 +1670,6 @@ async function verify(browser, width) {
   const removeOnReturn = await returnToStaleList();
   await page.waitForURL("/teams?team_id=1");
   await removeOnReturn();
-  const teamsHeading = page.getByRole("heading", { name: "Teams", level: 1, exact: true });
   assert(await focused(teamsHeading));
 
   // Losing another membership changes access, not the selected workspace's role.

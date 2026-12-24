@@ -25,7 +25,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
@@ -483,6 +483,13 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   const restored = useRef<typeof location | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const directoryTable = useRef<HTMLTableElement>(null);
+  // A later poll can remove the focused row long after Back has settled.
+  const trackRow = useCallback((row: HTMLDivElement | null) => {
+    if (!row) return;
+    return () => {
+      if (row.contains(document.activeElement)) heading.current?.focus();
+    };
+  }, []);
   const [params, setParams] = useSearchParams();
   const search = params.get("search") ?? "";
   const [adding, setAdding] = useState(false);
@@ -547,7 +554,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
       width: proportional(2, { minWidth: 220 }),
       renderCell: (team) => (
         <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
-          <VStack gap={1}>
+          <VStack gap={1} ref={trackRow}>
             {teamLink(team, "name")}
             {compact && (
               <>

@@ -132,7 +132,8 @@ export function ScopeProvider({
   const client = useQueryClient();
   const requestedTeamId = new URLSearchParams(search).get("team_id");
   const routeTeamId = teamIdFromPath(pathname);
-  const identity = `${current.id}:${current.role}:${current.access_revision}`;
+  const account = `${current.id}:${current.role}`;
+  const identity = `${account}:${current.access_revision}`;
   const teams = useQuery({
     queryKey: ["teams", "selector", identity],
     queryFn: ({ signal }) => read<TeamPage>("/api/teams?limit=100", signal),
@@ -233,8 +234,9 @@ export function ScopeProvider({
         teams: teams.data,
         key,
         directoryKey,
-        // Loading an admin's selected team role changes the cache key only.
-        directoryIdentity: `${identity}:${denied}`,
+        // Approving a request can bump the admin's own revision. Only a
+        // focus hint survives that change. All data still uses the revision.
+        directoryIdentity: `${isAdmin(current.role) ? account : identity}:${denied}`,
         directoryReturns,
         path,
       }}

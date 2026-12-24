@@ -27,7 +27,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { SettingsTabs } from "./accounts";
-import { APIError, read, write } from "./api";
+import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { DeploymentLink } from "./deployment";
 import { EmailDelivery } from "./email";
@@ -169,10 +169,14 @@ function SettingsEditor({
       // Invalidation alone would join an initial read started before this save.
       const queryKey = pages.ownerKey;
       await client.cancelQueries({ queryKey });
-      client.setQueriesData<Page>(
-        { queryKey, predicate: page => page.state.status === "success" },
-        page => page && page.revision < revision.id ? { ...page, ...saved } : undefined,
-      );
+      // Refresh retained comparisons without marking a failed read as successful.
+      for (const query of client.getQueryCache().findAll({ queryKey })) {
+        const { error } = query.state;
+        if (error && !isTemporaryFailure(error)) continue;
+        const page = query.state.data as Page | undefined;
+        if (page && page.revision < revision.id)
+          query.setState({ data: { ...page, ...saved } });
+      }
       void client.invalidateQueries({ queryKey });
     },
   });

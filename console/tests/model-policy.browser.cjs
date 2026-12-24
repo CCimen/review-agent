@@ -603,17 +603,36 @@ async function verify(browser, width) {
       const docs = page.getByRole("checkbox", { name: /Enable documentation reviews/ });
       if (touch) await docs.tap();
       else await docs.press("Space");
-      // The save completes on Users & roles, before General can refetch.
-      const inactiveSave = await leaveDuringSave();
+      const backgroundSave = await leaveDuringSave();
+      // Return before the save completes on touch, with both refresh attempts failing.
+      if (touch) {
+        await page.clock.fastForward(6000);
+        await page.route("**/api/settings", r => r.fulfill({ status: 503 }), { times: 2 });
+        await click(general);
+        await page.getByText("The last available data is still shown below.").waitFor();
+        await jobs.fill("350");
+        await click(compare);
+        await comparison.getByText("Saved · 5", { exact: true }).first().waitFor();
+      }
       releaseSave.resolve();
-      await (await inactiveSave.response()).finished();
+      await (await backgroundSave.response()).finished();
       assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 120, 5]]);
       assert.equal(reasons.at(-1), "Settings edited after loading revision 1");
 
       // A late post-save refresh can invalidate a comparison already on screen.
-      await click(general);
-      await jobs.fill("350");
-      await click(compare);
+      async function compareAgain() {
+        await comparison.getByRole("alert").filter({ hasText: "Settings changed." }).waitFor();
+        assert(await btn("Replace draft").isDisabled());
+        await click(btn("Cancel"));
+        assert.equal(await jobs.inputValue(), "350");
+        await click(compare);
+      }
+      if (touch) await compareAgain();
+      else {
+        await click(general);
+        await jobs.fill("350");
+        await click(compare);
+      }
       await comparison.getByText("Saved · 6", { exact: true }).first().waitFor();
       await comparison.getByText(warning).waitFor();
       await comparison.getByText("120", { exact: true }).waitFor();
@@ -624,10 +643,7 @@ async function verify(browser, width) {
         loaded_at: new Date(Date.now() - (index + 1) * 1000).toISOString(),
       }));
       refreshSettings.resolve();
-      await comparison.getByRole("alert").filter({ hasText: "Settings changed." }).waitFor();
-      assert(await btn("Replace draft").isDisabled());
-      await click(btn("Cancel"));
-      await click(compare);
+      await compareAgain();
       for (const value of ["260", "350"]) await comparison.getByText(value, { exact: true }).waitFor();
       await click(btn("Cancel"));
       // A restart replaces the oldest of 50 observations without changing the revision.
@@ -667,7 +683,7 @@ async function verify(browser, width) {
       assert.equal(writes.length, 0);
       await click(submit);
       await btn("Discard and reload").waitFor();
-      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 350, 6]]);
+      assert.deepEqual(writes.splice(0), [["anthropic", "replacement", 2, 350, touch ? 5 : 6]]);
       await click(btn("Discard and reload"));
       await page.getByText("Saved settings loaded.").waitFor();
 

@@ -52,7 +52,9 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       } });
     }
     if (pathname === "/api/teams/1/repositories") {
-      const items = moved ? [] : [{ repository_id: 42, repository: "org/service", enabled: true }];
+      const items = moved ? [] : [{
+        repository_id: 42, repository: "org/service", enabled: true, access: "available", profile: "service-review",
+      }];
       if (owner === 1) items.push({ repository_id: 41, repository: "org/listed", enabled: true });
       return route.fulfill({ json: { items, next_after_id: null } });
     }
@@ -191,6 +193,15 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       await page.getByRole("columnheader", { name: "Profile" }).waitFor({ state: "hidden" });
       assert(await link.evaluate(el => el === document.activeElement));
     }
+    const metadata = page.getByRole("row").filter({ hasText: "org/service" }).locator("dl");
+    await metadata.waitFor();
+    assert.deepEqual(await metadata.locator("dt, dd").allInnerTexts(), [
+      "Review Agent", "Enabled", "GitHub access", "available", "Profile", "service-review",
+    ]);
+    assert(await metadata.evaluate(el => [...el.querySelectorAll("dd")].every(value => {
+      const { left, right } = value.getBoundingClientRect();
+      return left >= 0 && right <= innerWidth && value.scrollWidth <= value.clientWidth;
+    })));
     await press(remove);
     if (!touch) {
       await page.setViewportSize({ width, height: 850 });

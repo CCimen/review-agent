@@ -513,15 +513,15 @@ async function verify(browser, width) {
   const owner = { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 };
   await page.route("**/api/me", route => route.fulfill({ json: owner }));
   await page.goto(teamUrl);
-  // A rejected save must wait for both account and team revalidation.
-  await click(editPolicy);
-  await limit.fill("9");
-  await limit.press("Tab");
   await click(btn("Edit details"));
   // A 409 need not mean that a newer revision exists.
   const duplicate = "A team with this name already exists";
-  const rejectName = route => patch(route.request())
-    ? route.fulfill({ status: 409, json: { detail: duplicate } }) : route.fallback();
+  let attempts = 0;
+  const rejectName = route => {
+    if (!patch(route.request())) return route.fallback();
+    attempts++;
+    return route.fulfill({ status: 409, json: { detail: duplicate } });
+  };
   await page.route("**/api/teams/1", rejectName);
   await teamName.fill("Taken");
   const unchanged = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.request().method() === "GET");
@@ -529,7 +529,19 @@ async function verify(browser, width) {
   await unchanged;
   await page.getByText(duplicate, { exact: true }).waitFor();
   assert(await teamName.isEditable() && await teamName.inputValue() === "Taken");
+  await click(btn("Members"));
+  await click(btn("Discard and leave"));
+  await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
+  assert.equal(await teamName.inputValue(), team.name);
+  assert.equal(await page.getByText(duplicate).count(), 0);
+  assert.equal(attempts, 1);
   await page.unroute("**/api/teams/1", rejectName);
+
+  // A rejected save must wait for both account and team revalidation.
+  await click(btn("Model and account"));
+  await click(editPolicy);
+  await limit.fill("9");
+  await limit.press("Tab");
   await teamName.fill("Rejected");
   const accessCheck = Promise.withResolvers();
   const reject = Promise.withResolvers();
@@ -641,6 +653,36 @@ async function verify(browser, width) {
   const refreshed = page.waitForResponse("**/api/me");
   account.resolve();
   await refreshed;
+
+  // On a fresh visit there is no cached account or team to fall back to.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout, timer = new AbortController();
+    AbortSignal.timeout = ms => ms === 15_000 ? timer.signal : timeout(ms);
+    window.expireRead = () => {
+      AbortSignal.timeout = timeout;
+      timer.abort(new DOMException("Deadline", "TimeoutError"));
+    };
+  });
+  const stalled = touch ? "**/api/me" : "**/api/teams/1";
+  await page.route("**/api/teams/1", route => route.fulfill({ json: team }));
+  await page.route(stalled, () => {}, { times: 1 });
+  const loading = page.waitForRequest(stalled);
+  await page.goto(teamUrl);
+  await loading;
+  await page.evaluate(() => window.expireRead());
+  await click(btn("Retry"));
+  await btn("Edit details").waitFor();
+  await page.goto("/teams");
+  await click(btn("Create team"));
+  await page.route("**/api/teams", route => route.request().method() === "POST"
+    ? route.fulfill({ status: 409, json: { detail: duplicate } }) : route.fallback());
+  await teamName.fill("Taken");
+  await click(btn("Create team"));
+  await page.getByText(duplicate, { exact: true }).waitFor();
+  await teamName.fill("Available");
+  await page.getByText("The previous team details were rejected.", { exact: true }).waitFor();
+  assert.equal(await page.getByText(duplicate, { exact: true }).count(), 0);
+  assert(await btn("Create team").isEnabled());
   assert.deepEqual(errors, []);
   console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
   await page.close();

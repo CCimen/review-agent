@@ -222,8 +222,6 @@ function TeamEditor({
     name: string;
     description: string;
   } | null>(null);
-  // Keep observing the save after navigation discards the draft.
-  if (edit && edit.tab !== tab) setEdit(null);
   const base = edit?.base ?? team;
   const { name, description } = edit ?? team ?? { name: "", description: "" };
   const nameChanged = !base || teamValue(name) !== teamValue(base.name);
@@ -234,7 +232,7 @@ function TeamEditor({
     mutationKey: team ? teamUpdateKey(current.id, String(team.id)) : undefined,
     networkMode: team ? "always" : "online",
     retry: false,
-    mutationFn: () =>
+    mutationFn: ({ base, name, description }: NonNullable<typeof edit>) =>
       base
         ? write<Team>(`/api/teams/${base.id}`, "PATCH", {
             name,
@@ -256,8 +254,18 @@ function TeamEditor({
       if (team && teamAccessDenied(error)) void refresh();
     },
   });
+  useLayoutEffect(() => {
+    if (!edit || edit.tab === tab) return;
+    setEdit(null);
+    // Discard the draft's rejection, but keep pending or unconfirmed saves visible.
+    if (save.error && !isTemporaryFailure(save.error)) save.reset();
+  }, [edit, tab, save.error, save.reset]);
   useDraftStatus(reportDraft, save.isPending ? "saving" : dirty ? "editing" : null);
   const canSave = dirty && !conflict && !save.isPending;
+  const rejection =
+    save.variables !== edit && save.error instanceof APIError && [409, 422].includes(save.error.status)
+      ? "The previous team details were rejected."
+      : save.error?.message;
   function reconcile(next: typeof edit) {
     setEdit(next);
     save.reset();
@@ -272,8 +280,8 @@ function TeamEditor({
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!canSave) return;
-        save.mutate(undefined, {
+        if (!canSave || !edit) return;
+        save.mutate(edit, {
           onSuccess: () => done("saved"),
           onError: (error) => {
             if (!team) return;
@@ -354,7 +362,7 @@ function TeamEditor({
         <Banner
           status="warning"
           title="Team details not saved"
-          description={save.error.message}
+          description={rejection}
         />
       ) : team && save.isError && isTemporaryFailure(save.error) ? (
         <Banner
@@ -364,7 +372,7 @@ function TeamEditor({
         />
       ) : save.isError ? (
         <Text as="p" role="alert">
-          {save.error.message}
+          {rejection}
         </Text>
       ) : null}
       <HStack gap={3} wrap="wrap" align="center">

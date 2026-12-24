@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import suggestions as domain_suggestions  # noqa: E402
+from review_agent.domain import diff as domain_diff, suggestions as domain_suggestions  # noqa: E402
 
 
 class SuggestionValidationTests(unittest.TestCase):
@@ -51,6 +53,40 @@ class SuggestionValidationTests(unittest.TestCase):
             head_text=self.head_text,
         )
 
+    def test_ineligible_edits_do_not_spend_the_read_budget(self) -> None:
+        size = domain_suggestions.MAX_ATOMIC_SUGGESTIONS_PER_REVIEW
+        valid = domain_suggestions.SuggestionCandidate(
+            index=size, priority=(0, 0, "", size), repository=self.repository, pr_number=self.pr_number,
+            head_sha=self.head_sha, fingerprint=self.fingerprint, path=self.path, finding_line=2,
+            patch=self.patch, raw=self.raw(), canonical=None, suppressed=False,
+            rule_id="flags", category="correctness", symbol="safe", anchor="safe default",
+            title="Wrong default", evidence="Off", impact="Disabled", smallest_fix="Enable",
+        )
+        reads: list[tuple[str, int, int]] = []
+
+        def load(path: str, start: int, end: int) -> str:
+            reads.append((path, start, end))
+            return "safe = False"
+
+        for text in (None, self.patch):
+            with self.subTest(patch_present=text is not None):
+                reads.clear()
+                invalid = [
+                    replace(valid, index=i, priority=(0, 0, "", i), path=f"src/{i}.py",
+                            patch=text, finding_line=1, raw=self.raw(start_line=1, end_line=1))
+                    for i in range(size)
+                ]
+                with patch.object(
+                    domain_diff, "suggestible_right_side_ranges", wraps=domain_diff.suggestible_right_side_ranges,
+                ) as check:
+                    result = domain_suggestions.select_suggestions(
+                        [*invalid, valid], head_file_loader=load,
+                    )
+                self.assertEqual(reads, [(self.path, 2, 2)])
+                self.assertEqual(result.statuses[0], "suggestion_range_not_in_changed_hunk")
+                self.assertEqual(result.statuses[size], "recorded")
+                check.assert_called_once()
+
     def test_accepts_exact_atomic_changed_range(self) -> None:
         result = self.validate()
 
@@ -67,9 +103,12 @@ class SuggestionValidationTests(unittest.TestCase):
     def test_overlap_requires_the_same_path_and_intersecting_lines(self) -> None:
         first = self.validate().suggestion
         assert first is not None
-        second = dict(first, start_line=2, end_line=3)
-        separate = dict(first, start_line=3, end_line=3)
-        other_path = dict(first, path="src/other.py")
+        second = first.copy()
+        second["end_line"] = 3
+        separate = second.copy()
+        separate["start_line"] = 3
+        other_path = first.copy()
+        other_path["path"] = "src/other.py"
 
         self.assertTrue(domain_suggestions.ranges_overlap(first, second))
         self.assertFalse(domain_suggestions.ranges_overlap(first, separate))

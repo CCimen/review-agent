@@ -211,6 +211,31 @@ def suggestion_key(
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _suggestion_range(
+    raw: object, finding_line: object, patch: str | None,
+) -> tuple[int, int] | SuggestionStatus:
+    """Reject impossible targets before spending a bounded head read."""
+    if not isinstance(raw, Mapping):
+        return "suggestion_must_be_an_object"
+    raw_mapping = cast(Mapping[str, object], raw)
+    if frozenset(raw_mapping) != _SUGGESTION_FIELDS:
+        return "suggestion_fields_invalid"
+
+    start_line = _positive_int(raw_mapping.get("start_line"))
+    end_line = _positive_int(raw_mapping.get("end_line"))
+    if start_line is None or end_line is None or end_line < start_line:
+        return "suggestion_range_invalid"
+    if end_line - start_line + 1 > MAX_SUGGESTION_RANGE_LINES:
+        return "suggestion_range_too_large"
+    if isinstance(finding_line, bool) or not isinstance(finding_line, int):
+        return "suggestion_validation_failed"
+    if not start_line <= finding_line <= end_line:
+        return "suggestion_must_include_finding_line"
+    if not patch:
+        return "suggestion_range_not_in_changed_hunk"
+    return start_line, end_line
+
+
 def validate_suggestion(
     raw: object,
     *,
@@ -225,25 +250,26 @@ def validate_suggestion(
     head_text_start_line: int = 1,
 ) -> SuggestionValidation:
     """Validate an optional model patch against trusted head bytes and diff lines."""
-    if not isinstance(raw, Mapping):
-        return SuggestionValidation(None, "suggestion_must_be_an_object")
-    raw_mapping = cast(Mapping[str, object], raw)
-    if frozenset(raw_mapping) != _SUGGESTION_FIELDS:
-        return SuggestionValidation(None, "suggestion_fields_invalid")
-
-    start_line = _positive_int(raw_mapping.get("start_line"))
-    end_line = _positive_int(raw_mapping.get("end_line"))
-    if start_line is None or end_line is None or end_line < start_line:
-        return SuggestionValidation(None, "suggestion_range_invalid")
-    if end_line - start_line + 1 > MAX_SUGGESTION_RANGE_LINES:
-        return SuggestionValidation(None, "suggestion_range_too_large")
-    if not start_line <= int(finding_line) <= end_line:
-        return SuggestionValidation(None, "suggestion_must_include_finding_line")
+    target = _suggestion_range(raw, finding_line, patch)
+    if isinstance(target, str):
+        return SuggestionValidation(None, target)
+    start_line, end_line = target
     if not domain_diff.is_suggestible_right_side_range(
         patch, start_line=start_line, end_line=end_line
     ):
         return SuggestionValidation(None, "suggestion_range_not_in_changed_hunk")
+    return _validate_replacement(
+        raw, target, repository=repository, pr_number=pr_number, head_sha=head_sha,
+        fingerprint=fingerprint, path=path, head_text=head_text, head_text_start_line=head_text_start_line,
+    )
 
+
+def _validate_replacement(
+    raw: object, target: tuple[int, int], *, repository: str, pr_number: int,
+    head_sha: str, fingerprint: str, path: str, head_text: str, head_text_start_line: int,
+) -> SuggestionValidation:
+    start_line, end_line = target
+    raw_mapping = cast(Mapping[str, object], raw)
     expected = _canonical_code_text(raw_mapping.get("expected_text"))
     replacement = _canonical_code_text(raw_mapping.get("replacement_text"))
     if expected is None or replacement is None:
@@ -299,6 +325,18 @@ def select_suggestions(
     selected: dict[int, ValidatedSuggestion] = {}
     statuses: dict[int, SuggestionStatus] = {}
     head_ranges: dict[tuple[str, int, int], str | None] = {}
+    # Group exact ranges by patch so a large hunk is parsed once. Keep only
+    # requested line pairs and defer parsing until an eligible candidate needs it.
+    targets: dict[int, tuple[int, int] | SuggestionStatus] = {}
+    requested: dict[str, set[tuple[int, int]]] = {}
+    allowed: dict[str, set[tuple[int, int]]] = {}
+    for candidate in candidates:
+        if candidate.canonical is None and not candidate.suppressed:
+            target = _suggestion_range(candidate.raw, candidate.finding_line, candidate.patch)
+            targets[candidate.index] = target
+            if candidate.patch and isinstance(target, tuple):
+                requested.setdefault(candidate.patch, set()).add(target)
+
     for candidate in sorted(candidates, key=lambda item: item.priority):
         if candidate.suppressed:
             statuses[candidate.index] = "suggestion_finding_suppressed"
@@ -331,37 +369,23 @@ def select_suggestions(
                     "suggestion_head_repository_unavailable"
                 )
                 continue
-            raw = candidate.raw
-            raw_mapping: Mapping[str, object] = (
-                cast(Mapping[str, object], raw)
-                if isinstance(raw, Mapping)
-                else cast(Mapping[str, object], {})
-            )
-            start_line = _positive_int(raw_mapping.get("start_line"))
-            end_line = _positive_int(raw_mapping.get("end_line"))
-            if start_line is None or end_line is None:
-                validation = validate_suggestion(
-                    candidate.raw,
-                    repository=candidate.repository,
-                    pr_number=candidate.pr_number,
-                    head_sha=candidate.head_sha,
-                    fingerprint=candidate.fingerprint,
-                    path=candidate.path,
-                    finding_line=candidate.finding_line,
-                    patch=candidate.patch,
-                    head_text="",
-                )
-                statuses[candidate.index] = (
-                    validation.rejection_reason
-                    if validation.rejection_reason
-                    else "suggestion_validation_failed"
-                )
+            target = targets[candidate.index]
+            if isinstance(target, str):
+                statuses[candidate.index] = target
                 continue
+            start_line, end_line = target
             range_key = (candidate.path, start_line, end_line)
+            if range_key not in head_ranges and len(head_ranges) >= MAX_ATOMIC_SUGGESTIONS_PER_REVIEW:
+                statuses[candidate.index] = "suggestion_review_limit"
+                continue
+            patch = candidate.patch
+            assert patch is not None
+            if patch not in allowed:
+                allowed[patch] = domain_diff.suggestible_right_side_ranges(patch, requested.pop(patch))
+            if target not in allowed[patch]:
+                statuses[candidate.index] = "suggestion_range_not_in_changed_hunk"
+                continue
             if range_key not in head_ranges:
-                if len(head_ranges) >= MAX_ATOMIC_SUGGESTIONS_PER_REVIEW:
-                    statuses[candidate.index] = "suggestion_review_limit"
-                    continue
                 try:
                     head_ranges[range_key] = head_file_loader(
                         candidate.path, start_line, end_line
@@ -374,15 +398,13 @@ def select_suggestions(
                 statuses[candidate.index] = "suggestion_head_file_unavailable"
                 continue
             try:
-                validation = validate_suggestion(
-                    candidate.raw,
+                validation = _validate_replacement(
+                    candidate.raw, target,
                     repository=candidate.repository,
                     pr_number=candidate.pr_number,
                     head_sha=candidate.head_sha,
                     fingerprint=candidate.fingerprint,
                     path=candidate.path,
-                    finding_line=candidate.finding_line,
-                    patch=candidate.patch,
                     head_text=head_text,
                     head_text_start_line=start_line,
                 )

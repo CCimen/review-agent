@@ -388,27 +388,39 @@ def is_suggestible_right_side_range(
     least one added line. Context-only ranges are intentionally ineligible.
     ``patch`` is the hunk-only per-file patch returned by GitHub's PR-files API.
     """
-    if (
-        patch is None
-        or isinstance(start_line, bool)
-        or isinstance(end_line, bool)
-        or start_line < 1
-        or end_line < start_line
-    ):
-        return False
+    return bool(suggestible_right_side_ranges(patch, [(start_line, end_line)]))
 
-    hunks = _parse_right_side_hunks(patch)
-    if hunks is None:
-        return False
 
-    matches = [
-        hunk
-        for hunk in hunks
-        if hunk.start_line <= start_line and end_line <= hunk.end_line
-    ]
-    if len(matches) != 1:
-        return False
-    return any(start_line <= line <= end_line for line in matches[0].added_lines)
+def suggestible_right_side_ranges(
+    patch: str | None, ranges: Iterable[tuple[int, int]],
+) -> set[tuple[int, int]]:
+    """Parse once per patch, retaining only the requested eligible ranges."""
+    if not patch:
+        return set()
+    try:
+        hunks = _parse_right_side_hunks(patch)
+    except ValueError:
+        # Even a numeric header may be too long to represent as a line number.
+        return set()
+    if not hunks:
+        return set()
+    eligible: set[tuple[int, int]] = set()
+    for start, end in ranges:
+        if isinstance(start, bool) or isinstance(end, bool) or start < 1 or end < start:
+            continue
+        matches = [hunk for hunk in hunks if hunk.start_line <= start and end <= hunk.end_line]
+        if len(matches) != 1:
+            continue
+        added = matches[0].added_lines
+        # Review edits span at most eight lines. Avoid scanning every addition
+        # in a large hunk for each edit, even when it targets the last line.
+        touches_change = (
+            any(line in added for line in range(start, end + 1))
+            if end - start < len(added) else any(start <= line <= end for line in added)
+        )
+        if touches_change:
+            eligible.add((start, end))
+    return eligible
 
 
 _GIT_ESCAPE_BYTES = {

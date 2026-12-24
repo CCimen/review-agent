@@ -336,6 +336,9 @@ class DiffCacheBoundsTests(unittest.TestCase):
         value = tools.DiffSnapshot(diff)
         cache.put(key, "rendered", value)
         self.assertIs(cache.get(key, "rendered"), value)
+        too_small = tools.ReviewDiffCache(max_bytes=len(text.encode()) // 2)
+        too_small.put(key, "rendered", value)
+        self.assertIsNone(too_small.get(key, "rendered"))
 
         digest = hashlib.sha256(text.encode()).hexdigest()
         for start in range(0, len(text), 9901):

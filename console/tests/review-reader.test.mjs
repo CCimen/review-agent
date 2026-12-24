@@ -814,7 +814,7 @@ const request = {
     total_tokens: 12345,
   },
   coverage: {
-    state: "partial",
+    state: "incomplete",
     registration_complete: true,
     changed_files_reported: 237,
     changed_files_registered: 237,
@@ -904,9 +904,52 @@ test("a paused connection takes priority over quota and retry times", async () =
 });
 
 test("review progress distinguishes delayed delivery, expired leases and actual phases", async () => {
-  for (const [changes, expected] of [
+  const inventory = {
+    ...request.coverage,
+    registration_complete: false,
+    changed_files_reported: 20000,
+    changed_files_registered: 3000,
+    changed_paths_with_complete_diff: 2700,
+  };
+  for (const [changes, expected, summary] of [
     [{ state: "queued", phase: "reviewing", next_attempt_at: "2026-09-10T12:00:00Z" }, /Next attempt/],
-    [{ state: "running", phase: "collecting_diff" }, /Reading changes/],
+    [
+      { state: "running", phase: "collecting_diff", coverage: inventory },
+      /Reading changes/, /3,000 of 20,000 changed files listed\. 2,700 complete diffs available\./,
+    ],
+    [
+      { state: "running", phase: "reviewing", coverage: { ...inventory, changed_files_registered: 20000 } },
+      /Reviewing code/, /File list unconfirmed/,
+    ],
+    [
+      {
+        state: "running",
+        phase: "reviewing",
+        coverage: {
+          ...request.coverage,
+          state: "complete",
+          changed_files_reported: 1,
+          changed_files_registered: 1,
+          changed_paths_with_complete_diff: 1,
+        },
+      },
+      /Reviewing code/, /1 changed file listed\. 1 complete diff available\./,
+    ],
+    [{ state: "running", phase: "reviewing", purpose: "documentation" }, /Reviewing documentation/],
+    [
+      {
+        state: "running",
+        phase: "collecting_diff",
+        coverage: {
+          ...inventory,
+          state: "unknown",
+          changed_files_reported: null,
+          changed_files_registered: 0,
+          changed_paths_with_complete_diff: 0,
+        },
+      },
+      /Reading changes/,
+    ],
     [{ state: "publishing", phase: "publishing", next_attempt_at: "2026-09-10T12:00:00Z", publication_failure_code: "github_rate_limited" }, /Publication retry scheduled/],
     [{ state: "stalled", phase: "reviewing" }, /Worker lease expired/],
   ]) {
@@ -919,6 +962,12 @@ test("review progress distinguishes delayed delivery, expired leases and actual 
     });
     const html = await renderReader(client);
     assert.match(html, expected);
+    if (summary) {
+      const selected = elements(html, "section").find((s) => s.includes('aria-label="Review request 24"'));
+      assert.match(textContent(selected), summary);
+    } else {
+      assert.doesNotMatch(html, /complete diffs? available/);
+    }
     assert.doesNotMatch(html, /role="progressbar"|Some changes may not have been reviewed/);
     if (item.state === "stalled") assert.doesNotMatch(html, /Review in progress/);
     client.clear();
@@ -992,6 +1041,7 @@ test("review destination leads with publication and coverage, preserves filters 
   assert.match(html, /Incomplete/);
   assert.match(textContent(html), /Complete diffs for 213 of 237 changed files/);
   assert.match(html, /Some changes may not have been reviewed/);
+  assert.match(textContent(html), /237 changed files listed\. 213 complete diffs available\./);
   assert.match(html, /46 min 24 s/);
   assert.match(html, /Recorded tokens/);
   assert.match(html, /12,345 total/);

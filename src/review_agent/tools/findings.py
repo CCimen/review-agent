@@ -92,6 +92,7 @@ def record_review_findings(args: dict[str, Any], **context: Any) -> str:
             observed_pull=initial_pull,
         )
         head_sha = pull_head_sha(pull)
+        review_findings.validate_finding_count(len(findings))
         # Render validation may send the same run back for a bounded finding
         # correction; reopen that exact lifecycle edge.
         review_runs.reopen_live_finding_collection(

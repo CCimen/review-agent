@@ -1376,6 +1376,23 @@ class ToolContractTests(unittest.TestCase):
                     "a live review worker lease is required; stop this review turn",
                 )
 
+    def test_memory_record_rejects_oversized_batches_before_loading_files(self) -> None:
+        source = SimpleNamespace(run_id=41, client=Mock())
+        pull = {"state": "open", "head": {"sha": "b" * 40}, "changed_files": 3001}
+        with (
+            patch.object(finding_tools, "gateway_source_session", return_value=source),
+            patch.object(finding_tools, "pull_request_identity", return_value=(self.repository, 7, pull)),
+            patch.object(finding_tools, "review_run_snapshot", return_value=pull) as snapshot,
+            patch.object(review_runs, "reopen_live_finding_collection") as reopen,
+        ):
+            result = json.loads(finding_tools.record_review_findings.__wrapped__(
+                {"run_id": 41, "findings": [{"path": "flags.py"}] * 201}
+            ))
+        snapshot.assert_called_once()
+        reopen.assert_not_called()
+        self.assertFalse(source.client.mock_calls)
+        self.assertEqual(result["error"], "findings exceeds operational safety limit of 200")
+
     def test_memory_record_keeps_only_suggestion_patches_and_hides_machine_metadata(self) -> None:
         source = SimpleNamespace(
             run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()

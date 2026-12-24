@@ -123,6 +123,23 @@ class ChangedFilePagerTests(unittest.TestCase):
         self.assertEqual(result.files[0]["previous_path"], "src/old_name.py")
         self.assertFalse(result.files[0]["patch_available"])
 
+    def test_patch_must_include_the_reported_changes(self):
+        patch = "@@ -1 +1 @@\n--- old\n+++ new\u2028+still the same line"
+        master = _files(4)
+        master[0].update(patch=patch)
+        master[1].update(patch=patch, additions=2, changes=3)
+        master[2].update(patch="")
+        master[3].update(status="renamed", previous_filename="old.py", deletions=2)
+        del master[3]["changes"]
+
+        result = changed_files.enumerate_changed_files(_fake_request(master), reported=4)
+        self.assertEqual(result.files[0]["patch"], patch)
+        for entry in result.files[1:]:
+            with self.subTest(path=entry["path"]):
+                self.assertEqual(entry["patch_state"], "missing")
+                self.assertFalse(entry["patch_available"])
+                self.assertIsNone(entry["patch"])
+
 
 class ChangedFilesIntegrationTests(unittest.TestCase):
     """The source tool delegates to the pager with a stable pagination contract."""

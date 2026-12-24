@@ -12,6 +12,7 @@ from ..github import changed_files
 from ..domain import diff as domain_diff, failure_codes, review_validation
 from ..review import (
     contract as review_contract,
+    diff_cache,
     parts as review_parts,
     runs as review_runs,
 )
@@ -24,7 +25,7 @@ from ..domain import repository_decision_context, repository_guidance_context
 from ..domain.review import DiffState, ReviewRunId
 from ..github.source import GIT_BLOB_SHA_RE
 from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected
-from ..review.diff_cache import DiffSnapshot, DiffSnapshotKey, ReviewDiffCache
+from ..review.diff_cache import DiffSnapshot, DiffSnapshotKey
 from .related_code import prepare_graph
 from ..review.source_initialization import (
     enumerate_changed_file_index as _enumerate_changed_file_index,
@@ -78,7 +79,6 @@ FileTerminalState = Literal[
 ]
 
 
-_diff_cache = ReviewDiffCache()
 logger = logging.getLogger(__name__)
 
 
@@ -616,9 +616,9 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
         replace(key, job_id=None, lease_generation=None)
         if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT else None
     )
-    if shared is not None and (cached := _diff_cache.get(shared, "patches")) is not None:
+    if shared is not None and (cached := diff_cache.snapshots.get(shared, "patches")) is not None:
         return cached
-    snapshot = _diff_cache.get(key, "patches")
+    snapshot = diff_cache.snapshots.get(key, "patches")
     if snapshot is None:
         git_files = (
             registered_git_changes(
@@ -646,7 +646,7 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
         if git_files is None:
             _validate_diff_fill(source, key)
         if index.index_state != "incomplete":
-            _diff_cache.put(shared if shared is not None and git_files is not None else key, "patches", snapshot)
+            diff_cache.snapshots.put(shared if shared is not None and git_files is not None else key, "patches", snapshot)
     return snapshot
 
 
@@ -655,7 +655,7 @@ def _added_diff(
 ) -> domain_diff.PreparedDiff:
     """Recover one exact head blob. Reuse its pages without replacing the index."""
     file_key = replace(key, added_path=path, blob_sha=blob_sha)
-    cached = _diff_cache.get(file_key, "patches")
+    cached = diff_cache.snapshots.get(file_key, "patches")
     if cached is not None and cached.diff is not None:
         return cached.diff
     patch = None
@@ -677,7 +677,7 @@ def _added_diff(
     _validate_diff_fill(source, key)
     diff = domain_diff.prepare_added_diff(path, patch)
     if patch is not None:
-        _diff_cache.put(file_key, "patches", DiffSnapshot(diff))
+        diff_cache.snapshots.put(file_key, "patches", DiffSnapshot(diff))
     return diff
 
 
@@ -951,7 +951,7 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
         )
         snapshot = (
             DiffSnapshot(None) if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT
-            else _diff_cache.get(key, "rendered")
+            else diff_cache.snapshots.get(key, "rendered")
         )
         if snapshot is None:
             try:
@@ -974,7 +974,7 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             else:
                 raise ToolInputError("GitHub diff is unavailable")
             _validate_diff_fill(source, key)
-            _diff_cache.put(key, "rendered", snapshot)
+            diff_cache.snapshots.put(key, "rendered", snapshot)
         if paths:
             rendered = snapshot.diff is not None
             return _pr_diff_batch(

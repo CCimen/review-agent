@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import threading
+from time import monotonic
 from typing import Mapping, cast
 
 import psycopg
@@ -550,6 +551,13 @@ class GatewayServer(ThreadingHTTPServer):
         self._transfer_limit = max(1, min(3, max_concurrent_requests - 1))
         self._transfers = 0
         self._transfer_lock = threading.Lock()
+        self._next_sweep = monotonic() + 30
+
+    def service_actions(self) -> None:
+        now = monotonic()
+        if now >= self._next_sweep:
+            self._next_sweep = now + 30
+            self.gateway.expire_idle_sources()
 
     def acquire_transfer(self, *, archive: bool) -> int:
         slots = self._transfer_limit if archive else 1

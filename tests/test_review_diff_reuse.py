@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from review_agent.postgres import coverage
+from review_agent.review import diff_cache  # noqa: E402
 from review_agent.tools import source as tools  # noqa: E402
 from review_agent.github.gateway import (  # noqa: E402
     GitHubGatewayRejected,
@@ -52,7 +53,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.context = ExitStack()
         self.addCleanup(self.context.close)
-        self.context.enter_context(patch.object(tools, "_diff_cache", tools.ReviewDiffCache()))
+        self.context.enter_context(patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()))
         self.pull = {"changed_files": 3, "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}
         self.client = Mock()
         self.client.get_review_diff.return_value = SimpleNamespace(
@@ -176,7 +177,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def test_truncated_rendering_and_missing_rendered_paths_keep_patch_fallback(self) -> None:
         for truncated in (False, True):
-            with self.subTest(truncated=truncated), patch.object(tools, "_diff_cache", tools.ReviewDiffCache()):
+            with self.subTest(truncated=truncated), patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()):
                 self.client.reset_mock()
                 self.client.get_review_diff.return_value = SimpleNamespace(
                     state="ok", truncated=truncated,
@@ -213,6 +214,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         paths["src/0000.py"] = ("renamed", "old.py")
         with patch.object(coverage, "registered_inventory", return_value=paths):
             self.assertIn("new mode 100755", self.read("src/3000.py")["diff"])
+            diff_cache.snapshots.release_lease(self.source.lease.job_id, self.source.lease.lease_generation)
             self.source.lease.job_id += 1
             self.assertIn("rename from old.py", self.read("src/0000.py")["diff"])
             self.client.get_large_review_diff.assert_called_once()
@@ -220,7 +222,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
             self.assertEqual(self.identity.call_count, 2)
             # On a cold restart, even a same-count substitution is fatal.
             paths["other.py"] = paths.pop("src/3000.py")
-            with patch.object(tools, "_diff_cache", tools.ReviewDiffCache()):
+            with patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()):
                 self.assertIn("error", self.read("src/0000.py"))
                 # The destination still matches, but the original path changed.
                 paths["src/3000.py"] = paths.pop("other.py")
@@ -372,7 +374,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.record.assert_not_called()
 
     def test_oversized_snapshot_stays_readable_without_repeating_the_406(self) -> None:
-        with patch.object(tools, "_diff_cache", tools.ReviewDiffCache(max_bytes=3000)):
+        with patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache(max_bytes=3000)):
             self.assertNotIn("error", self.read("a.py"))
             self.assertNotIn("error", self.read("b.py"))
         self.assertEqual(self.client.get_review_diff.call_count, 1)
@@ -384,11 +386,11 @@ class DiffCacheBoundsTests(unittest.TestCase):
         key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 1)
         text = "diff --git a/a.py b/a.py\n@@ -0,0 +1 @@\n+" + ("x" * 1021 + "漢🟢") * 80 + "\n"
         diff = tools.domain_diff.prepare_rendered_diff(text)
-        cache = tools.ReviewDiffCache(max_bytes=2 * len(text.encode()))
+        cache = diff_cache.ReviewDiffCache(max_bytes=2 * len(text.encode()))
         value = tools.DiffSnapshot(diff)
         cache.put(key, "rendered", value)
         self.assertIs(cache.get(key, "rendered"), value)
-        too_small = tools.ReviewDiffCache(max_bytes=len(text.encode()) // 2)
+        too_small = diff_cache.ReviewDiffCache(max_bytes=len(text.encode()) // 2)
         too_small.put(key, "rendered", value)
         self.assertIsNone(too_small.get(key, "rendered"))
 
@@ -418,7 +420,7 @@ class DiffCacheBoundsTests(unittest.TestCase):
             for key in (first, second)
         }
         budget = values[first].diff.retained_bytes + 8192
-        cache = tools.ReviewDiffCache(max_bytes=budget)
+        cache = diff_cache.ReviewDiffCache(max_bytes=budget)
         cache.put(first, "patches", values[first])
         self.assertIs(cache.get(first, "patches"), values[first])
         cache.put(second, "patches", values[second])
@@ -440,7 +442,7 @@ class DiffCacheBoundsTests(unittest.TestCase):
         self.assertLessEqual(retained, budget)
 
     def test_concurrent_runs_remain_isolated_while_evicting(self) -> None:
-        cache = tools.ReviewDiffCache(max_entries=3)
+        cache = diff_cache.ReviewDiffCache(max_entries=3)
         keys = [tools.DiffSnapshotKey("example/project", 1, run, 7, 3, "a" * 40, "b" * 40, 1) for run in range(8)]
         values = [tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(
             f"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1 @@\n+{key.run_id}\n"
@@ -456,12 +458,27 @@ class DiffCacheBoundsTests(unittest.TestCase):
             list(executor.map(use, range(8)))
         self.assertEqual(sum(cache.get(key, "rendered") is not None for key in keys), 3)
 
+    def test_releasing_a_run_frees_its_byte_budget_for_other_reviews(self) -> None:
+        finished = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 1)
+        active, incoming = replace(finished, run_id=92), replace(finished, run_id=93)
+        value = tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(
+            "diff --git a/a.py b/a.py\n@@ -0,0 +1 @@\n+" + "x" * 16_000
+        ))
+        cache = diff_cache.ReviewDiffCache(max_bytes=40_000)  # Two snapshots fit, three do not.
+        cache.put(finished, "patches", value)
+        cache.put(active, "patches", value)
+        cache.release_run(finished.run_id)
+        self.assertIsNone(cache.get(finished, "patches"))
+        cache.put(incoming, "patches", value)
+        self.assertIs(cache.get(active, "patches"), value)
+        self.assertIs(cache.get(incoming, "patches"), value)
+
     def test_evicts_oldest_snapshot_on_byte_or_entry_limit(self) -> None:
         key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 1)
         value = tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(
             "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1 @@\n+" + "x" * 4000
         ))
-        for cache in (tools.ReviewDiffCache(max_entries=1), tools.ReviewDiffCache(max_bytes=9000)):
+        for cache in (diff_cache.ReviewDiffCache(max_entries=1), diff_cache.ReviewDiffCache(max_bytes=9000)):
             with self.subTest(cache=cache):
                 cache.put(key, "rendered", value)
                 self.assertIs(cache.get(key, "rendered"), value)

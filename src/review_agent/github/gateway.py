@@ -714,6 +714,10 @@ class ReviewGitHubGateway:
         self._comparison_lock = Lock()
         self._graph_policy = graph_policy
 
+    def expire_idle_sources(self) -> None:
+        self._file_cache.expire_idle()
+        self._comparisons.expire_idle()
+
     def authorize_review_delivery(
         self,
         *,
@@ -851,28 +855,32 @@ class ReviewGitHubGateway:
 
         return self._provider_feedback(command.provider_repository_id, operation)
 
+    @staticmethod
+    def _current_pull(scope: review_runs.ReviewRunScope, pull: ReviewPullSource) -> bool:
+        payload = pull.payload
+        return (
+            payload["state"] == "open" and payload["base"]["sha"] == scope.base_sha
+            and payload["head"]["sha"] == scope.head_sha
+        )
+
     def _large_diff(
         self, github: GitHubReadClient, scope: review_runs.ReviewRunScope, *, deadline: float,
     ) -> bytes:
         # Even a cache hit passes through installation, run and lease checks.
-        key = ReviewComparisonKey(scope.run.id, scope.provider_repository_id,
-                                  scope.repository, scope.base_sha, scope.head_sha)
+        key = ReviewComparisonKey.from_scope(scope)
         cached = self._comparisons.get(key)
         if cached is not None:
             return cached
         try:
-            pull = read_review_pull(github, scope).payload
+            pull = read_review_pull(github, scope)
         except (GitHubReadError, OSError, IncompleteRead) as exc:
             # Only the initial listing may fall back to REST on its final attempt.
             if scope.registered_file_count is None and _comparison_interrupted(exc):
                 raise GitHubGatewayRetryable("large_diff_interrupted") from exc
             raise
-        if (
-            pull["state"] != "open" or pull["base"]["sha"] != scope.base_sha
-            or pull["head"]["sha"] != scope.head_sha
-        ):
+        if not self._current_pull(scope, pull):
             raise GitHubGatewayRejected("large_diff_unavailable")
-        count = pull.get("changed_files", 0)
+        count = pull.payload.get("changed_files", 0)
         registered = scope.registered_file_count
         if (
             registered is not None and registered > changed_files.GITHUB_PR_FILES_LIMIT
@@ -1038,6 +1046,14 @@ class ReviewGitHubGateway:
             job_id=request.job_id,
             lease_generation=request.lease_generation,
         )
+        if (
+            isinstance(result, ReviewPullSource)
+            and changed_files.GITHUB_PR_FILES_LIMIT < result.payload.get("changed_files", 0) <= git_snapshot.MAX_FILES
+            and self._current_pull(scope, result)
+        ):
+            # Workers also check the live pull on local diff hits. Keep this
+            # comparison warm for the next part without another provider call.
+            self._comparisons.get(ReviewComparisonKey.from_scope(scope))
         if request.operation in {"documentation_comparison", "documentation_file"}:
             try:
                 with self._postgres.transaction() as connection:

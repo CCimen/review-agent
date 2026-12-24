@@ -4152,9 +4152,18 @@ Graph archive downloads and these comparisons cannot overlap.
 The Git process has 36 seconds. The gateway checks for at most 24 MiB of
 object storage, 40 MiB of distinct changed blobs, 2 MB per blob, 24 MiB of
 diff data and 6 MiB compressed. It retains up to four compressed comparisons
-within 12 MiB. The worker checks file and line totals, paths, rename pairs and
-hunks before registering files. Changed binary files and non-UTF-8 patches remain unavailable
-as text without hiding other changed paths.
+within 12 MiB and up to 32 individual files within 4 MB. Both caches expire
+entries after 15 minutes of inactivity. A live pull check for the same review
+and revisions also refreshes the comparison. The server checks every 30 seconds
+and skips busy caches until the next check.
+
+The worker checks file and line totals, paths, rename pairs and hunks before
+registering files. Changed binary files and non-UTF-8 patches remain unavailable
+as text without hiding other changed paths. When a model session finishes, its
+private diff entries are released. Verified Git blocks can serve other parts
+of the same review. Once the publication plan is saved, the preparing process
+drops that review's cached diffs. Other workers and interrupted sessions still
+rely on the bounded cache or process exit. Neither cache waits for a merge.
 
 An interrupted or busy Git comparison can be retried. On the final job
 attempt the initial listing can still use REST. Unsupported paths, skipped

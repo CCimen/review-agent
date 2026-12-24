@@ -1344,6 +1344,41 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             self.assertEqual(service.read_review_source(request), b"snapshot")
         github.request_large_diff.assert_called_once_with(scope.repository, "c" * 40, scope.head_sha)
 
+    def test_live_pull_checks_keep_a_large_diff_available_for_the_next_worker(self) -> None:
+        scope = self._scope()
+        scope.run.purpose = ReviewPurpose.CODE
+        github = Mock()
+        pull = {**self._pull_payload(), "changed_files": 3001}
+        comparison = {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
+        file = {"type": "file", "encoding": "base64", "size": 2, "content": base64.b64encode(b"x\n").decode("ascii")}
+        github.request_json.side_effect = [pull, comparison, pull, file]
+        github.request_large_diff.return_value = b"snapshot"
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest("large_diff", 51, 61, 7)
+        with (
+            patch.object(service, "_require_source_authority", return_value=scope),
+            patch("review_agent.github.source.monotonic", return_value=0) as clock,
+        ):
+            self.assertEqual(service.read_review_source(request), b"snapshot")
+            clock.return_value = 800
+            service.read_review_source(replace(request, operation="pull"))
+            clock.return_value = 960
+            service.expire_idle_sources()
+            self.assertEqual(service.read_review_source(replace(request, job_id=62)), b"snapshot")
+            service.read_review_source(replace(
+                request, operation="file", path="a.py", side="head", start_line=1, max_lines=1, max_chars=1000,
+            ))
+            self.assertGreater(service._comparisons._bytes, 0)
+            self.assertGreater(service._file_cache._bytes, 0)
+            clock.return_value += 901
+            service.expire_idle_sources()
+            # Check memory before another lookup could lazily expire either entry.
+            self.assertEqual(service._comparisons._bytes, 0)
+            self.assertEqual(service._file_cache._bytes, 0)
+        github.request_large_diff.assert_called_once()
+
     def test_interrupted_download_does_not_poison_a_retry(self) -> None:
         scope = self._scope()
         scope.run.purpose = ReviewPurpose.CODE
@@ -1732,10 +1767,15 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         github = Mock()
         pull = self._pull_payload()
         github.request_json.return_value = pull
-        del pull["changed_files"]
-        self.assertNotIn("changed_files", read_review_pull(github, self._scope()).payload)
-        pull["changed_files"] = 0
-        self.assertEqual(read_review_pull(github, self._scope()).payload["changed_files"], 0)
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest("pull", 51, 61, 7)
+        with patch.object(service, "_require_source_authority", return_value=self._scope()):
+            del pull["changed_files"]
+            self.assertNotIn("changed_files", service.read_review_source(request).payload)
+            pull["changed_files"] = 0
+            self.assertEqual(service.read_review_source(request).payload["changed_files"], 0)
 
     def test_pull_source_rejects_repository_identity_change_or_fork(self) -> None:
         for payload, message in (

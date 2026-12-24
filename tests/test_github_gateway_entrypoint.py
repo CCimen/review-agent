@@ -57,6 +57,7 @@ class _Runtime:
 
 class _Gateway:
     def __init__(self) -> None:
+        self.expire_idle_sources = Mock()
         self.calls: list[dict[str, object]] = []
         self.source_calls: list[dict[str, object]] = []
         self.feedback_calls: list[dict[str, object]] = []
@@ -183,6 +184,12 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         host, port = server.server_address
         return server, f"http://{host}:{port}"
+
+    def test_idle_gateway_sweeps_source_caches_without_sweeping_each_request(self) -> None:
+        with patch.object(self.module, "monotonic", return_value=self.module.monotonic() + 31):
+            self.server.service_actions()
+            self.server.service_actions()
+        self.gateway.expire_idle_sources.assert_called_once()
 
     def test_fixed_http_operation_round_trips_only_delivery_lease_identity(self) -> None:
         client = ReviewGitHubGatewayClient(self.base_url)

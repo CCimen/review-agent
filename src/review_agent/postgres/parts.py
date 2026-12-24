@@ -174,15 +174,23 @@ def report(
 
 
 def reports(
-    connection: psycopg.Connection[TupleRow], *, run_id: ReviewRunId
+    connection: psycopg.Connection[TupleRow],
+    *,
+    run_id: ReviewRunId,
+    unless_read_by: int | None = None,
 ) -> tuple[PartReport, ...]:
-    """Return every committed part report in part order."""
+    """Skip the aggregate check once this final lease has a receipt."""
     rows = connection.execute(
         """
         SELECT part, report FROM review_agent.review_parts
-        WHERE review_run_id = %s AND report IS NOT NULL ORDER BY part
+        WHERE review_run_id = %s AND report IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM review_agent.review_parts
+              WHERE review_run_id = %s AND report_read_generation = %s
+          )
+        ORDER BY part
         """,
-        (run_id,),
+        (run_id, run_id, unless_read_by),
     ).fetchall()
     return tuple(PartReport(int(row[0]), cast(JsonObject, row[1])) for row in rows)
 

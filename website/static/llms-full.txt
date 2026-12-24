@@ -4190,13 +4190,20 @@ are never split.
 | Patch limit per part | based on the compression threshold, around 608,000 patch characters at 500,000 tokens, 321,000 at 272,000 |
 | Parts in one review | at most 12 |
 | Jobs of one review that run at once | at most 3, and at most the model connection's concurrency minus one, but never fewer than 1 |
-| Report one part hands in | the smaller of `result_max_chars` and the per-response limit, divided by the review's number of parts plus one, and at most the per-result limit. By default, with 160,000 as that smaller value: 40,000 serialized characters in a three-part review, 12,307 in a twelve-part one |
+| Initial report size | divide the response budget by the number of parts plus one, up to the per-result limit. A budget of 160,000 starts each of three parts at 40,000 serialized characters, or each of twelve at 12,307 |
 | Changed file without a GitHub patch | counted as 48 characters per changed line |
 
 Cost and accounting:
 
 - A split review runs one short registration session, one session per part, and
   one final session. Model usage grows with the diff.
+- Short reports leave more room for later findings. The reviewer divides
+  the remaining response budget among unfinished parts and keeps one share
+  in reserve. The reserve also covers the largest report already submitted.
+  A part running with a smaller window keeps at least its own initial share.
+  No report may exceed the per-result limit. If the final window cannot hold
+  the reports and reserve, the final session stops before acknowledging
+  them. The review cannot publish without all receipts.
 - Each part counts as one review job against the model connection's and the
   team's concurrency limits and waits for model quota like any review.
 - A part that uses up `REVIEW_AGENT_JOB_MAX_ATTEMPTS` fails the whole review;

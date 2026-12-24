@@ -58,6 +58,15 @@ def _report_payload(
     }
 
 
+def _report_sizes(
+    run_id: int, parts: int, reports: Sequence[review_parts.PartReport]
+) -> list[int]:
+    return [
+        len(output_json(_report_payload(run_id, item.part, parts, item.report)))
+        for item in reports
+    ]
+
+
 def _digest(report: review_parts.PartReport) -> JsonObject:
     findings = cast(list[JsonObject], report.report.get("findings", []))
     return {
@@ -75,22 +84,27 @@ def _digest(report: review_parts.PartReport) -> JsonObject:
     }
 
 
-def briefing_payload(briefing: review_parts.PartBriefing) -> JsonObject:
+def briefing_payload(briefing: review_parts.PartBriefing, *, run_id: int) -> JsonObject:
     """Describe a part session's assignment and what earlier parts reported."""
-    budget = capacity.current().batch_result_max_chars
+    limits = capacity.current()
+    budget = limits.batch_result_max_chars - 2  # Array brackets.
     shown: list[JsonObject] = []
     not_shown: list[int] = []
     for report in briefing.earlier:
         digest = _digest(report)
-        if len(output_json([*shown, digest])) > budget:
+        size = len(output_json(digest)) + bool(shown)  # Comma between digests.
+        if size > budget:
             not_shown.append(report.part)
         else:
+            budget -= size
             shown.append(digest)
     payload: JsonObject = {
         "part": briefing.part,
         "parts": briefing.parts,
         "changed_files": briefing.assigned_files,
-        "report_max_chars": capacity.current().part_report_max_chars(briefing.parts),
+        "report_max_chars": limits.part_report_max_chars(
+            briefing.parts, committed=_report_sizes(run_id, briefing.parts, briefing.earlier)
+        ),
         "instruction": (
             "Read the diff for every path review_agent_pr_files lists for this part. "
             "Follow relevant callers beyond this part. Finish with review_agent_memory_record. "
@@ -175,11 +189,18 @@ def stage_part(
         head_sha=head_sha, raw_findings=findings, changed_files=changed_files
     )
     report: JsonObject = {"findings": findings, "notes": notes}
-    parts = review_parts.planned_parts(
-        postgres_runtime(), run_id=ReviewRunId(source.run_id)
-    )
-    limit = capacity.current().part_report_max_chars(parts)
-    size = len(output_json(_report_payload(source.run_id, parts, parts, report)))
+    runtime = postgres_runtime()
+    run_id = ReviewRunId(source.run_id)
+    parts = review_parts.planned_parts(runtime, run_id=run_id)
+    limits = capacity.current()
+    limit = limits.part_report_max_chars(parts)
+    size = len(output_json(_report_payload(run_id, parts, parts, report)))
+    # An ordinary report fits its original share without a second transfer.
+    if size > limit:
+        earlier = review_parts.committed_reports(runtime, run_id=run_id)
+        limit = limits.part_report_max_chars(
+            parts, committed=_report_sizes(run_id, parts, earlier)
+        )
     if size > limit:
         raise ToolInputError(
             f"this part's candidates and notes take {size} characters; the limit "
@@ -190,8 +211,8 @@ def stage_part(
         )
     try:
         part = review_parts.stage_report(
-            postgres_runtime(),
-            run_id=ReviewRunId(source.run_id),
+            runtime,
+            run_id=run_id,
             lease=source.lease,
             report=report,
         )
@@ -241,8 +262,18 @@ def review_part_report(args: dict[str, Any], **context: Any) -> str:
         run_id = ReviewRunId(source.run_id)
         count, report = review_parts.load_report(runtime, run_id=run_id, part=raw_part)
         response = output_json(_report_payload(source.run_id, raw_part, count, report))
-        if len(response) > capacity.current().result_max_chars:
+        limits = capacity.current()
+        if len(response) > limits.result_max_chars:
             return error_output("part report exceeded the configured result_max_chars")
+        # The window is fixed for this lease. After a decrease, check the
+        # immutable set once before granting any receipt for this generation.
+        if limits.reduced_response_budget:
+            reports = review_parts.committed_reports(
+                runtime, run_id=run_id, unless_read_by=source.lease.lease_generation
+            )
+            sizes = _report_sizes(run_id, count, reports)
+            if sum(sizes) + max(sizes, default=0) > limits.response_max_chars:
+                return error_output("part reports exceed this session's response budget")
         # The receipt covers only a report this response actually carries.
         review_parts.confirm_report_read(
             runtime, run_id=run_id, lease=source.lease, part=raw_part

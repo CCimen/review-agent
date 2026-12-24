@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -52,15 +52,31 @@ class CapacityLimits:
             self.result_max_chars, self.response_max_chars // (PARALLEL_DIFF_CALLS + 1)
         )
 
-    def part_report_max_chars(self, parts: int) -> int:
-        """Serialized size of one report of a review split into ``parts`` parts.
+    def part_report_max_chars(self, parts: int, *, committed: Sequence[int] = ()) -> int:
+        """Share unused characters among unfinished parts, keeping one spare share.
 
-        The final session may request every report in one response, so all of
-        them plus one equal share for another tool result fit the response total.
+        At a fixed window, committing at most the current share can only raise
+        the next share. Concurrent parts can safely use an older snapshot.
         """
         if not 1 <= parts <= MAX_REVIEW_PARTS:
             raise CapacityError(f"parts must be between 1 and {MAX_REVIEW_PARTS}")
-        return min(self.result_max_chars, self.response_max_chars // (parts + 1))
+        initial = min(self.result_max_chars, self.response_max_chars // (parts + 1))
+        pending = parts - len(committed)
+        if not committed or pending <= 0:
+            return initial
+        remaining = self.response_max_chars - sum(committed)
+        # Keep a share for another tool result. After a window decrease an
+        # earlier report may already be larger than the new equal share.
+        share = remaining // (pending + 1)
+        after_largest = (remaining - max(committed, default=0)) // pending
+        # A smaller part session need not hold all previous reports. Preserve
+        # its initial allowance and recheck the total at the final session.
+        return max(initial, min(self.result_max_chars, share, after_largest))
+
+    @property
+    def reduced_response_budget(self) -> bool:
+        """A previous session of the same installed review could have had more room."""
+        return self.response_max_chars < _configured
 
 
 def _limits(configured: int, *, result_chars: int, turn_chars: int) -> CapacityLimits:

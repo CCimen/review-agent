@@ -93,6 +93,13 @@ def planned_parts(runtime: PostgreSQLRuntime, *, run_id: ReviewRunId) -> int:
         return postgres_parts.planned_parts(connection, run_id=run_id)
 
 
+def committed_reports(
+    runtime: PostgreSQLRuntime, *, run_id: ReviewRunId, unless_read_by: int | None = None
+) -> tuple[PartReport, ...]:
+    with runtime.transaction() as connection:
+        return postgres_parts.reports(connection, run_id=run_id, unless_read_by=unless_read_by)
+
+
 def begin_part(
     runtime: PostgreSQLRuntime,
     *,

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import logging
 import sys
 from threading import Lock
@@ -19,6 +19,7 @@ from ..github.changed_files import IndexState
 from ..domain.diff import PreparedDiff
 
 logger = logging.getLogger(__name__)
+_MIN_COMPRESS_BYTES = 8 * 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
 class DiffSnapshotKey:
@@ -73,7 +74,7 @@ class ReviewDiffCache:
 
     def put(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"], value: DiffSnapshot) -> None:
         # Include key strings, records, and an allowance for the LRU node/tuple.
-        charge = (
+        overhead = (
             1024 + sys.getsizeof(key) + sys.getsizeof(value)
             + sum(sys.getsizeof(s) for s in (
                 key.repository, key.base_sha, key.head_sha, key.added_path, key.blob_sha
@@ -81,13 +82,28 @@ class ReviewDiffCache:
             + sys.getsizeof(value.added_blobs)
             + sum(sys.getsizeof(path) + sys.getsizeof(sha)
                   for path, sha in value.added_blobs.items())
-            + (value.diff.retained_bytes if value.diff is not None else 0)
         )
+        charge = overhead + (value.diff.retained_bytes if value.diff is not None else 0)
+        cache_key = (key, kind)
+        if (
+            value.diff is not None and self._max_entries > 1
+            and _MIN_COMPRESS_BYTES <= charge <= self._max_bytes
+        ):
+            # Pressure is a hint. Compress outside the lock, then enforce the
+            # actual budget below even if other writers arrived in the meantime.
+            with self._lock:
+                existing = self._entries.get(cache_key)
+                other_bytes = self._bytes - (existing[1] if existing else 0)
+            if other_bytes + charge > self._max_bytes:
+                compact = value.diff.compressed()
+                compact_charge = overhead + compact.retained_bytes
+                if compact_charge < charge:
+                    charge = compact_charge
+                    value = replace(value, diff=compact)
         if charge > self._max_bytes:
             logger.debug("Diff snapshot exceeds cache budget kind=%s bytes=%s", kind, charge)
             return
         with self._lock:
-            cache_key = (key, kind)
             previous = self._entries.pop(cache_key, None)
             if previous is not None:
                 self._bytes -= previous[1]

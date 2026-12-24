@@ -351,6 +351,33 @@ class DiffCacheBoundsTests(unittest.TestCase):
         batch = diff.assemble_paths(["a.py"], max_chars=len(text), max_cost=len(text), cost=len)
         self.assertEqual(batch.text, text)
 
+    def test_competing_large_diffs_keep_separate_text_and_page_evidence(self) -> None:
+        first = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 800)
+        second = replace(first, run_id=92, head_sha="c" * 40)
+
+        def block(run: int, index: int) -> str:
+            body = ("x" * 1019 + f"漢{run}") * 11
+            return f"diff --git a/{index} b/{index}\n@@ -0,0 +1 @@\n+{run} {body}\n"
+
+        values = {
+            key: tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(
+                "".join(block(key.run_id, i) for i in range(800))
+            ))
+            for key in (first, second)
+        }
+        cache = tools.ReviewDiffCache(max_bytes=values[first].diff.retained_bytes + 8192)
+        cache.put(first, "patches", values[first])
+        self.assertIs(cache.get(first, "patches"), values[first])
+        cache.put(second, "patches", values[second])
+        cache.put(first, "patches", values[first])
+        for key in values:
+            snapshot = cache.get(key, "patches")
+            self.assertIsNotNone(snapshot)
+            text = block(key.run_id, 799)
+            page = snapshot.diff.assemble(only_path="799", start_char=1000, max_chars=500)
+            self.assertEqual(page.text, text[1000:1500])
+            self.assertEqual(page.page.content_sha256, hashlib.sha256(text.encode()).hexdigest())
+
     def test_concurrent_runs_remain_isolated_while_evicting(self) -> None:
         cache = tools.ReviewDiffCache(max_entries=3)
         keys = [tools.DiffSnapshotKey("example/project", 1, run, 7, 3, "a" * 40, "b" * 40, 1) for run in range(8)]

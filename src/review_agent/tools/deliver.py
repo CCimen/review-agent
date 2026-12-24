@@ -69,7 +69,12 @@ def review_deliver(args: dict[str, Any], **context: Any) -> str:
                 run_id=run_id,
             ),
         )
-        # Validates the live pull: a push supersedes the run and a close ends it.
+        # Advancing to rendering consumes the single coverage recovery attempt.
+        # Read first so a transient database failure cannot skip that request.
+        coverage = None
+        if not persisted.parts and persisted.phase not in {"rendering", "publishing"}:
+            coverage = review_runs.summarize_coverage(postgres_runtime(), ReviewRunId(run_id))
+        # Validate the pull before returning a gap or preparing publication.
         review_run_snapshot(
             source=source,
             repository=repository,
@@ -90,13 +95,7 @@ def review_deliver(args: dict[str, Any], **context: Any) -> str:
                 return output_json(
                     part_tools.unread_reports_payload(run_id, unread)
                 )
-        # Reaching rendering records that deterministic coverage recovery was
-        # already requested once; a later delivery must remain publishable. Each
-        # part of a split review already read its own files before reporting.
-        elif persisted.phase not in {"rendering", "publishing"}:
-            coverage = review_runs.summarize_coverage(
-                postgres_runtime(), ReviewRunId(run_id)
-            )
+        elif coverage is not None:
             recoverable_paths = _recoverable_diff_gap(coverage)
             if recoverable_paths:
                 return output_json(

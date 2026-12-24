@@ -162,6 +162,7 @@ class ToolContractTests(unittest.TestCase):
                 patch.object(deliver_tool, "pull_request_identity", return_value=("example/project", 1, {"head": {"sha": "a" * 40}})),
                 patch.object(deliver_tool, "postgres_runtime"),
                 patch.object(review_runs, "load_live_run_state", return_value=SimpleNamespace(phase="reviewing", parts=0)),
+                patch.object(review_runs, "summarize_coverage"),
                 patch.object(deliver_tool, "review_run_snapshot", side_effect=failure),
                 patch.object(deliver_tool, "mark_run_failed") as mark_failed,
                 patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
@@ -1666,6 +1667,7 @@ class ToolContractTests(unittest.TestCase):
                 "load_live_run_state",
                 return_value=SimpleNamespace(phase="reviewing", parts=0),
             ),
+            patch.object(review_runs, "summarize_coverage"),
             patch.object(
                 deliver_tool,
                 "review_run_snapshot",

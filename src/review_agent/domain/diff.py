@@ -74,15 +74,46 @@ class AssembledBatch:
     unavailable_paths: list[str]
 
 
+# Bound the extra decoding at either edge of a page, regardless of file size.
+_UTF8_BLOCK_CHARS = 16 * 1024
+
+
+def _storage_bytes(data: str | tuple[bytes, ...]) -> int:
+    return sys.getsizeof(data) + (0 if isinstance(data, str) else sum(map(sys.getsizeof, data)))
+
+
 @dataclass(frozen=True, slots=True)
 class _DiffChunk:
     path: str
-    text: str
+    data: str | tuple[bytes, ...]
+    chars: int
     content_sha256: str
 
     @classmethod
     def create(cls, path: str, text: str) -> _DiffChunk:
-        return cls(path, text, hashlib.sha256(text.encode("utf-8")).hexdigest())
+        if text.isascii():
+            return cls(path, text, len(text), hashlib.sha256(text.encode()).hexdigest())
+
+        # One wide character can quadruple the storage of the whole Python string.
+        # Split by character, never by byte, and hash the same UTF-8 bytes we keep.
+        blocks = tuple(
+            text[i:i + _UTF8_BLOCK_CHARS].encode("utf-8")
+            for i in range(0, len(text), _UTF8_BLOCK_CHARS)
+        )
+        digest = hashlib.sha256()
+        for block in blocks:
+            digest.update(block)
+        data = blocks if _storage_bytes(blocks) < sys.getsizeof(text) else text
+        return cls(path, data, len(text), digest.hexdigest())
+
+    def read(self, start: int = 0, end: int | None = None) -> str:
+        if isinstance(self.data, str):
+            return self.data[start:end]
+        end = self.chars if end is None else end
+        first, skip = divmod(start, _UTF8_BLOCK_CHARS)
+        stop = (end - 1) // _UTF8_BLOCK_CHARS + 1
+        text = b"".join(self.data[first:stop]).decode("utf-8")
+        return text[skip:skip + end - start]
 
 
 class PreparedDiff:
@@ -105,7 +136,8 @@ class PreparedDiff:
             + sys.getsizeof(self._chunks) + sys.getsizeof(self._by_path)
             + sys.getsizeof(self._unavailable) + sys.getsizeof(self._unavailable_set)
             + sum(sys.getsizeof(chunk) + 2 * sys.getsizeof(chunk.path)
-                  + sys.getsizeof(chunk.text) + sys.getsizeof(chunk.content_sha256)
+                  + _storage_bytes(chunk.data) + sys.getsizeof(chunk.chars)
+                  + sys.getsizeof(chunk.content_sha256)
                   for chunk in self._chunks)
             + sum(2 * sys.getsizeof(path) for path in self._unavailable)
         )
@@ -135,14 +167,18 @@ class PreparedDiff:
                 (unavailable if path in self._unavailable_set else exact).append(path)
                 continue
             # Measure transport size only for a file that can still fit the page.
-            if len(chunk.text) > max_chars or (size := cost(chunk.text)) > max_cost:
+            if chunk.chars > max_chars:
                 exact.append(path)
-            elif used + len(chunk.text) > max_chars or spent + size > max_cost:
+                continue
+            text = chunk.read()
+            if (size := cost(text)) > max_cost:
+                exact.append(path)
+            elif used + chunk.chars > max_chars or spent + size > max_cost:
                 deferred.append(path)
             else:
-                parts.append(chunk.text)
+                parts.append(text)
                 exposed.append(path)
-                used += len(chunk.text)
+                used += chunk.chars
                 spent += size
         return AssembledBatch("".join(parts), exposed, deferred, exact, unavailable)
 
@@ -161,35 +197,35 @@ class PreparedDiff:
                     False,
                     path_present=only_path in self._unavailable_set,
                 )
-            if start_char >= len(match.text) and start_char > 0:
+            if start_char >= match.chars and start_char > 0:
                 raise DiffPageError("start_char is past the end of this path diff")
-            end_char = min(start_char + max_chars, len(match.text))
-            if start_char > 0 or len(match.text) > max_chars:
+            end_char = min(start_char + max_chars, match.chars)
+            if start_char > 0 or match.chars > max_chars:
                 return AssembledDiff(
-                    match.text[start_char:end_char],
+                    match.read(start_char, end_char),
                     [],
                     [only_path],
                     selected_unavailable,
                     False,
                     path_present=True,
-                    next_start_char=end_char if end_char < len(match.text) else None,
-                    path_total_chars=len(match.text),
+                    next_start_char=end_char if end_char < match.chars else None,
+                    path_total_chars=match.chars,
                     page=DiffPage(
                         path=only_path,
                         content_sha256=match.content_sha256,
                         start_char=start_char,
                         end_char=end_char,
-                        total_chars=len(match.text),
+                        total_chars=match.chars,
                     ),
                 )
             return AssembledDiff(
-                match.text,
+                match.read(),
                 [only_path],
                 [],
                 selected_unavailable,
                 False,
                 path_present=True,
-                path_total_chars=len(match.text),
+                path_total_chars=match.chars,
             )
 
         parts: list[str] = []
@@ -199,22 +235,22 @@ class PreparedDiff:
         more = False
         page = None
         for chunk in self._chunks:
-            if used + len(chunk.text) > max_chars:
+            if used + chunk.chars > max_chars:
                 if not parts:
-                    parts.append(chunk.text[:max_chars])
+                    parts.append(chunk.read(0, max_chars))
                     truncated.append(chunk.path)
                     page = DiffPage(
                         path=chunk.path,
                         content_sha256=chunk.content_sha256,
                         start_char=0,
                         end_char=max_chars,
-                        total_chars=len(chunk.text),
+                        total_chars=chunk.chars,
                     )
                 more = True
                 break
-            parts.append(chunk.text)
+            parts.append(chunk.read())
             exposed[chunk.path] = None
-            used += len(chunk.text)
+            used += chunk.chars
         return AssembledDiff(
             "".join(parts),
             list(exposed),

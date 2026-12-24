@@ -195,7 +195,7 @@ def _comment_split_hint(data: bytes) -> int:
         try:
             _, cursor = decoder.raw_decode(text, text.index("{", cursor))
         except (ValueError, RecursionError):
-            return 5 if complete < 25 else 25
+            return min(complete, 25)
     # At exactly the byte cap we may see only the separator before row 51.
     return 50 if text.find(",", cursor) >= 0 else 25
 
@@ -554,12 +554,12 @@ class GitHubIssueCommentGateway:
             raise GitHubPublicationError("invalid_comment_scan_bound")
         remaining = max_pages
         page_size = 100
-        smaller = {100: 25, 50: 25, 25: 5, 5: 1}
+        smaller = {100: 25, 50: 25, 25: 5, 20: 10, 10: 5, 5: 1}
         chunks_per_page = page_size // smaller[page_size]
         seen_through = 0
 
-        # A capped 100-row response tells us which smaller window to try
-        # at its start. Read all actual comments from complete responses.
+        # Track a complete prefix up to 25 rows, or 50 if a half fits.
+        # Read all actual comments from complete responses.
         split_hints: dict[int, int] = {}
 
         def fetch(number: int, size: int) -> tuple[list[IssueComment] | None, int]:
@@ -624,6 +624,10 @@ class GitHubIssueCommentGateway:
             available = remaining - reserved
             hint = split_hints.get(number) if size == page_size else None
             small = 50 if hint == 50 else smaller[size]
+            # A capped first quarter can take a probe plus five reads.
+            # If that cannot fit, pick a divisor of 100 covered by the prefix.
+            if number == last and hint is not None and 10 <= hint < 25 and available <= 5:
+                small = 20 if hint >= 20 else 10
             count = size // small
             first = (number - 1) * count + 1
             tail = first + count - 1
@@ -647,7 +651,7 @@ class GitHubIssueCommentGateway:
                     # reverse order so changes cannot hide a shifted marker.
                     oversized_probe = probe_number
             for part in range(tail - len(chunks), first - 1, -1):
-                if number == last and part == first and hint == 5:
+                if number == last and part == first and hint is not None and hint < small:
                     # The first quarter already exceeded the cap. Empty probes
                     # past the end may have no link to the last real quarter.
                     chunk, end = None, tail if any(chunks) else first

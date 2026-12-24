@@ -509,13 +509,58 @@ async function verify(browser, width) {
   assert.equal(logouts, 1);
   assert.equal(puts.length, 2);
 
-  // Denial must survive a successful save that was already in flight.
   const owner = { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 };
   await page.route("**/api/me", route => route.fulfill({ json: owner }));
   await page.goto(teamUrl);
+  // A rejected save must wait for both account and team revalidation.
   await click(editPolicy);
+  await limit.fill("9");
+  await limit.press("Tab");
+  await click(btn("Edit details"));
+  await teamName.fill("Rejected");
+  const accessCheck = Promise.withResolvers();
+  if (touch) await page.route("**/api/me", async route => {
+    await accessCheck.promise;
+    await route.fulfill({ status: 401, json: {} });
+  }, { times: 1 });
+  let rejected = 0;
+  const refuse = async route => {
+    if (!patch(route.request())) {
+      if (!touch && rejected) await accessCheck.promise;
+      return route.fallback();
+    }
+    rejected++;
+    return route.fulfill({ status: touch ? 401 : 403, json: {} });
+  };
+  await page.route("**/api/teams/1", refuse);
+  const checkingAccount = page.waitForRequest("**/api/me");
+  await click(btn("Save team"));
+  const checkMe = await checkingAccount;
+  await teamName.waitFor({ state: "hidden" });
+  if (!touch) {
+    await (await checkMe.response()).finished();
+    await afterRender();
+    team.name = "Revalidated";
+    team.revision++;
+  }
+  assert.equal(await btn("Edit details").count(), 0);
+  accessCheck.resolve();
+  if (touch) {
+    await btn("Sign in").waitFor();
+    await page.goto(teamUrl);
+    await click(editPolicy);
+  } else {
+    await btn("Edit details").waitFor();
+    assert(await page.getByText("Team details not saved").isVisible());
+    assert.equal(await limit.inputValue(), "9");
+  }
+  await page.unroute("**/api/teams/1", refuse);
+  assert.equal(rejected, 1);
+
+  // Denial must survive a successful save that was already in flight.
   await save.waitFor();
   await click(btn("Edit details"));
+  assert.equal(await teamName.inputValue(), team.name);
   await teamName.fill("Late");
   const late = Promise.withResolvers();
   await page.route("**/api/teams/1", r => patch(r.request())
@@ -530,7 +575,7 @@ async function verify(browser, width) {
   await page.clock.fastForward(10_001);
   const denied = page.getByText("Team access is unavailable");
   await denied.waitFor();
-  const details = page.getByRole("heading", { name: /^(Latest|Late)$/ }).or(editPolicy);
+  const details = page.getByRole("heading", { name: /^(Latest|Revalidated|Late)$/ }).or(editPolicy);
   assert.equal(await details.count(), 0);
   const reread = Promise.withResolvers();
   await page.route("**/api/teams/1", route => reread.promise.then(() => route.fallback()));
@@ -538,8 +583,11 @@ async function verify(browser, width) {
   late.resolve();
   assert((await editing.response())?.ok());
   const teamRefresh = await checking;
-  async function stillDenied() {
+  async function afterRender() {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  }
+  async function stillDenied() {
+    await afterRender();
     assert(await denied.isVisible());
     assert.equal(await details.count(), 0);
   }

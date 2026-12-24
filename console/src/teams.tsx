@@ -198,7 +198,7 @@ function TeamEditor({
   reportDraft,
 }: {
   team?: Team;
-  done: (status: "saved" | "denied") => void;
+  done: (status: "saved" | "checking") => void;
   nameInput?: RefObject<HTMLInputElement | null>;
   reportDraft?: (status: DraftStatus) => void;
 }) {
@@ -237,6 +237,13 @@ function TeamEditor({
       applyTeamUpdate(saved);
       void refresh();
     },
+    onError: (error) => {
+      // A confirmed tab change can unmount the editor during this save.
+      if (team && error instanceof APIError && [401, 403, 404].includes(error.status)) {
+        done("checking");
+        void refresh();
+      }
+    },
   });
   useDraftStatus(reportDraft, save.isPending ? "saving" : dirty ? "editing" : null);
   const canSave = dirty && !conflict && !save.isPending;
@@ -259,10 +266,7 @@ function TeamEditor({
           onSuccess: () => done("saved"),
           onError: (error) => {
             if (!team) return;
-            if (error instanceof APIError && [401, 403, 404].includes(error.status)) {
-              done("denied");
-              void refresh();
-            } else if (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409)) {
+            if (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409)) {
               void teamQuery.refetch();
             }
           },
@@ -1439,7 +1443,21 @@ export function TeamDetail() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const tab = teamTab(params);
-  const [editor, setEditor] = useState<"open" | "saved" | "denied" | null>(null);
+  const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
+  const cache = useQueryClient().getQueryCache();
+  useEffect(() => {
+    if (editor !== "checking") return;
+    // Invalidation survives paused or failed reads. Resetting either query
+    // would discard a sibling policy draft even if access is unchanged.
+    const account = cache.find({ queryKey: ["me"] });
+    const team = cache.find({ queryKey: ["team", scope.teamId], type: "active", exact: false });
+    function check() {
+      if (account?.state.isInvalidated === false && team?.state.isInvalidated === false)
+        setEditor("denied");
+    }
+    check();
+    return cache.subscribe(check);
+  }, [editor, cache, scope.teamId]);
   const editing = editor === "open";
   const [details, setDetails] = useState<DraftStatus>(null);
   const [policy, setPolicy] = useState<DraftStatus>(null);
@@ -1496,7 +1514,7 @@ export function TeamDetail() {
                 href={`/overview?team_id=${team.id}`}
                 as={ScopedAnchor}
               />
-              {isAdmin(scope.current.role) ? (
+              {isAdmin(scope.current.role) && editor !== "checking" ? (
                 <Button
                   ref={editButton}
                   label={
@@ -1509,11 +1527,13 @@ export function TeamDetail() {
                 />
               ) : null}
             </HStack>
-            {editor === "denied" && (
+            {(editor === "denied" || editor === "checking") && (
               <Banner
                 status="error"
                 title="Team details not saved"
-                description="Access was denied. Your draft was discarded."
+                description={editor === "checking"
+                  ? "Access was denied. Your draft was discarded. Checking your access…"
+                  : "Access was denied. Your draft was discarded."}
               />
             )}
             {editing && isAdmin(scope.current.role) ? (

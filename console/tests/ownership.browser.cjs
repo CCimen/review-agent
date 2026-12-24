@@ -16,8 +16,8 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const previews = [], conflict = Promise.withResolvers();
   const firstPreview = Promise.withResolvers();
   const teamRead = Promise.withResolvers(), filtered = Promise.withResolvers(), sourceRead = Promise.withResolvers();
-  let stallPreview = false;
-  let revision = 1, moved = false, owner = null, holdTeam = false, repository = "org/api";
+  let stallPreview = false, dropRemoval = false, renamed = false;
+  let revision = 1, moved = false, owner = null, holdTeam = false, repository;
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = ms => {
@@ -46,28 +46,36 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       if (revision === 2) await sourceRead.promise;
       if (holdTeam) await teamRead.promise;
       return route.fulfill({ json: {
-        id: 1, name: "Source", role: "maintainer", revision: 1, repository_count: moved ? 0 : 1,
+        id: 1, name: "Source", role: dropRemoval ? null : "maintainer", revision: 1,
+        repository_count: moved ? 0 : owner === 1 ? 2 : 1,
       } });
     }
-    if (pathname === "/api/teams/1/repositories") return route.fulfill({ json: {
-      items: moved ? [] : [{ repository_id: 42, repository: "org/service", enabled: true }], next_after_id: null,
-    } });
+    if (pathname === "/api/teams/1/repositories") {
+      const items = moved ? [] : [{ repository_id: 42, repository: "org/service", enabled: true }];
+      if (owner === 1) items.push({ repository_id: 41, repository: "org/listed", enabled: true });
+      return route.fulfill({ json: { items, next_after_id: null } });
+    }
     if (pathname === "/api/teams/1/repositories/42/remove" && req.method() === "POST") {
       moved = true;
-      return route.fulfill({ status: 204 });
+      return dropRemoval ? route.abort("failed") : route.fulfill({ status: 204 });
     }
     if (pathname === transfer + "/preview") {
       previews.push([searchParams.get("team_id"), searchParams.get("destination_team_id")]);
       const json = {
         repository_id: 42, repository: moved ? "org/renamed" : "org/service",
-        destination_team_id: 7, destination_team_name: "Payments", previous_team_id: !moved ? 1 : touch ? null : 7,
-        before: mode, after: mode, revision: moved ? "after" : "before",
+        destination_team_id: 7, destination_team_name: renamed ? "Billing" : "Payments",
+        previous_team_id: !moved ? 1 : touch || dropRemoval ? null : 7,
+        before: mode, after: mode, revision: moved || renamed ? "after" : "before",
       };
       if (touch && !moved) await firstPreview.promise;
       return route.fulfill({ json });
     }
     if (pathname === transfer && req.method() === "PUT") {
       writes.push(req.postDataJSON());
+      if (owner === 1) {
+        renamed = true;
+        return route.fulfill({ status: 409, json: { detail: "Destination changed." } });
+      }
       return timeout.promise.then(() => touch
         ? route.fulfill({ status: 409, json: { detail: "Owner changed." } })
         : route.abort("timedout"));
@@ -76,10 +84,15 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     if (pathname === endpoint + "/preview") return route.fulfill({ json: {
       repository_id: 41, repository, previous_team_id: owner, destination_team_id: Number(searchParams.get("destination_team_id")),
       destination_team_name: writes.length ? "Billing" : "Payments",
-      before: { ...mode, source: "unassigned" }, after: { ...mode, source: "team" }, revision: writes.length ? "v2" : "v1",
+      before: { ...mode, source: owner === null ? "unassigned" : "team" },
+      after: { ...mode, source: "team" }, revision: writes.length ? "v2" : "v1",
     } });
     if (pathname === endpoint && req.method() === "PUT") {
       writes.push(req.postDataJSON());
+      if (owner === 1) {
+        owner = 7;
+        return route.fulfill({ status: 204 });
+      }
       if (holdTeam) return filtered.promise.then(() => route.fulfill({ status: 204 }));
       if (moved) return conflict.promise.then(() => route.fulfill({ status: 409, json: { detail: "Owner changed." } }));
       if (writes.length === 1) return route.fulfill({ status: 409, json: { detail: "Preview changed." } });
@@ -95,6 +108,13 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const payload = revision => ({ team_id: 7, expected_team_id: null, expected_documentation_revision: revision,
     reason: "Assign to this team" });
   await page.goto("/teams?assign_repository=41&repository_name=stale/old");
+  await press(assign);
+  // An older API can return matching IDs and a revision without a repository name.
+  await form.getByText(/Cannot verify the repository or destination team/).waitFor();
+  assert(await submit.isDisabled());
+  assert.equal(writes.length, 0);
+  await press(button("Hide preview"));
+  repository = "org/api";
   await press(assign);
   await form.getByText("Move org/api and its history to Payments.", { exact: true }).waitFor();
   assert.equal(await page.getByText(/stale\/old/).count(), 0);
@@ -142,9 +162,10 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   // A move can change the admin's own access revision while the PUT is outstanding.
   owner = null;
   await page.clock.install();
-  async function openMove() {
-    await page.goto("/teams/1?team_id=1");
-    await press(button("Move to another team"));
+  const confirm = button("Confirm move");
+  async function openMove(samePage = false) {
+    if (!samePage) await page.goto("/teams/1?team_id=1");
+    await press(button("Move to another team").first());
     await page.getByRole("textbox", { name: "Find destination team" }).fill("Ca");
     await press(page.getByRole("combobox", { name: "Destination" }));
     const option = page.getByRole("option", { name: team.name, exact: true });
@@ -153,18 +174,23 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     else { await page.keyboard.press("End"); await page.keyboard.press("Enter"); }
     await press(button("Preview move"));
   }
+  async function removeRepository() {
+    const remove = button("Remove repository");
+    await press(remove);
+    const lost = dropRemoval && page.waitForEvent("requestfailed", r => r.method() === "POST");
+    await press(remove.and(page.locator("form button")));
+    if (lost) await lost;
+    await page.getByText("No repositories assigned", { exact: true }).waitFor();
+    // Release the pre-removal snapshot only after the row has disappeared.
+    firstPreview.resolve();
+    await page.getByText("org/renamed is unassigned.", { exact: true }).waitFor();
+    assert(await confirm.isDisabled());
+  }
   const readingPreview = page.waitForRequest(r => new URL(r.url()).pathname === transfer + "/preview");
   await openMove();
   await readingPreview;
   if (touch) {
-    // Release the pre-removal snapshot only after the row has disappeared.
-    const remove = button("Remove repository");
-    await press(remove);
-    await press(remove.and(page.locator("form button")));
-    await page.getByText("No repositories assigned", { exact: true }).waitFor();
-    firstPreview.resolve();
-    await page.getByText("org/renamed is unassigned.", { exact: true }).waitFor();
-    assert(await button("Confirm move").isDisabled());
+    await removeRepository();
     assert.equal(writes.length, 2);
     assert.deepEqual(previews.splice(0), [[null, "7"], [null, "7"]]);
     moved = false;
@@ -172,7 +198,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   }
   await page.getByText(/Move org\/service and its history to Payments/).waitFor();
   const started = page.waitForRequest(r => r.method() === "PUT");
-  await press(button("Confirm move"));
+  await press(confirm);
   await started;
   assert(await page.getByRole("textbox", { name: "Find destination team" }).isDisabled());
   assert(await page.getByRole("combobox", { name: "Destination" }).isDisabled());
@@ -182,7 +208,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     timeout.resolve();
     await press(refresh);
     await page.getByText("org/renamed is unassigned.", { exact: true }).waitFor();
-    assert(await button("Confirm move").isDisabled());
+    assert(await confirm.isDisabled());
     const recovery = page.getByRole("link", { name: "Assign to a team", exact: true });
     const target = new URL(await recovery.getAttribute("href"), page.url());
     assert.equal(target.pathname, "/teams");
@@ -267,5 +293,43 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   assert.deepEqual(writes.slice(4), [payload("v2")]);
   teamRead.resolve();
   filtered.resolve();
+
+  // Resolve a rename conflict for #42, then move #41 without leaving the page.
+  moved = false;
+  owner = 1;
+  await openMove();
+  await page.getByText(/Move org\/service and its history to Payments/).waitFor();
+  await press(confirm);
+  await press(refresh);
+  await page.getByText(/Move org\/service and its history to Billing/).waitFor();
+  await refresh.waitFor({ state: "hidden" });
+  const secondRow = page.getByRole("link", { name: "org/listed" });
+  await secondRow.waitFor();
+  await openMove(true);
+  await page.getByText(/Move org\/verified and its history to Billing/).waitFor();
+  await press(confirm);
+  // The 204 arrives before any scope change. Use the confirmed names, not the list labels.
+  await page.getByText("org/verified now belongs to Billing", { exact: true }).waitFor();
+  await confirm.waitFor({ state: "hidden" });
+  await secondRow.waitFor({ state: "hidden" });
+  assert.deepEqual(writes.slice(5), ["before", "v2"].map(version => ({
+    ...payload(version), expected_team_id: 1, reason: "Confirm move",
+  })));
+  previews.length = 0;
+  repository = "org/updated";
+  revision++;
+  await page.clock.fastForward(10_001);
+  await page.getByText("org/updated now belongs to Billing", { exact: true }).waitFor();
+  assert.deepEqual(previews, []); // Only #41 needs a recheck, never the resolved #42.
+  assert.equal(await page.getByText(/Could not confirm the assignment/).count(), 0);
+
+  // Losing the removal reply must invalidate an already visible confirmation.
+  renamed = false;
+  dropRemoval = true;
+  await openMove();
+  await page.getByText(/Move org\/service and its history to Payments/).waitFor();
+  assert(await confirm.isEnabled());
+  await removeRepository();
+  assert.equal(writes.length, 7);
   await page.close();
 };

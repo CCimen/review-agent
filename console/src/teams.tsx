@@ -134,7 +134,11 @@ export function ConfirmAction({
     // Never replay a confirmation when a connection or session returns.
     networkMode: "always",
     retry: false,
-    onError,
+    onError: (error) => {
+      // A repository removal may have committed even if the reply was lost.
+      if (resetKey && isTemporaryFailure(error)) void refresh();
+      onError?.(error);
+    },
     mutationFn: () =>
       write(
         path,

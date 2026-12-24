@@ -916,7 +916,11 @@ type OwnershipAction = {
   expectedTeamId: number | null;
   label: string;
   done: (message: string) => void;
-  trackMove?: (repositoryId: number, destinationTeamId: number) => () => void;
+  trackMove?: (repositoryId: number, destinationTeamId: number) => {
+    retrying: boolean;
+    markUncertain: () => void;
+    reject: () => void;
+  };
 };
 
 // Replace lost focus without interrupting an operator who has moved on.
@@ -1007,13 +1011,14 @@ function useOwnershipChange({
         expected_documentation_revision: confirmed.revision,
         reason: label,
       } satisfies components["schemas"]["RepositoryAssignment"], AbortSignal.timeout(30_000)),
-    onError: (error, _, forget) => {
+    onError: (error, _, move) => {
+      if (isTemporaryFailure(error) || move?.retrying) move?.markUncertain();
       if (!complete.current) {
         // The server may have committed after the new scope loaded its lists.
         void refresh();
         return;
       }
-      if (!needsOwnershipCheck(error)) forget?.();
+      if (!needsOwnershipCheck(error) && !move?.retrying) move?.reject();
     },
     onSuccess: (_, confirmed) => {
       const current = complete.current;
@@ -1092,6 +1097,7 @@ function useOwnershipPreview(repositoryId: number, destinationTeamId: number, en
 
 type TrackedMove = Pick<OwnershipAction, "repositoryId" | "destinationTeamId"> & {
   view: symbol;
+  uncertain?: boolean;
 };
 
 // The scope can remount on either an access revision or a late team role.
@@ -1119,27 +1125,36 @@ export function useInterruptedMoves(current: Account | null | undefined) {
   }
   if ((!source && !assigning) || !current || !isAdmin(current.role)) return null;
 
-  function forget(move: TrackedMove) {
+  function replaceMove(move: TrackedMove, replacement?: TrackedMove) {
     setTracked((previous) => ({
-      ...previous, moves: previous.moves.filter((item) => item !== move),
+      ...previous,
+      moves: replacement
+        ? previous.moves.map(item => item === move ? replacement : item)
+        : previous.moves.filter(item => item !== move),
     }));
   }
   const moves = tracked.session === session ? tracked.moves : [];
   return (view: symbol) => ({
     trackMove(repositoryId: number, destinationTeamId: number) {
+      // Rejecting a later attempt does not settle a previous ambiguous write.
+      const prior = moves.find(item => item.repositoryId === repositoryId && item.uncertain);
       const move = { repositoryId, destinationTeamId, view };
       setTracked((previous) => ({
         session, moves: [...previous.moves.filter((item) => item.repositoryId !== repositoryId), move],
       }));
-      return () => forget(move);
+      return {
+        retrying: prior?.destinationTeamId === destinationTeamId,
+        markUncertain: () => replaceMove(move, { ...move, uncertain: true }),
+        reject: () => replaceMove(move, prior),
+      };
     },
     assignmentId: assigning ? moves[0]?.repositoryId : undefined,
     dismiss: (repositoryId: number) => {
       const match = moves.find((move) => move.repositoryId === repositoryId);
-      if (match) forget(match);
+      if (match) replaceMove(match);
     },
     rechecks: moves.filter((move) => move.view !== view)
-      .map((move) => ({ ...move, dismiss: () => forget(move) })),
+      .map((move) => ({ ...move, dismiss: () => replaceMove(move) })),
   });
 }
 
@@ -1182,8 +1197,9 @@ function OwnershipDocumentationConfirmation({
   const query = useOwnershipPreview(repositoryId, destinationTeamId);
   // A different target or a return to this page creates a new observer.
   const pending = usePendingOwnershipIds().has(repositoryId);
-  const uncertain = save.isError && isTemporaryFailure(save.error);
   const stale = needsOwnershipCheck(save.error);
+  // A conflict on an explicit retry does not settle the earlier request.
+  const uncertain = save.isError && stale && (isTemporaryFailure(save.error) || save.context?.retrying);
   // A read can overtake a queued PUT. Permit an explicit retry for this
   // attempt only, without clearing the warning or the refresh action.
   const [checkedFailure, setCheckedFailure] = useState<Error | null>(null);
@@ -1295,8 +1311,9 @@ function OwnershipDocumentationConfirmation({
                 setCheckedFailure(null);
                 const result = await query.refetch();
                 if (!result.isSuccess || result.isFetching ||
-                    !matchesAssignment(result.data, repositoryId, destinationTeamId) ||
-                    result.data.previous_team_id !== expectedTeamId) return;
+                    !matchesAssignment(result.data, repositoryId, destinationTeamId)) return;
+                if (!uncertain && result.data.previous_team_id !== destinationTeamId) save.context?.reject();
+                if (result.data.previous_team_id !== expectedTeamId) return;
                 if (uncertain) setCheckedFailure(save.error);
                 else save.reset();
               }}

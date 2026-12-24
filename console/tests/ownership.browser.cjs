@@ -18,6 +18,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const rename = Promise.withResolvers();
   const teamRead = Promise.withResolvers(), filtered = Promise.withResolvers(), sourceRead = Promise.withResolvers();
   let stallPreview = false, dropRemoval = false, dropAssignment = false, renamed = false;
+  let rejectedRetry;
   let nextOwner = touch ? null : 7;
   let revision = 1, moved = false, owner = null, holdTeam = false, repository;
   await page.addInitScript(() => {
@@ -96,6 +97,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
     } });
     if (pathname === endpoint && req.method() === "PUT") {
       writes.push(req.postDataJSON());
+      if (rejectedRetry) return route.fulfill(rejectedRetry);
       if (dropAssignment) return;
       if (owner === 1) {
         owner = 7;
@@ -279,7 +281,8 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   holdTeam = true;
   const sending = page.waitForRequest(r => r.method() === "PUT");
   await press(submit);
-  await sending;
+  const request = await sending;
+  assert.equal(new URL(request.url()).searchParams.get("team_id"), null);
   if (touch) {
     const reading = page.waitForRequest(r => new URL(r.url()).pathname === "/api/teams/1");
     revision++;
@@ -377,7 +380,7 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   assert.deepEqual(previews, [[null, "7"], [null, "7"]]);
   assert.equal(writes.length, 7);
 
-  // The original form must recover a committed assignment without changing team or access.
+  // A rejected retry cannot settle the original assignment.
   owner = null;
   dropAssignment = true;
   await page.goto("/teams?assign_repository=41");
@@ -386,13 +389,23 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   const pending = page.waitForRequest(r => r.method() === "PUT");
   await press(submit);
   await pending;
+  await page.evaluate(() => window.expireMove());
+  await press(refresh);
+  await form.getByText(/The earlier request may still complete/).waitFor();
+  rejectedRetry = touch
+    ? { status: 401, json: { detail: "Sign in to continue" } }
+    : { status: 403, json: { detail: "Administrator access required" } };
+  await press(submit);
+  await form.getByText(rejectedRetry.json.detail).waitFor();
+  assert(await submit.isDisabled());
+  assert(await form.getByText("Could not confirm the assignment").isVisible());
+  await form.evaluate(node => node.requestSubmit());
   owner = 7;
   repository = "org/confirmed";
-  await page.evaluate(() => window.expireMove());
   await press(refresh);
   await page.getByText("org/confirmed now belongs to Billing", { exact: true }).waitFor();
   await form.waitFor({ state: "hidden" });
   await page.waitForURL(url => !url.searchParams.has("assign_repository"));
-  assert.deepEqual(writes.slice(7), [payload("v2")]);
+  assert.deepEqual(writes.slice(7), [payload("v2"), payload("v2")]);
   await page.close();
 };

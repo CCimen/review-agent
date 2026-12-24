@@ -969,8 +969,15 @@ export function OwnershipReceipt({ title, dismiss }: { title: string; dismiss?: 
   );
 }
 
-function needsOwnershipCheck(error: Error | null) {
-  return error !== null && (isTemporaryFailure(error) || (error instanceof APIError && error.status === 409));
+function ownershipFailure(error: Error, retrying = false) {
+  // Rejecting a retry says nothing about an earlier, possibly queued PUT.
+  const temporary = isTemporaryFailure(error);
+  const uncertain = temporary || retrying;
+  return {
+    uncertain,
+    needsCheck: uncertain || (error instanceof APIError && error.status === 409),
+    rejectedRetry: retrying && !temporary ? error.message : undefined,
+  };
 }
 
 const ownershipKey = ["save-repository-owner"];
@@ -1000,7 +1007,7 @@ function useOwnershipChange({
     complete.current = done;
     return () => { complete.current = null; };
   }, [done]);
-  return useMutation({
+  const save = useMutation({
     mutationKey: [...ownershipKey, current.id, repositoryId],
     onMutate: () => trackMove?.(repositoryId, destinationTeamId),
     networkMode: "always",
@@ -1013,13 +1020,14 @@ function useOwnershipChange({
         reason: label,
       } satisfies components["schemas"]["RepositoryAssignment"], AbortSignal.timeout(30_000)),
     onError: (error, _, move) => {
-      if (isTemporaryFailure(error) || move?.retrying) move?.markUncertain();
+      const failure = ownershipFailure(error, move?.retrying);
+      if (failure.uncertain) move?.markUncertain();
       if (!complete.current) {
         // The server may have committed after the new scope loaded its lists.
         void refresh();
         return;
       }
-      if (!needsOwnershipCheck(error) && !move?.retrying) move?.reject();
+      if (!failure.needsCheck) move?.reject();
     },
     onSuccess: (_, confirmed) => {
       const current = complete.current;
@@ -1027,6 +1035,7 @@ function useOwnershipChange({
       void refresh(current ? confirmed : undefined);
     },
   });
+  return { save, failure: save.isError ? ownershipFailure(save.error, save.context?.retrying) : undefined };
 }
 
 export function OwnershipDocumentationAction(props: OwnershipAction) {
@@ -1037,7 +1046,7 @@ export function OwnershipDocumentationAction(props: OwnershipAction) {
     if (expectedTeamId === null) toggle.current?.focus();
   }, [expectedTeamId]);
   // Keep the write and its observer alive if the preview is collapsed.
-  const save = useOwnershipChange(props);
+  const { save, failure } = useOwnershipChange(props);
   if ([repositoryId, destinationTeamId, expectedTeamId].some(
     (id) => id !== null && (!Number.isSafeInteger(id) || id < 1),
   )) return <Text>Cannot verify the repository or team ID.</Text>;
@@ -1056,15 +1065,19 @@ export function OwnershipDocumentationAction(props: OwnershipAction) {
         <Banner
           status="warning"
           title="Could not confirm the assignment"
-          description={isTemporaryFailure(save.error)
+          description={failure?.uncertain
             ? "The move may already have completed. Reopen the preview to check repository ownership."
             : "Reopen the preview to check repository ownership."}
-        />
+          collapsible={false}
+        >
+          {failure?.rejectedRetry && <Text>Retry failed. {failure.rejectedRetry}</Text>}
+        </Banner>
       )}
       {open && (
         <OwnershipDocumentationConfirmation
           {...props}
           save={save}
+          failure={failure}
           close={() => setOpen(false)}
         />
       )}
@@ -1206,13 +1219,13 @@ function OwnershipDocumentationConfirmation({
   done,
   close,
   save,
-}: OwnershipAction & { close: () => void; save: ReturnType<typeof useOwnershipChange> }) {
+  failure,
+}: OwnershipAction & { close: () => void } & ReturnType<typeof useOwnershipChange>) {
   const query = useOwnershipPreview(repositoryId, destinationTeamId);
   // A different target or a return to this page creates a new observer.
   const pending = usePendingOwnershipIds().has(repositoryId);
-  const stale = needsOwnershipCheck(save.error);
-  // A conflict on an explicit retry does not settle the earlier request.
-  const uncertain = save.isError && stale && (isTemporaryFailure(save.error) || save.context?.retrying);
+  const stale = failure?.needsCheck;
+  const uncertain = failure?.uncertain;
   // A read can overtake a queued PUT. Permit an explicit retry for this
   // attempt only, without clearing the warning or the refresh action.
   const [checkedFailure, setCheckedFailure] = useState<Error | null>(null);
@@ -1323,7 +1336,10 @@ function OwnershipDocumentationConfirmation({
               : uncertain
                 ? "The move may already have completed. Refresh the preview to check who owns the repository before trying again."
                 : save.error.message}
-          />
+            collapsible={false}
+          >
+            {!canRetry && failure?.rejectedRetry && <Text>Retry failed. {failure.rejectedRetry}</Text>}
+          </Banner>
         )}
         <HStack gap={3} wrap="wrap">
           {stale && !ownershipChanged && (

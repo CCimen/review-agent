@@ -159,6 +159,12 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         assert claimed is not None
         self.session = jobs.WorkerLeaseSession(claimed.id, claimed.lease_generation)
         run_id = int(claimed.review_run_id)
+        self.cache = diff_cache.ReviewDiffCache()
+        self.enterContext(patch.object(diff_cache, "snapshots", self.cache))
+        self.diff_key = diff_cache.DiffSnapshotKey(
+            "example/project", 1, run_id, self.session.job_id, self.session.lease_generation,
+            "a" * 40, "b" * 40, 1,
+        )
         self.headers = {
             "Authorization": "Bearer local-native-test-token",
             "X-Hermes-Session-Id": self.session.encode(),
@@ -208,6 +214,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         @review_tool_runtime.worker_lease_fence()
         def tool(args: dict[str, object], **context: object) -> str:
             self.windows_seen.append(review_tool_runtime.session_window(context))
+            self._cache_diff(self.diff_key)
             return "{}"
 
         async def chat(request: web.Request) -> web.Response:
@@ -237,6 +244,15 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
+    def _cache_diff(self, key: diff_cache.DiffSnapshotKey) -> None:
+        patches = diff_cache.DiffSnapshot(
+            prepare_rendered_diff("diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-old\n+new\n"), "complete"
+        )
+        self.cache.put(key, "rendered", diff_cache.DiffSnapshot(None))
+        self.cache.put(key, "patches", patches)
+        self.assertIsNotNone(self.cache.get(key, "rendered"))
+        self.assertIs(self.cache.get(key, "patches"), patches)
+
     async def test_native_endpoint_checks_account_and_contract_before_inference(
         self,
     ) -> None:
@@ -254,6 +270,8 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
         )
         self.assertEqual(response.status, 200, await response.text())
+        self.assertIsNone(self.cache.get(self.diff_key, "rendered"))
+        self.assertIsNone(self.cache.get(self.diff_key, "patches"))
         self.assertEqual(self.calls, 1)
         self.resolve_window.assert_called_with(
             self.contract.model_provider, self.contract.model
@@ -311,32 +329,21 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(remote.call_count, 1)
 
     async def test_rejected_native_handler_releases_execution_reservation(self) -> None:
-        cache = diff_cache.ReviewDiffCache()
-        self.enterContext(patch.object(diff_cache, "snapshots", cache))
-        key = diff_cache.DiffSnapshotKey(
-            "example/project", 1, 41, self.session.job_id, self.session.lease_generation,
-            "a" * 40, "b" * 40, 1,
-        )
+        key = self.diff_key
         successor = replace(key, lease_generation=self.session.lease_generation + 1)
         peer = replace(key, job_id=self.session.job_id + 1)
         other_run = replace(key, run_id=key.run_id + 1, job_id=self.session.job_id + 2)
-        patches = diff_cache.DiffSnapshot(
-            prepare_rendered_diff("diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-old\n+new\n"), "complete"
-        )
-        for lease_key in (key, successor, peer, other_run):
-            cache.put(lease_key, "rendered", diff_cache.DiffSnapshot(None))
-            cache.put(lease_key, "patches", patches)
-        self.assertIsNotNone(cache.get(key, "rendered"))
-        self.assertIs(cache.get(key, "patches"), patches)
+        for active in (successor, peer, other_run):
+            self._cache_diff(active)
         self.reject_handler = True
         response = await self.client.post(
             MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
         )
         self.assertEqual(response.status, 400)
         for kind in ("rendered", "patches"):
-            self.assertIsNone(cache.get(key, kind))
+            self.assertIsNone(self.cache.get(key, kind))
             for active in (successor, peer, other_run):
-                self.assertIsNotNone(cache.get(active, kind))
+                self.assertIsNotNone(self.cache.get(active, kind))
         with self.fixture.runtime.transaction() as connection:
             self.assertEqual(self.fixture.shared_reservations(connection), 0)
 

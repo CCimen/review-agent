@@ -1753,10 +1753,15 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         github = Mock()
         pull = self._pull_payload()
         github.request_json.return_value = pull
-        del pull["changed_files"]
-        self.assertNotIn("changed_files", read_review_pull(github, self._scope()).payload)
-        pull["changed_files"] = 0
-        self.assertEqual(read_review_pull(github, self._scope()).payload["changed_files"], 0)
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest("pull", 51, 61, 7)
+        with patch.object(service, "_require_source_authority", return_value=self._scope()):
+            del pull["changed_files"]
+            self.assertNotIn("changed_files", service.read_review_source(request).payload)
+            pull["changed_files"] = 0
+            self.assertEqual(service.read_review_source(request).payload["changed_files"], 0)
 
     def test_pull_source_rejects_repository_identity_change_or_fork(self) -> None:
         for payload, message in (

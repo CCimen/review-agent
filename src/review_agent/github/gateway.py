@@ -1044,7 +1044,7 @@ class ReviewGitHubGateway:
         )
         if (
             isinstance(result, ReviewPullSource)
-            and changed_files.GITHUB_PR_FILES_LIMIT < result.payload["changed_files"] <= git_snapshot.MAX_FILES
+            and changed_files.GITHUB_PR_FILES_LIMIT < result.payload.get("changed_files", 0) <= git_snapshot.MAX_FILES
             and self._current_pull(scope, result)
         ):
             # Workers also check the live pull on local diff hits. Keep this

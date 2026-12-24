@@ -1868,10 +1868,24 @@ class PostgreSQLJobTests(unittest.TestCase):
             review_parts.unread_reports(self.runtime, run_id=run_id, lease=final_lease),
             (1, 2),
         )
-        self.assertEqual(
-            review_parts.load_report(self.runtime, run_id=run_id, part=1),
-            {"findings": [], "notes": ["note from part 1"]},
-        )
+        # A correct return value can still hide a full transfer on every read.
+        report_rows: list[int] = []
+        execute = psycopg.Cursor.execute
+
+        def count_reports(cursor, *args, **kwargs):
+            result = execute(cursor, *args, **kwargs)
+            if any(column.name == "report" for column in cursor.description or ()):
+                report_rows.append(cursor.rowcount)
+            return result
+
+        with patch.object(psycopg.Cursor, "execute", count_reports):
+            self.assertEqual(
+                review_parts.load_report(self.runtime, run_id=run_id, part=1),
+                (2, {"findings": [], "notes": ["note from part 1"]}),
+            )
+            with self.assertRaisesRegex(review_parts.ReviewPartError, "no report"):
+                review_parts.load_report(self.runtime, run_id=run_id, part=3)
+        self.assertEqual(report_rows, [1, 0])
         review_parts.confirm_report_read(
             self.runtime, run_id=run_id, lease=final_lease, part=1
         )

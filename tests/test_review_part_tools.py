@@ -244,6 +244,29 @@ class ReviewPartToolTests(unittest.TestCase):
             ["accepted", "collecting_diff"],
         )
 
+    def test_resuming_collection_retries_short_inventories_but_not_the_api_limit(self) -> None:
+        initial = unregistered_state()
+        pull = dict(PULL, changed_files=3001)
+        for registered, expected_pages in ((2999, 1), (3000, 0)):
+            index = replace(initial.file_index, changed_files_registered=registered,
+                            changed_files_reported=3001)
+            state = replace(initial, phase="collecting_diff", file_index=index, parts=2)
+            client = Mock()
+            client.get_changed_files_page.return_value = ReviewSourceBytes("ok", b"[]", False, {})
+            session = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
+            with (
+                self.subTest(registered=registered),
+                patch.object(review_runs, "load_live_run_state", return_value=state),
+                patch.object(review_runs, "load_live_snapshot", return_value=SimpleNamespace(pull=pull)),
+                patch.object(review_runs, "register_live_changed_files", return_value=index),
+            ):
+                result = review_source_initialization.initialize_review(
+                    session, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+                )
+                self.assertEqual(client.get_changed_files_page.call_count, expected_pages)
+                self.assertFalse(result.file_index.registration_complete)
+                self.assertEqual(result.changed_files_reported, 3001)
+
     def test_begin_stops_the_session_whose_review_was_split(self) -> None:
         with (
             patch.object(source_tools, "gateway_source_session", return_value=SOURCE),
@@ -436,8 +459,7 @@ class ReviewPartToolTests(unittest.TestCase):
                 self.subTest(session_part=part),
                 patch.object(part_tools, "gateway_source_session", return_value=SOURCE),
                 patch.object(part_tools, "postgres_runtime"),
-                patch.object(review_parts, "planned_parts", return_value=3),
-                patch.object(review_parts, "load_report", return_value=report),
+                patch.object(review_parts, "load_report", return_value=(3, report)),
                 patch.object(review_parts, "confirm_report_read") as confirm,
             ):
                 result = json.loads(part_tools.review_part_report.__wrapped__(

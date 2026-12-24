@@ -162,12 +162,13 @@ def stage_report(
 
 def load_report(
     runtime: PostgreSQLRuntime, *, run_id: ReviewRunId, part: int
-) -> JsonObject:
+) -> tuple[int, JsonObject]:
+    """Read the part count and one committed report in a single transaction."""
     with runtime.transaction() as connection:
-        for item in postgres_parts.reports(connection, run_id=run_id):
-            if item.part == part:
-                return item.report
-    raise ReviewPartError("this review has no report for that part")
+        return (
+            postgres_parts.planned_parts(connection, run_id=run_id),
+            postgres_parts.report(connection, run_id=run_id, part=part),
+        )
 
 
 def confirm_report_read(

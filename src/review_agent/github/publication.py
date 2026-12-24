@@ -570,14 +570,14 @@ class GitHubIssueCommentGateway:
         # Read all actual comments from complete responses.
         split_hints: dict[int, int] = {}
         used_hint = False
-        measured_interior = None
+        measured_page = None
 
-        def exhausted(*, rechecking_first: bool = False) -> GitHubPublicationError:
+        def exhausted() -> GitHubPublicationError:
             # Only retry a budget miss if the next scan can use a different
             # schedule. Discard a stale prediction or learn from a cold probe.
-            retry = used_hint or (rechecking_first and measured_interior is not None)
+            retry = used_hint or measured_page is not None
             if sizing is not None and retry:
-                sizing.quartered_tail = None if used_hint else measured_interior
+                sizing.quartered_tail = None if used_hint else measured_page
             return GitHubPublicationError(
                 "github_comment_scan_budget_too_small", operation="list_issue_comments",
                 retryable=retry,
@@ -588,7 +588,7 @@ class GitHubIssueCommentGateway:
         ) -> tuple[list[IssueComment] | None, int]:
             nonlocal remaining, seen_through
             if remaining == 0:
-                raise exhausted(rechecking_first=number == 1 and size == page_size)
+                raise exhausted()
             remaining -= 1
             if size == page_size:
                 hint_page = number
@@ -724,27 +724,24 @@ class GitHubIssueCommentGateway:
             # can otherwise hide the comment that moved from page two to one.
             # A split scan must fit the recheck in the original request budget.
             recheck = newest_first and last_page > 1 and (remaining > 0 or split_tail)
-            # A capped first page needs four quarters or, with the hint,
-            # two halves. Even then the second half may need two quarters.
-            # Skip a speculative tail probe when either split fits exactly.
             tail = newest_first and page == last_page and page > 1
-            # At this boundary a redundant probe costs the page-one recheck.
-            tight_interior = (
-                newest_first and page == last_page - 1 and page > 2
-                and remaining == chunks_per_page + page - 2 + first_page_reads
+            # A summary can start a fourth quarter or push the old tail
+            # one page back. Reserve a read for every earlier page, including
+            # the cheapest possible recheck of the discovery page.
+            can_quarter = (
+                newest_first and page > 1 and page >= last_page - 1
+                and first_minimum <= remaining - chunks_per_page - (page - 2) <= first_page_reads
             )
-            # Two tail reads plus one per interior page consume 'page' reads.
-            after_halves = remaining - page
-            if tail and after_halves in (first_minimum, first_page_reads):
+            use_quarters = can_quarter and sizing is not None and sizing.quartered_tail == page
+            if use_quarters:
+                used_hint = True
+                items, last = None, last_page
+            elif tail and remaining - page in (first_minimum, first_page_reads):
+                # Skip a full probe if two halves and the recheck fit exactly.
                 split_hints[page] = 50
                 items, last = None, last_page
             elif page == 1 and (first_page is None or not recheck):
                 items, last = first_page, last_page
-            elif tight_interior and sizing is not None and sizing.quartered_tail == page:
-                # A summary can push a measured full tail into the interior.
-                # Fetch all four quarters again instead of probing first.
-                used_hint = True
-                items, last = None, last_page
             elif (
                 newest_first and 1 < page < last_page
                 and remaining == (page - 1) * chunks_per_page + first_page_reads
@@ -755,19 +752,32 @@ class GitHubIssueCommentGateway:
                 if newest_first and (last < page or last > last_page or items == []):
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             if items is None:
+                # A second oversized data page consumes the savings from
+                # skipping a probe. The discovery page is already budgeted.
+                if page > 1:
+                    measured_page = None
                 split_tail = True
                 reserved = page - lowest if newest_first else 0
                 if reserved and lowest == 1:
                     reserved += first_page_reads - 1
+                if use_quarters:
+                    # Start at the fourth quarter, then work backwards.
+                    reserved = remaining - chunks_per_page
                 before_split = remaining
                 items = split(page, page_size, last, reserved)
-                # A half that overflows and needs two quarters also costs
-                # four reads. Measure the split, not the initial size hint.
-                if len(items) == page_size and before_split - remaining == chunks_per_page:
+                # Learn only from actual quarter reads, or a half that
+                # overflowed into two quarters. Narrower splits cannot fit.
+                reads = before_split - remaining
+                hint = split_hints.get(page)
+                quarters = (
+                    hint is not None and hint >= smaller[page_size]
+                    and chunks_per_page - 1 <= reads <= chunks_per_page + 1
+                )
+                if quarters and len(items) >= page_size - smaller[page_size]:
                     if tail:
                         quartered_tail = page
-                    elif tight_interior and sizing is not None:
-                        measured_interior = page
+                    if can_quarter and sizing is not None and reads >= chunks_per_page:
+                        measured_page = page
                 if tail and not items:
                     raise GitHubPublicationError("github_comments_changed", retryable=True)
             comments.extend(reversed(items) if newest_first else items)

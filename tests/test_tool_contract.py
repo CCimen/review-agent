@@ -1703,6 +1703,7 @@ class ToolContractTests(unittest.TestCase):
     def test_plugin_manifest_and_registered_handlers_have_one_owner(self) -> None:
         registry = _FakeRegistry()
         # Registration installs process-wide limits; restore the module default.
+        self.addCleanup(schemas.apply_capacity, capacity.current())
         default = capacity.DEFAULT_RESULT_MAX_CHARS
         self.addCleanup(
             capacity.configure,
@@ -1713,7 +1714,7 @@ class ToolContractTests(unittest.TestCase):
         with patch.object(
             review_agent,
             "_installed_result_max_chars",
-            return_value=160_000,
+            return_value=120_000,
         ), patch.object(hermes_window, "default_budget", return_value=(100_000, 200_000)):
             review_agent.register(registry)
 
@@ -1736,6 +1737,10 @@ class ToolContractTests(unittest.TestCase):
             assert isinstance(schema, dict)
             self.assertEqual(schema["name"], name)
             self.assertTrue(callable(registration["handler"]))
+            if name == "review_agent_pr_diff":
+                limit = schema["parameters"]["properties"]["max_chars"]
+                self.assertEqual(limit["maximum"], 24_000)
+                self.assertNotIn("default", limit)
 
     def test_every_module_the_plugin_loads_by_name_exists(self) -> None:
         # Registration builds these module paths at run time, so neither the

@@ -1,6 +1,5 @@
 import { Code } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
-import { NumberInput } from "@astryxdesign/core/NumberInput";
 import {
   Table,
   TableBody,
@@ -9,8 +8,9 @@ import {
   TableHeaderCell,
   TableRow,
 } from "@astryxdesign/core/Table";
-import type { InputHTMLAttributes } from "react";
+import { IntegerInput } from "./integerInput";
 import { Form } from "./ui";
+import { UnsavedChanges } from "./unsavedChanges";
 // Settings layout adapted from Astryx's Settings Form template.
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 import { Banner } from "@astryxdesign/core/Banner";
@@ -182,6 +182,8 @@ const advancedGroups = [
 type NumericField =
   | (typeof numericFields)[number]
   | (typeof advancedGroups)[number]["fields"][number];
+type SettingsDraft = Omit<Settings, NumericField[0]> &
+  Record<NumericField[0], number | null>;
 type ModelPage = components["schemas"]["ProviderModelPage"];
 
 export function SettingsPage() {
@@ -259,7 +261,8 @@ function SettingsEditor({
   const policyStatus = (revision: number | null) =>
     (revision ?? 0) === data.revision ? "Current at startup" : "Older settings loaded";
   const [original, setOriginal] = useState(data);
-  const [draft, setDraft] = useState<Settings>(data.settings);
+  const [draft, setDraft] = useState<SettingsDraft>(data.settings);
+  const [editingNumber, setEditingNumber] = useState(false);
   const [restoredRevision, setRestoredRevision] = useState<number | null>(null);
   const [before, setBefore] = useState<number | null>(null);
   const models = useQuery({
@@ -313,19 +316,17 @@ function SettingsEditor({
   const conflict = save.error instanceof APIError && save.error.status === 409;
   const dirty = JSON.stringify(draft) !== JSON.stringify(original.settings);
   useEffect(() => {
-    if (dirty || pending || data.revision <= original.revision) return;
+    // A partial number can equal the original value while the user is still typing.
+    if (editingNumber || dirty || pending || data.revision <= original.revision) return;
     apply(data);
     save.reset();
     refresh.reset();
-  }, [data, original.revision, dirty, pending, save.reset, refresh.reset]);
+  }, [data, original.revision, editingNumber, dirty, pending, save.reset, refresh.reset]);
   function numericInputs(fields: readonly NumericField[]) {
     return fields.map(([key, label, hint]) => (
       <VStack gap={2} key={key}>
-        <NumberInput
-          isIntegerOnly
+        <IntegerInput
           label={label}
-          id={`setting-${key}`}
-          isRequired={true}
           min={
             key === "publish_max_bytes" ? 1000 : key === "job_priority" ? 0 : 1
           }
@@ -338,18 +339,18 @@ function SettingsEditor({
                   ? 2147483647
                   : undefined
           }
-          step={1}
+          onFocus={() => setEditingNumber(true)}
+          onBlur={() => setEditingNumber(false)}
           value={draft[key]}
           onChange={(value) => setDraft({ ...draft, [key]: value })}
           description={hint}
-          {...({
-            required: true,
-          } satisfies InputHTMLAttributes<HTMLInputElement>)}
         />
       </VStack>
     ));
   }
-  const canSave = dirty && !!draft.model.trim() && !pending && !conflict;
+  const canSave =
+    dirty && !!draft.model.trim() && !Object.values(draft).includes(null) &&
+    !pending && !conflict;
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSave) return;
@@ -358,6 +359,9 @@ function SettingsEditor({
   }
   return (
     <>
+      {dirty && (
+        <UnsavedChanges title="Discard changes to review settings?" pending={save.isPending} />
+      )}
       <Form onSubmit={submit}>
         <VStack gap={6}>
           <HStack justify="between" align="center" gap={3} wrap="wrap">

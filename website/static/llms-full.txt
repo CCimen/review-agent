@@ -4656,10 +4656,13 @@ the code context has changed, request a fresh review and use its F reference.
 | `feedback missed` | Records a concrete missed issue. | Shows gaps in coverage, tools, or review rules. |
 
 Every suppressing decision expires, whether it is a false positive, an
-intentional decision, an accepted risk, or a duplicate. A decision made with a
-comment or on the console's finding page expires after 180 days. The CLI
-(`--expires-days`) and the console API (`expires_days`) accept 1 to 3,650 days
-and use 180 when none is given. A later review suppresses the finding only
+intentional decision, an accepted risk, or a duplicate. Decisions made by
+comment expire after 180 days. On the console's finding page, **Valid for (days)**
+accepts 1 to 3,650 days and defaults to 180. The decision history shows the saved
+expiry date. The CLI (`--expires-days`) and console API (`expires_days`) use the
+same range and default.
+
+A later review suppresses the finding only
 while the decision has not expired, the stored code-context hash still
 matches, and, for an intentional decision, the current base still has the same
 accepted ADR metadata. After expiry the finding is evaluated again even if the

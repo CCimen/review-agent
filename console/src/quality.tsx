@@ -16,6 +16,7 @@ import {
 } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import {
   useMutation,
   useQuery,
@@ -25,6 +26,7 @@ import type { FormEvent, InputHTMLAttributes } from "react";
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { APIError, read, write } from "./api";
+import { IntegerInput } from "./integerInput";
 import { ReviewPurposeFilter, selectedReviewPurpose } from "./reviewPurpose";
 import type { components } from "./api.generated";
 import { ScopedLink as Link, useScope } from "./scope";
@@ -33,6 +35,7 @@ import {
   Form,
   Freshness,
   Period,
+  Saved,
   Stat,
   number,
   time,
@@ -556,6 +559,7 @@ const decisions: FindingDecisionRequest["decision"][] = [
 
 export function FindingPage() {
   const scope = useScope();
+  const size = useMediaQuery("(pointer: coarse)") ? "lg" : "md";
   const { fingerprint = "" } = useParams();
   const [params] = useSearchParams();
   const repository = params.get("repository") ?? "";
@@ -595,7 +599,10 @@ export function FindingPage() {
   const [decision, setDecision] =
     useState<FindingDecisionRequest["decision"]>("false_positive");
   const [adr, setAdr] = useState("");
+  const [expiresDays, setExpiresDays] = useState<number | null>(180);
+  const suppresses = decision !== "resolved" && decision !== "reopen";
   const mutation = useMutation({
+    networkMode: "always",
     mutationFn: () =>
       write<OperatorDecisionResult>(
         scope.path(
@@ -608,6 +615,7 @@ export function FindingPage() {
           decision,
           reason: `Finding marked ${decision.replaceAll("_", " ")}`,
           adr_id: decision === "intentional_by_design" ? adr : "",
+          ...(suppresses && { expires_days: expiresDays }),
         } satisfies FindingDecisionRequest,
       ),
     onSuccess: () => {
@@ -617,6 +625,7 @@ export function FindingPage() {
       });
     },
   });
+  const validExpiry = !suppresses || expiresDays !== null;
   useEffect(() => {
     document.title = query.data
       ? `Review Agent · ${query.data.finding.title}`
@@ -669,9 +678,12 @@ export function FindingPage() {
                       key={item.id}
                       defaultIsOpen={false}
                       trigger={
-                        <HStack gap={3} wrap="wrap" vAlign="center">
-                          {item.decision} · {time(item.created_at)}
-                        </HStack>
+                        <VStack gap={1}>
+                          <Text>{item.decision.replaceAll("_", " ")} · {time(item.created_at)}</Text>
+                          {item.expires_at && (
+                            <Text type="supporting">Expiry · {time(item.expires_at)}</Text>
+                          )}
+                        </VStack>
                       }
                     >
                       <VStack gap={4}>
@@ -710,36 +722,54 @@ export function FindingPage() {
                   <Form
                     onSubmit={(event) => {
                       event.preventDefault();
-                      mutation.mutate();
+                      if (validExpiry && !mutation.isPending) mutation.mutate();
                     }}
                   >
                     <Selector
-                      label={"Decision"}
-                      options={[
-                        decisions.filter((value) => purpose !== "documentation" || value !== "intentional_by_design").map((value) => ({
-                          value: String(value),
-                          label: value.replaceAll("_", " "),
-                        })),
-                      ]
-                        .flat()
-                        .filter((option) => option != null)}
+                      label="Decision"
+                      size={size}
+                      presentation="adaptive"
+                      isDisabled={mutation.isPending}
+                      options={decisions
+                        .filter((value) => purpose !== "documentation" || value !== "intentional_by_design")
+                        .map((value) => ({ value, label: value.replaceAll("_", " ") }))}
                       value={decision}
-                      onChange={(value) =>
-                        setDecision(value as typeof decision)
-                      }
+                      onChange={(value) => {
+                        mutation.reset();
+                        setDecision(value as typeof decision);
+                      }}
                     />
                     {decision === "intentional_by_design" ? (
                       <TextInput
-                        label={"Accepted ADR id"}
-                        isRequired={true}
+                        label="Accepted ADR id"
+                        size={size}
+                        isRequired
+                        isReadOnly={mutation.isPending}
                         value={adr}
-                        onChange={(value) => setAdr(value)}
+                        onChange={(value) => {
+                          mutation.reset();
+                          setAdr(value);
+                        }}
                         {...({
                           required: true,
                           maxLength: 80,
                         } satisfies InputHTMLAttributes<HTMLInputElement>)}
                       />
                     ) : null}
+                    {suppresses && (
+                      <IntegerInput
+                        label="Valid for (days)"
+                        size={size}
+                        description="Enter 1 to 3,650 whole days. If the code changes, the finding can return sooner."
+                        max={3650}
+                        isReadOnly={mutation.isPending}
+                        value={expiresDays}
+                        onChange={(value) => {
+                          mutation.reset();
+                          setExpiresDays(value);
+                        }}
+                      />
+                    )}
 
                     <Text
                       as="p"
@@ -752,7 +782,7 @@ export function FindingPage() {
                       {purpose === "code" ? " Intentional decisions must match its accepted ADR snapshot and path." : " Documentation findings do not support intentional-by-design decisions."}
                     </Text>
                     {mutation.error ? (
-                      <Text as="p">
+                      <Text as="p" role="alert">
                         {mutation.error instanceof APIError
                           ? mutation.error.message
                           : "Decision failed."}
@@ -760,11 +790,15 @@ export function FindingPage() {
                     ) : null}
                     <HStack gap={3} wrap="wrap" align="center">
                       <Button
-                        label={"Confirm decision"}
+                        label="Confirm decision"
+                        size={size}
                         variant="primary"
-                        isDisabled={mutation.isPending}
+                        isDisabled={!validExpiry}
+                        isLoading={mutation.isPending}
+                        tooltip={mutation.isPending ? "Recording decision…" : undefined}
                         type="submit"
                       />
+                      {mutation.isSuccess && <Saved>Decision recorded.</Saved>}
                     </HStack>
                   </Form>
                 ) : null}

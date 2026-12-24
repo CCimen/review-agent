@@ -34,8 +34,8 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { TeamPage } from "./api";
 import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
+import { IntegerInput, maxJobs } from "./integerInput";
 import {
-  JobLimitInput,
   ModelField,
   defaultProvider,
   effortOptions,
@@ -46,6 +46,7 @@ import { ConnectionQuota } from "./modelQuota";
 import { routeIdKey, ScopedLink as Link, useScope } from "./scope";
 import { ConfirmAction } from "./teams";
 import { Copy, Empty, Form, Freshness, time } from "./ui";
+import { UnsavedChanges } from "./unsavedChanges";
 
 type Connection = components["schemas"]["ModelConnection"];
 type ConnectionPage = components["schemas"]["ConnectionPage"];
@@ -310,6 +311,9 @@ function ConnectionEditor({
         });
       }}
     >
+      {connection && dirty && (
+        <UnsavedChanges title="Discard connection changes?" pending={save.isPending} />
+      )}
       <TextInput
         ref={nameInput}
         size={size}
@@ -324,7 +328,8 @@ function ConnectionEditor({
         } satisfies InputHTMLAttributes<HTMLInputElement>)}
       />
 
-      <JobLimitInput
+      <IntegerInput
+        max={maxJobs}
         size={size}
         isDisabled={save.isPending}
         label="Maximum concurrent jobs"

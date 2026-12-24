@@ -1,4 +1,3 @@
-import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { VStack } from "@astryxdesign/core/Layout";
 import { Text } from "@astryxdesign/core/Text";
 import { Typeahead, TypeaheadItem } from "@astryxdesign/core/Typeahead";
@@ -121,8 +120,6 @@ export function ModelField({
   state: ModelListState;
   isDisabled?: boolean;
 }) {
-  // A full-height menu can cover the input when a phone keyboard is open.
-  const compact = useMediaQuery("(max-width: 600px), (max-height: 680px)");
   const models = useMemo(
     () => [
       ...new Set(
@@ -150,7 +147,7 @@ export function ModelField({
         onChange={(selected) => onChange(selected?.id ?? "")}
         hasEntriesOnFocus={true}
         debounceMs={0}
-        maxMenuItems={compact ? 3 : MENU_ITEMS}
+        maxMenuItems={MENU_ITEMS}
         renderItem={modelOption}
         placeholder="Search or enter a model"
         emptySearchResultsText="Enter the exact model name."

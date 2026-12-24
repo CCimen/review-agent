@@ -371,7 +371,6 @@ class PostgreSQLCoverageTests(unittest.TestCase):
         from tests.test_review_part_tools import finding
 
         run_id, pull, source = self.run_reaching(ReviewPhase.COLLECTING_DIFF, file_count=3001)
-        pull["changed_files"] = 0  # The gateway normalizes a missing count to zero.
         with (
             patch.object(source_tools, "gateway_source_session", return_value=source),
             patch.object(source_tools, "postgres_runtime", return_value=self.runtime),
@@ -379,11 +378,17 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             patch.object(finding_tools, "postgres_runtime", return_value=self.runtime),
             patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
         ):
-            diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
             payload = {"run_id": run_id, "findings": [finding(path="src/3000.py")]}
-            record = finding_tools.record_review_findings.__wrapped__(payload)
-            for result in (diff, record):
-                self.assertTrue(json.loads(result).get("retryable"), result)
+            for count in (None, 0):
+                with self.subTest(changed_files=count):
+                    if count is None:
+                        del pull["changed_files"]
+                    else:
+                        pull["changed_files"] = count
+                    diff = source_tools.pr_diff.__wrapped__({"run_id": run_id, "path": "src/3000.py"})
+                    record = finding_tools.record_review_findings.__wrapped__(payload)
+                    for result in (diff, record):
+                        self.assertTrue(json.loads(result).get("retryable"), result)
 
             # A matching count lets the same finding use the Git blob beyond the REST ceiling.
             pull.update(changed_files=3001, additions=0, deletions=0)

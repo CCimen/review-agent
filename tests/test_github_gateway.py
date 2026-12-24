@@ -1422,21 +1422,18 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         opener = Mock()
         opener.open.return_value = _Response(b"")
         client = ReviewGitHubGatewayClient("http://review-github-gateway:8646", opener=opener)
+        identity = dict(run_id=51, job_id=61, lease_generation=7)
         for failure in (ConnectionResetError(), TimeoutError(), IncompleteRead(b"short")):
             opener.open.side_effect = failure
-            with self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"):
-                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
+            for read in (client.get_review_pull, client.get_large_review_diff):
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"):
+                    read(**identity)
             opener.open.side_effect = None
-            with (
-                patch.object(_Response, "read", side_effect=failure),
-                self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"),
-            ):
-                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
-        with (
-            patch.object(_Response, "read", side_effect=TimeoutError()),
-            self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"),
-        ):
-            client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
+            with patch.object(_Response, "read", side_effect=failure):
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "large_diff_interrupted"):
+                    client.get_large_review_diff(**identity)
+                with self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"):
+                    client.get_review_pull(**identity)
 
         # A broken error body must never authorize the Git-specific REST fallback.
         for status, error in ((409, GitHubGatewayRejected), (503, GitHubGatewayRetryable)):
@@ -1445,8 +1442,21 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             opener.open.side_effect = urllib.error.HTTPError(
                 "http://review-github-gateway:8646", status, "", email.message.Message(), body
             )
-            with self.assertRaisesRegex(error, "github_gateway_invalid_response"):
-                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
+            for read in (client.get_review_pull, client.get_large_review_diff):
+                with self.assertRaisesRegex(error, "github_gateway_invalid_response"):
+                    read(**identity)
+
+    def test_pull_retries_undecodable_bodies_but_rejects_protocol_errors(self) -> None:
+        opener = Mock()
+        client = ReviewGitHubGatewayClient("http://review-github-gateway:8646", opener=opener)
+        for body in (b"", b'{"kind":', b'{"kind":"\xc3'):
+            opener.open.return_value = _Response(body)
+            with self.assertRaisesRegex(GitHubGatewayRetryable, "github_gateway_unavailable"):
+                client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
+        for body in (b"{}", b" " * 65_537):
+            opener.open.return_value = _Response(body)
+            with self.assertRaises(GitHubGatewayProtocolError):
+                client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
 
     def test_cached_file_reads_still_check_authority_and_tokens(self) -> None:
         github = Mock()

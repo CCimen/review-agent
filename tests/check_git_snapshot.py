@@ -145,6 +145,7 @@ def check(root: Path) -> None:
     # The child has no test-URL option. Redirect only this fixture URL, with
     # TLS verification against the disposable server certificate.
     wrapper = root / "git"
+    interrupt = root / "interrupt-fetch"
     wrapper.write_text(
         # Save diagnostics only in this offline fixture. Preserve stderr so
         # the gateway still rejects Git warnings such as skipped renames.
@@ -153,6 +154,9 @@ def check(root: Path) -> None:
         # both discovery and upload-pack, including the later blob fetches.
         'if [ "$GIT_ALLOW_PROTOCOL" = https ]; then\n'
         '  [ "$GIT_CONFIG_KEY_0" = "http.https://github.com/.extraHeader" ] || exit 1\n'
+        '  case " $* " in\n'
+        f'    *" fetch "*) if [ -f "{interrupt}" ]; then rm "{interrupt}"; exit 1; fi ;;\n'
+        '  esac\n'
         f'  export GIT_CONFIG_KEY_0="http.{url}.extraHeader"\n'
         'fi\n'
         f'"{git}" -c "http.sslCAInfo={root}/localhost.crt" '
@@ -163,10 +167,18 @@ def check(root: Path) -> None:
     os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
     scratch = Path(tempfile.gettempdir())
     before = set(scratch.glob("review-git-*"))
-    start = time.monotonic()
     # Account for a full 4 MiB file cache and 12 MiB of comparisons.
     retained = bytearray(16 * 1024**2)
     try:
+        interrupt.touch()
+        try:
+            client.request_large_diff("test/repo", base, head)
+        except OSError:
+            assert not interrupt.exists(), "Git failed before the first fetch"
+        else:
+            raise AssertionError("Expected an interrupted Git fetch")
+
+        start = time.monotonic()
         packed = client.request_large_diff("test/repo", base, head)
         elapsed = time.monotonic() - start
         for limit in ("blob", "aggregate", "pack"):

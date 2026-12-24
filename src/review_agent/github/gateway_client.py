@@ -302,16 +302,13 @@ class ReviewGitHubGatewayClient:
     def get_large_review_diff(
         self, *, run_id: int, job_id: int, lease_generation: int,
     ) -> bytes:
-        try:
-            return self._request_bytes(
-                "POST", READ_REVIEW_SOURCE_PATH,
-                {"operation": "large_diff", "run_id": run_id, "job_id": job_id,
-                 "lease_generation": lease_generation},
-                headers={"Content-Type": "application/json", "Accept": "application/gzip"},
-                max_response_bytes=git_snapshot.MAX_COMPRESSED,
-            )
-        except (OSError, IncompleteRead) as exc:
-            raise GitHubGatewayRetryable("github_gateway_unavailable") from exc
+        return self._request_bytes(
+            "POST", READ_REVIEW_SOURCE_PATH,
+            {"operation": "large_diff", "run_id": run_id, "job_id": job_id,
+             "lease_generation": lease_generation},
+            headers={"Content-Type": "application/json", "Accept": "application/gzip"},
+            max_response_bytes=git_snapshot.MAX_COMPRESSED,
+        )
 
     def get_changed_files_page(
         self,
@@ -501,6 +498,9 @@ class ReviewGitHubGatewayClient:
         try:
             decoded = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            # A bounded source read can return a short body without an exception.
+            if path == READ_REVIEW_SOURCE_PATH:
+                raise GitHubGatewayRetryable("github_gateway_unavailable") from exc
             raise GitHubGatewayProtocolError("gateway returned invalid JSON") from exc
         if not isinstance(decoded, dict):
             raise GitHubGatewayProtocolError("gateway response must be an object")
@@ -543,7 +543,7 @@ class ReviewGitHubGatewayClient:
             status = exc.code
             try:
                 raw = exc.read(_MAX_RESPONSE_BYTES + 1)
-            except (ConnectionError, IncompleteRead, TimeoutError):
+            except (OSError, IncompleteRead):
                 # Preserve the HTTP rejection or retry even if its reason was lost.
                 raw = b""
             finally:
@@ -556,7 +556,9 @@ class ReviewGitHubGatewayClient:
             raise GitHubGatewayProtocolError(
                 f"gateway returned unexpected HTTP status {status}"
             ) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (OSError, IncompleteRead) as exc:
+            if path != READ_REVIEW_SOURCE_PATH and not isinstance(exc, (urllib.error.URLError, TimeoutError)):
+                raise
             raise GitHubGatewayRetryable("github_gateway_unavailable") from exc
         if len(raw) > max_response_bytes:
             raise GitHubGatewayProtocolError("gateway response exceeded its bound")

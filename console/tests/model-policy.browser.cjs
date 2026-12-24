@@ -1552,10 +1552,10 @@ async function verify(browser, width) {
 
   // Returning to all teams can reuse the list but not its superseded role.
   await page.route("**/api/teams/1", r => r.fulfill({ json: demoted }));
-  const newer = page.waitForResponse("**/api/teams/1");
   await click(teamLink);
-  await (await newer).finished();
   await page.waitForURL("/teams/1?team_id=1");
+  // Going Back before the detail renders can cancel the read after HTTP completion.
+  await page.getByRole("heading", { name: demoted.name, level: 1, exact: true }).waitFor();
   await page.goBack();
   await accessRow.getByText(/Viewer/).waitFor();
 

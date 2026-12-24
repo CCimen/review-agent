@@ -5,9 +5,10 @@ import { Grid } from "@astryxdesign/core/Grid";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { read } from "./api";
+import { useScope } from "./scope";
 import {
   changes, disableDocumentation, fieldLabels,
   type Page, type Revision, type SettingsDraft,
@@ -67,7 +68,14 @@ function newerSettings(known: Page, candidate: Page) {
   return known;
 }
 
+export function useSettingsKey() {
+  const { current } = useScope();
+  return ["deployment-settings", current.id, current.access_revision] as const;
+}
+
 export function useSettingsHistory(first: Page) {
+  const client = useQueryClient();
+  const queryKey = useSettingsKey();
   const [before, setBefore] = useState<number | null>(null);
   const older = useQuery({
     enabled: before !== null,
@@ -75,14 +83,18 @@ export function useSettingsHistory(first: Page) {
     refetchOnReconnect: true,
     refetchInterval: false,
     refetchOnWindowFocus: false,
-    queryKey: ["deployment-settings", before],
+    queryKey: [...queryKey, before],
     queryFn: ({ signal }) =>
       read<Page>(`/api/settings?before_id=${before}`, signal),
   });
   // The cursor applies only to history rows. Every page includes the live settings.
-  // Remember the newest snapshot even after leaving the page that supplied it.
+  // Returning to General can remount the editor while the first page is still cached.
   const history = before === null ? first : older.data;
-  const [newest, setNewest] = useState(first);
+  const [newest, setNewest] = useState(() =>
+    client.getQueriesData<Page>({ queryKey }).reduce(
+      (known, [, page]) => page ? newerSettings(known, page) : known, first,
+    ),
+  );
   const current = newerSettings(newest, first);
   const latest = history && history !== first ? newerSettings(current, history) : current;
   if (latest !== newest) setNewest(latest);

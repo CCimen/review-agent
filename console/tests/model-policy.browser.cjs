@@ -566,6 +566,15 @@ async function verify(browser, width) {
           next_before_id: null } });
       }, { times: 1 });
       await click(btn("Older"));
+      // Remount General while the first page still has the previous limit cached.
+      await btn("Compare revision 1").waitFor();
+      await click(users);
+      await page.getByRole("heading", { name: "Users & roles" }).waitFor();
+      await click(page.getByRole("link", { name: "General", exact: true }));
+      await click(compare);
+      await comparison.getByText("240", { exact: true }).waitFor();
+      await click(btn("Cancel"));
+      await click(btn("Older"));
       await click(btn("Compare revision 1"));
       const older = page.getByRole("dialog", { name: "Compare revision 1" });
       await older.getByText("240", { exact: true }).waitFor();
@@ -586,6 +595,10 @@ async function verify(browser, width) {
       await comparison.getByText("120", { exact: true }).waitFor();
       settingsPage.settings.active_job_limit = 260;
       settingsPage.revision++;
+      settingsPage.startup_loads = Array.from({ length: 50 }, (_, index) => ({
+        service: "worker", hostname: "worker-" + index, revision: 6,
+        loaded_at: new Date(Date.now() - (index + 1) * 1000).toISOString(),
+      }));
       refreshSettings.resolve();
       await comparison.getByRole("alert").waitFor();
       assert(await btn("Replace draft").isDisabled());
@@ -593,11 +606,11 @@ async function verify(browser, width) {
       await click(compare);
       for (const value of ["260", "350"]) await comparison.getByText(value, { exact: true }).waitFor();
       await click(btn("Cancel"));
-      // A service can restart without changing the saved settings.
+      // A restart replaces the oldest of 50 observations without changing the revision.
       settingsPage.startup_loads = [{
         service: "worker", hostname: "restarted", revision: settingsPage.revision,
         loaded_at: new Date().toISOString(),
-      }];
+      }, ...settingsPage.startup_loads.slice(0, 49)];
       await click(btn("Older"));
       const restart = page.getByText("Current at startup", { exact: false });
       await restart.waitFor();

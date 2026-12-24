@@ -40,13 +40,13 @@ import {
   advancedGroups, changes, disableDocumentation, numericFields,
   type NumericField, type Page, type Revision, type Settings, type SettingsDraft,
 } from "./settingsFields";
-import { SettingsChanges, SettingsHistory, useSettingsHistory } from "./settingsHistory";
+import { SettingsChanges, SettingsHistory, useSettingsHistory, useSettingsKey } from "./settingsHistory";
 
 type ModelPage = components["schemas"]["ProviderModelPage"];
 
 export function SettingsPage() {
   const query = useQuery({
-    queryKey: ["deployment-settings"],
+    queryKey: useSettingsKey(),
     networkMode: "always",
     refetchOnReconnect: true,
     refetchInterval: false,

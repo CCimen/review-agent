@@ -1491,6 +1491,7 @@ async function verify(browser, width) {
   try {
     for (const width of [390, 1440]) await require("./run-controls.browser.cjs")(browser, dist, width);
     for (const width of [390, 1440]) await verify(browser, width);
+    for (const width of [390, 1440]) await require("./ownership.browser.cjs")(browser, dist, width);
   } finally {
     await browser.close();
   }

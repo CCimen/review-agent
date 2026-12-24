@@ -70,6 +70,7 @@ class TeamDocumentationPolicy:
 @dataclass(frozen=True, slots=True)
 class OwnershipDocumentationPreview:
     repository_id: int
+    repository: str
     previous_team_id: int | None
     destination_team_id: int | None
     destination_team_name: str | None
@@ -184,19 +185,22 @@ def repository_policy(
 ) -> RepositoryDocumentationPolicy:
     from dataclasses import replace
 
+    # Registry renames can commit between statements. Authorize the stable ID.
     row = connection.execute(
-        sql.SQL("SELECT full_name FROM {} repository WHERE id = %s").format(
-            team_access.repository_source(scope)
+        sql.SQL("SELECT {can_manage} FROM {repositories} repository WHERE repository.id = %s").format(
+            can_manage=team_access.maintainer_predicate(scope, sql.SQL("repository.id")),
+            repositories=team_access.repository_source(scope),
         ),
         (repository_id,),
     ).fetchone()
     if row is None:
         raise ResourceNotFound()
-    team_access.require_repository(connection, scope, str(row[0]), maintain=maintain)
+    if maintain and not row[0]:
+        raise team_access.AccessDenied("Team maintainer access required")
     snapshot = documentation_configuration.latest(connection, repository_id)
     return replace(
         resolve(connection, repository_id=repository_id),
-        can_manage=team_access.can_maintain(connection, scope, str(row[0])),
+        can_manage=row[0],
         configuration=snapshot.state if snapshot is not None else "not_checked",
         configuration_detail=snapshot,
     )
@@ -420,6 +424,7 @@ def ownership_preview(
     default_route = (1, None, None, None, None)
     return OwnershipDocumentationPreview(
         repository_id=repository_id,
+        repository=before.repository,
         previous_team_id=before.team_id,
         destination_team_id=destination_team_id,
         destination_team_name=target_name,
@@ -446,7 +451,12 @@ def ownership_preview(
             else default_route
         ),
         revision=_revision(
-            before.revision, destination_team_id, target_revision, accounts
+            before.revision,
+            before.repository,
+            destination_team_id,
+            target_name,
+            target_revision,
+            accounts,
         ),
     )
 

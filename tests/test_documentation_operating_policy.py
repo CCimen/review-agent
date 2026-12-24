@@ -249,6 +249,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             self.assertEqual(response.status_code, status, response.text)
         self.fixture.login("maintainer@example.com")
         self.save_team("manual")
+        self.assertTrue(self.save_repository(repository_id, "manual")["can_manage"])
         self.assertEqual(
             self.client.get(
                 f"/api/repositories/{self.repositories[2]}/documentation"
@@ -272,9 +273,74 @@ class DocumentationPolicyAPITests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404, response.text)
 
-    def test_waiting_former_maintainer_write_observes_committed_transfer(self) -> None:
-        from concurrent.futures import ThreadPoolExecutor, TimeoutError
-        from threading import Event
+    def wait_for_blocked_calls(self, connection, count: int) -> None:
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if connection.execute(
+                "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted "
+                "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            ).fetchone()[0] == count:
+                return
+            time.sleep(0.02)
+        self.fail(f"Expected {count} calls waiting for this transaction")
+
+    def test_ownership_preview_follows_a_rename_after_the_scoped_lookup(self) -> None:
+        repository_id = self.repositories[0]
+        execute = psycopg.Connection.execute
+        renamed_id = None
+
+        def rename_after_lookup(connection, query, params=None, **kwargs):
+            nonlocal renamed_id
+            cursor = execute(connection, query, params, **kwargs)
+            if (
+                renamed_id is None
+                and params == (repository_id,)
+                and isinstance(query, psycopg.sql.Composable)
+            ):
+                with psycopg.connect(DSN) as writer, writer.transaction():
+                    renamed_id = registry.ensure_repository(
+                        writer,
+                        registry.RepositoryDefinition(
+                            provider="github",
+                            provider_repository_id=930,
+                            full_name="example/new",
+                        ),
+                    ).id
+            return cursor
+
+        with patch.object(psycopg.Connection, "execute", rename_after_lookup):
+            response = self.client.get(
+                f"/api/repository-ownership/{repository_id}/preview",
+                params={"destination_team_id": self.other},
+            )
+        self.assertEqual(renamed_id, repository_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        self.assertEqual(preview["repository_id"], repository_id)
+        self.assertEqual(preview["repository"], "example/new")
+        self.assertEqual(preview["previous_team_id"], self.team)
+
+    def test_ownership_preview_recovers_after_access_lock_timeout(self) -> None:
+        from review_agent.postgres import team_access
+
+        url = f"/api/repository-ownership/{self.repositories[0]}/preview"
+        params = {"destination_team_id": self.other}
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            team_access.lock_access_change(connection)
+            response = self.client.get(url, params=params)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(
+                response.json(),
+                {"detail": "Review data is temporarily unavailable. Retry shortly."},
+            )
+        response = self.client.get(url, params=params)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["previous_team_id"], self.team)
+
+    def test_waiting_preview_and_former_maintainer_observe_committed_transfer(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
         from uuid import UUID
         from review_agent.console import application as console_application
         from review_agent.postgres import repository_requests, team_access
@@ -298,10 +364,8 @@ class DocumentationPolicyAPITests(unittest.TestCase):
         runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
         runtime.open()
         self.addCleanup(runtime.close)
-        entered = Event()
 
         def save():
-            entered.set()
             return console_application.save_repository_documentation_policy(
                 runtime,
                 access=team_access.AccessRequest(UUID(user["id"])),
@@ -310,7 +374,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 expected_revision=revision,
             )
 
-        with ThreadPoolExecutor(max_workers=1) as executor:
+        with ThreadPoolExecutor(max_workers=2) as executor:
             with psycopg.connect(DSN) as connection, connection.transaction():
                 team_access.lock_access_change(connection)
                 owner_id = connection.execute(
@@ -319,10 +383,6 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 owner = team_access.resolve_scope(
                     connection, team_access.AccessRequest(owner_id)
                 )
-                pending = executor.submit(save)
-                self.assertTrue(entered.wait(2))
-                with self.assertRaises(TimeoutError):
-                    pending.result(timeout=0.05)
                 repository_requests.assign(
                     connection,
                     owner,
@@ -331,8 +391,72 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                     expected_team_id=self.team,
                     reason="Transfer",
                 )
+                pending = executor.submit(save)
+                preview = executor.submit(
+                    self.client.get,
+                    f"/api/repository-ownership/{repository_id}/preview",
+                    params={"destination_team_id": self.other},
+                )
+                self.wait_for_blocked_calls(connection, 2)
+            response = preview.result(timeout=3)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["previous_team_id"], self.other)
             with self.assertRaises(team_access.ResourceNotFound):
                 pending.result(timeout=3)
+
+    def test_assignment_requires_a_fresh_preview_after_either_name_changes(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        repository_id = self.repositories[2]
+        url = f"/api/repository-ownership/{repository_id}"
+
+        def preview():
+            return self.client.get(
+                url + "/preview", params={"destination_team_id": self.other}
+            ).json()
+
+        def assign(revision: str):
+            return self.client.put(
+                url,
+                json={
+                    "team_id": self.other,
+                    "expected_team_id": None,
+                    "expected_documentation_revision": revision,
+                    "reason": "Assign",
+                },
+            )
+
+        original = preview()
+        # Release the rename lock before joining the worker, even on failure.
+        executor = self.enterContext(ThreadPoolExecutor(max_workers=1))
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            registry.ensure_repository(
+                connection,
+                registry.RepositoryDefinition(
+                    provider="github", provider_repository_id=932, full_name="example/new"
+                ),
+            )
+            pending = executor.submit(assign, original["revision"])
+            self.wait_for_blocked_calls(connection, 1)
+        response = pending.result(timeout=5)
+        self.assertEqual(response.status_code, 409, response.text)
+        renamed = preview()
+        self.assertIsNone(renamed["previous_team_id"])
+        self.assertEqual(renamed["repository"], "example/new")
+        team_url = f"/api/teams/{self.other}"
+        response = self.client.patch(
+            team_url,
+            json={
+                "name": "Billing",
+                "expected_revision": self.client.get(team_url).json()["revision"],
+                "reason": "Rename team",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(assign(renamed["revision"]).status_code, 409)
+        current = preview()
+        self.assertEqual(current["destination_team_name"], "Billing")
+        self.assertEqual(assign(current["revision"]).status_code, 204)
 
     def test_material_ownership_change_requires_current_mode_preview(self) -> None:
         repository_id = self.repositories[0]

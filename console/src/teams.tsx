@@ -24,7 +24,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type {
   RepositoryRequestPage,
@@ -36,7 +36,15 @@ import type {
 import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { AuditLog } from "./audit";
-import { ApprovalDocumentationSummary, OwnershipDocumentationAction, TeamDocumentationSection } from "./documentation";
+import {
+  ApprovalDocumentationSummary,
+  OwnershipDocumentationAction,
+  OwnershipReceipt,
+  RecheckMove,
+  TeamDocumentationSection,
+  usePendingOwnershipIds,
+  type useInterruptedMoves,
+} from "./documentation";
 import {
   isAdmin,
   ScopedLink as Link,
@@ -51,10 +59,12 @@ import { Empty, Form, Freshness, time, useLiveSearch } from "./ui";
 
 type TeamRole = components["schemas"]["TeamRole"];
 
-function useTeamRefresh() {
+function useTeamRefresh(resetKey?: readonly unknown[]) {
   const client = useQueryClient();
-  return () =>
-    Promise.all(
+  return () => {
+    // Invalidation alone can reuse an initial read started before the write.
+    if (resetKey) void client.resetQueries({ queryKey: resetKey });
+    return Promise.all(
       [
         "access",
         "teams",
@@ -68,6 +78,7 @@ function useTeamRefresh() {
         "overview",
       ].map((name) => client.invalidateQueries({ queryKey: [name] })),
     );
+  };
 }
 
 export function ConfirmAction({
@@ -76,6 +87,7 @@ export function ConfirmAction({
   body,
   description,
   done,
+  resetKey,
   method = "POST",
   danger = false,
   width,
@@ -94,6 +106,7 @@ export function ConfirmAction({
   body?: Record<string, unknown>;
   description: string;
   done?: () => void;
+  resetKey?: readonly unknown[];
   method?: "POST" | "PUT";
   danger?: boolean;
   /** Set when the trigger shares a column with another button, so the two
@@ -113,7 +126,7 @@ export function ConfirmAction({
   onError?: (error: Error) => void;
   recovery?: string;
 }) {
-  const refresh = useTeamRefresh();
+  const refresh = useTeamRefresh(resetKey);
   const [open, setVisible] = useState(false);
   function setOpen(value: boolean) {
     setVisible(value);
@@ -124,7 +137,11 @@ export function ConfirmAction({
     // Never replay a confirmation when a connection or session returns.
     networkMode: "always",
     retry: false,
-    onError,
+    onError: (error) => {
+      // A repository removal may have committed even if the reply was lost.
+      if (resetKey && isTemporaryFailure(error)) void refresh();
+      onError?.(error);
+    },
     mutationFn: () =>
       write(
         path,
@@ -439,7 +456,19 @@ function TeamEditor({
   );
 }
 
-export function TeamsPage() {
+type MoveTracker = ReturnType<typeof useInterruptedMoves>;
+
+function usePageMoves(tracker: MoveTracker, tab?: string) {
+  // A role can load and disappear again, restoring the original scope key
+  // without restoring the form that submitted the transfer.
+  // Changing tabs also unmounts the form. Recheck on return to the same team.
+  const view = useMemo(() => Symbol(tab), [tab]);
+  return tracker?.(view);
+}
+
+export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
+  const interruptedMoves = usePageMoves(tracker);
+  const recheck = interruptedMoves?.rechecks[0];
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const search = params.get("search") ?? "";
@@ -448,46 +477,29 @@ export function TeamsPage() {
   const requestedRepository = params.get("assign_repository") ?? "";
   const assignRepository =
     isAdmin(scope.current.role) &&
-    /^[1-9]\d{0,18}$/.test(requestedRepository)
-      ? requestedRepository
+    /^[1-9]\d{0,18}$/.test(requestedRepository) &&
+    Number.isSafeInteger(Number(requestedRepository))
+      ? Number(requestedRepository)
       : null;
-  const repositoryName =
-    params.get("repository_name") ?? `Repository #${assignRepository}`;
-  // Confirming an assignment cleared the mode and left the page looking as
-  // it did before, with a count in the table as the only evidence it worked.
-  const [assigned, setAssigned] = useState<{
-    repository: string;
-    team: string;
-  } | null>(null);
-  function clearAssignment() {
+  const [assigned, setAssigned] = useState<{ message: string; repositoryId: number } | null>(null);
+  const [selection, setSelection] = useState<{ repo: number; team: number } | null>(null);
+  const targetTeam = selection?.repo === assignRepository ? selection.team : null;
+  const pending = usePendingOwnershipIds();
+  const assigning = assignRepository !== null && pending.has(assignRepository);
+  function clearAssignment(confirmed = false) {
+    setSelection(null);
     const next = new URLSearchParams(params);
     next.delete("assign_repository");
     next.delete("repository_name");
-    setParams(next);
+    setParams(next, {
+      replace: confirmed,
+      state: confirmed ? { assignedRepository: assignRepository } : null,
+    });
   }
   const { compact, ref } = useTableLayout(assignRepository ? 928 : 712);
   function access(team: Team) {
     if (isAdmin(scope.current.role)) return "Platform admin";
     return team.role === "maintainer" ? "Maintainer" : "Viewer";
-  }
-  function assignment(team: Team) {
-    if (!assignRepository) return null;
-    return (
-      <OwnershipDocumentationAction
-        label="Assign to this team"
-        repositoryId={Number(assignRepository)}
-        destinationTeamId={team.id}
-        expectedTeamId={null}
-        // The banner above already says what assignment moves, and
-        // this confirmation opens inside a table cell, so it names
-        // the pair being joined rather than restating the rule.
-        description={`Move ${repositoryName} to ${team.name}.`}
-        done={() => {
-          setAssigned({ repository: repositoryName, team: team.name });
-          clearAssignment();
-        }}
-      />
-    );
   }
   const teamColumns: TableColumn<TeamPage["items"][number]>[] = [
     {
@@ -521,7 +533,19 @@ export function TeamsPage() {
               </Text>
             ) : null}
           </VStack>
-          {assignment(team)}
+          {assignRepository && !recheck && (targetTeam === team.id ? (
+            <Text type="supporting">Selected for assignment</Text>
+          ) : (
+            <Button
+              label="Assign to this team"
+              isDisabled={assigning}
+              aria-expanded={false}
+              onClick={() => {
+                interruptedMoves?.leaveDestination(assignRepository);
+                setSelection({ repo: assignRepository, team: team.id });
+              }}
+            />
+          ))}
         </HStack>
       ),
     },
@@ -563,7 +587,7 @@ export function TeamsPage() {
     if (value) next.set("search", value);
     else next.delete("search");
     next.delete("after_id");
-    setParams(next, { replace: true });
+    setParams(next, { replace: true, preventScrollReset: true });
   });
   const query = useQuery({
     queryKey: ["teams", "list", search, after, "scoped", scope.key],
@@ -610,20 +634,18 @@ export function TeamsPage() {
           label="Repository requests"
         />
       </TabList>
-      {assigned ? (
-        <Banner
-          status="success"
-          title={`${assigned.repository} now belongs to ${assigned.team}`}
-          description="Its retained review history moved with it."
-          collapsible={false}
-          isDismissable
-          onDismiss={() => setAssigned(null)}
-        />
+      {recheck ? (
+        <RecheckMove {...recheck} onConfirmed={assignRepository ? () => clearAssignment(true) : undefined} />
+      ) : assigned && !assignRepository && assigned.repositoryId === interruptedMoves?.assignmentId ? (
+        <OwnershipReceipt title={assigned.message} dismiss={() => {
+          interruptedMoves?.dismiss(assigned.repositoryId);
+          setAssigned(null);
+        }} />
       ) : null}
-      {assignRepository ? (
+      {assignRepository && !recheck ? (
         <Banner
           status="info"
-          title={`Assigning ${repositoryName}`}
+          title={`Assigning repository #${assignRepository}`}
           description="Pick its owning team below. This moves the retained review history; GitHub grants and review activation stay as they are."
           collapsible={false}
         >
@@ -631,14 +653,30 @@ export function TeamsPage() {
               and squeezes the title into three lines beside it. */}
           <HStack gap={3} wrap="wrap" align="center">
             <Button
-              label={"Cancel assignment"}
+              label="Close assignment"
               variant="secondary"
               size="sm"
-              onClick={clearAssignment}
+              isDisabled={assigning}
+              onClick={() => clearAssignment()}
             />
           </HStack>
         </Banner>
       ) : null}
+      {/* The selected team can leave the table during search or a rename. */}
+      {assignRepository && !recheck && targetTeam && (
+        <OwnershipDocumentationAction
+          key={`${scope.current.id}:${assignRepository}:${targetTeam}`}
+          label="Assign to this team"
+          repositoryId={assignRepository}
+          destinationTeamId={targetTeam}
+          expectedTeamId={null}
+          trackMove={interruptedMoves?.trackMove}
+          done={(message) => {
+            setAssigned({ message, repositoryId: assignRepository });
+            clearAssignment(true);
+          }}
+        />
+      )}
       {adding ? (
         <VStack gap={4} as="section">
           <Heading level={2}>Create a team</Heading>
@@ -1033,9 +1071,11 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
 }
 
 function TeamRepositories({
+  interruptedMoves,
   team,
   maintain,
 }: {
+  interruptedMoves: ReturnType<typeof usePageMoves>;
   team: Team;
   maintain: boolean;
 }) {
@@ -1045,11 +1085,23 @@ function TeamRepositories({
   const requested = params.get("request") === "1";
   const [after, setAfter] = useState(0);
   const [repository, setRepository] = useState("");
-  const [destination, setDestination] = useState("");
+  const [destination, selectDestination] = useState("");
   /** The repository a move started from, so the panel names its subject and
    *  the confirmation applies to it rather than to whichever row is found. */
-  const [moving, setMoving] = useState<TeamRepository | null>(null);
+  const [moving, setMoving] = useState<(TeamRepository & { after: number }) | null>(null);
+  function setDestination(value: string) {
+    if (moving && value !== destination) interruptedMoves?.leaveDestination(moving.repository_id);
+    selectDestination(value);
+  }
+  const pending = usePendingOwnershipIds();
+  const transferring = moving !== null && pending.has(moving.repository_id);
+  const checking = interruptedMoves?.rechecks.some(move => move.repositoryId === moving?.repository_id);
   const [teamSearch, setTeamSearch] = useState("");
+  const [moved, setMoved] = useState<{ message: string; repositoryId: number } | null>(null);
+  const destinationSearch = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (moving) destinationSearch.current?.focus();
+  }, [moving]);
   const admin = isAdmin(scope.current.role);
   const query = useQuery({
     queryKey: ["team-repositories", team.id, after, "scoped", scope.key],
@@ -1126,36 +1178,29 @@ function TeamRepositories({
             width: pixel(200),
             renderCell: (repo: TeamRepository) => (
               <VStack gap={1} hAlign="start">
-                {moving?.repository_id === repo.repository_id && destination ? (
-                  <OwnershipDocumentationAction
-                    label="Confirm move"
-                    repositoryId={repo.repository_id}
-                    destinationTeamId={Number(destination)}
-                    expectedTeamId={team.id}
-                    description={`Move ${repo.repository} and its history to ${destinations.data?.items.find((item) => String(item.id) === destination)?.name ?? "the selected team"}. ${team.name} will lose access.`}
-                    width="100%"
-                    done={() => {
-                      setMoving(null);
-                      setDestination("");
-                    }}
-                  />
-                ) : moving?.repository_id === repo.repository_id ? (
-                  <Text type="supporting">Choose a destination above</Text>
+                {moving?.repository_id === repo.repository_id ? (
+                  <Text type="supporting">{checking ? "Check the earlier move above" :
+                    destination ? "Confirm the move above" : "Choose a destination above"}</Text>
                 ) : (
                   <Button
                     label="Move to another team"
+                    isDisabled={transferring || pending.has(repo.repository_id)}
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       setDestination("");
                       setTeamSearch("");
-                      setMoving(repo);
+                      if (moved) interruptedMoves?.dismiss(moved.repositoryId);
+                      setMoved(null);
+                      setMoving({ ...repo, after });
                     }}
                   />
                 )}
                 <ConfirmAction
                   label="Remove repository"
+                  canConfirm={!pending.has(repo.repository_id)}
                   path={`/api/teams/${team.id}/repositories/${repo.repository_id}/remove`}
+                  resetKey={["ownership-documentation", repo.repository_id]}
                   description={`Disable reviews for ${repo.repository} and remove its team ownership. Stored review history is retained for platform administrators.`}
                   danger
                   variant="ghost"
@@ -1248,6 +1293,7 @@ function TeamRepositories({
       {admin ? (
         <Collapsible
           isOpen={moving !== null}
+          isDisabled={transferring}
           onOpenChange={(open) => {
             if (!open) {
               setMoving(null);
@@ -1270,7 +1316,9 @@ function TeamRepositories({
             </Text>
 
             <TextInput
-              label={"Find destination team"}
+              ref={destinationSearch}
+              label="Find destination team"
+              isDisabled={transferring}
               placeholder="Type at least two characters"
               value={teamSearch}
               onChange={(value) => {
@@ -1287,6 +1335,7 @@ function TeamRepositories({
                 <Freshness query={destinations} />
                 <Selector
                   label={"Destination"}
+                  isDisabled={transferring}
                   options={[
                     { value: "", label: "Choose a team" },
                     destinations.data?.items
@@ -1308,9 +1357,34 @@ function TeamRepositories({
                 ) : null}
               </>
             ) : null}
+            {moving && destination && !checking ? (
+              <OwnershipDocumentationAction
+                key={`${scope.current.id}:${team.id}:${moving.repository_id}:${destination}`}
+                label="Confirm move"
+                repositoryId={moving.repository_id}
+                destinationTeamId={Number(destination)}
+                expectedTeamId={team.id}
+                missingFromSource={moving.after === after && query.isSuccess
+                  ? !query.data.items.some(row => row.repository_id === moving.repository_id)
+                  : undefined}
+                trackMove={interruptedMoves?.trackMove}
+                done={(message) => {
+                  setMoved({ message, repositoryId: moving.repository_id });
+                  setMoving(null);
+                  selectDestination("");
+                }}
+              />
+            ) : null}
           </VStack>
         </Collapsible>
       ) : null}
+      {interruptedMoves?.rechecks.map(move => move.inForm && <RecheckMove key={move.repositoryId} {...move} />)}
+      {admin && moved && (
+        <OwnershipReceipt title={moved.message} dismiss={() => {
+          interruptedMoves?.dismiss(moved.repositoryId);
+          setMoved(null);
+        }} />
+      )}
       <Freshness query={query} />
       {query.data?.items.length ? (
         <VStack
@@ -1569,10 +1643,11 @@ export function RepositoryRequests({
   );
 }
 
-export function TeamDetail() {
+export function TeamDetail({ interruptedMoves: tracker }: { interruptedMoves: MoveTracker }) {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
-  const tab = teamTab(params);
+  const tab = teamTab(params, scope.current.role);
+  const interruptedMoves = usePageMoves(tracker, tab);
   const [editor, setEditor] = useState<"open" | "saved" | "checking" | "denied" | null>(null);
   const client = useQueryClient();
   const cache = client.getQueryCache();
@@ -1628,6 +1703,8 @@ export function TeamDetail() {
     isAdmin(scope.current.role) || team?.role === "maintainer";
   return (
     <>
+      {tab === "repositories" && (!query.error || isTemporaryFailure(query.error)) &&
+        interruptedMoves?.rechecks.map(move => !move.inForm && <RecheckMove key={move.repositoryId} {...move} />)}
       {team ? (
         <>
           {(details || policy) && (
@@ -1740,7 +1817,12 @@ export function TeamDetail() {
           ) : tab === "audit" && isAdmin(scope.current.role) ? (
             <AuditLog teamId={team.id} />
           ) : (
-            <TeamRepositories team={team} maintain={maintain} />
+            <TeamRepositories
+              key={team.id}
+              team={team}
+              maintain={maintain}
+              interruptedMoves={interruptedMoves}
+            />
           )}
         </>
       ) : (

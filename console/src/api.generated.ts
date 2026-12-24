@@ -3200,6 +3200,8 @@ export interface components {
         OwnershipDocumentationPreview: {
             /** Repository Id */
             repository_id: number;
+            /** Repository */
+            repository: string;
             /** Previous Team Id */
             previous_team_id: number | null;
             /** Destination Team Id */

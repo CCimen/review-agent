@@ -8,7 +8,7 @@ import { useContext, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useBeforeUnload, useBlocker, useParams } from "react-router-dom";
 import { SignOutGuard } from "./console";
-import { teamIdFromPath, teamTab } from "./scope";
+import { teamIdFromPath, teamTab, useScope } from "./scope";
 
 // Two forms on the team page can be dirty together. Only the page may
 // register the router blocker and sign-out guard. Keep field values local.
@@ -41,12 +41,13 @@ export function UnsavedChanges({
     };
   }, [signOutGuard]);
   const { teamId } = useParams();
+  const { role } = useScope().current;
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     if (currentLocation.pathname !== nextLocation.pathname) return true;
     const current = new URLSearchParams(currentLocation.search);
     const next = new URLSearchParams(nextLocation.search);
     // The router also renders team tabs on /teams/1/, where scope uses team_id.
-    if (teamId && teamTab(current) !== teamTab(next)) return true;
+    if (teamId && teamTab(current, role) !== teamTab(next, role)) return true;
     return (
       !teamIdFromPath(currentLocation.pathname) &&
       current.get("team_id") !== next.get("team_id")

@@ -38,6 +38,7 @@ import { ConsoleLayout } from "./console";
 import {
   DocumentationOverviewPage,
   RepositoryDocumentationSection,
+  useInterruptedMoves,
 } from "./documentation";
 import { RepositoryReviewRequestersSection } from "./reviewRequesters";
 import { History, ReviewPage } from "./history";
@@ -241,10 +242,8 @@ function Repositories({ current }: { current: Account }) {
               <Link to={`/teams/${repo.team_id}?team_id=${repo.team_id}`}>
                 {repo.team_name}
               </Link>
-            ) : isAdmin(current.role) ? (
-              <Link
-                to={`/teams?${new URLSearchParams({ assign_repository: String(repo.repository_id), repository_name: repo.repository })}`}
-              >
+            ) : isAdmin(current.role) && Number.isSafeInteger(repo.repository_id) ? (
+              <Link to={`/teams?assign_repository=${repo.repository_id}`}>
                 Assign to a team
               </Link>
             ) : (
@@ -526,6 +525,7 @@ function Application({
     retry: false,
   });
   const signedOut = me.data === null;
+  const interruptedMoves = useInterruptedMoves(me.data);
   useEffect(() => {
     if (signedOut)
       client.removeQueries({
@@ -575,8 +575,8 @@ function Application({
               </Text>
             )}
             <Routes>
-              <Route path="/teams" element={<TeamsPage />} />
-              <Route path="/teams/:teamId" element={<TeamDetail />} />
+              <Route path="/teams" element={<TeamsPage interruptedMoves={interruptedMoves} />} />
+              <Route path="/teams/:teamId" element={<TeamDetail interruptedMoves={interruptedMoves} />} />
               <Route
                 path="/repository-requests"
                 element={<RepositoryRequests />}

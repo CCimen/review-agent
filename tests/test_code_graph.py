@@ -4,6 +4,7 @@ import io
 import json
 from contextlib import closing
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import tarfile
@@ -247,7 +248,7 @@ class GraphCacheTests(unittest.TestCase):
 request = json.load(sys.stdin)
 database = pathlib.Path(request["database"])
 ended = pathlib.Path(__file__).with_name("review-ended")
-if request["operation"] == "build":
+if request["operation"] == "build" and not database.exists():
     database.write_text(json.dumps({"batches": []}))
 values = json.loads(database.read_text())
 if request["operation"] == "query":
@@ -255,6 +256,8 @@ if request["operation"] == "query":
 else:
     state = "disabled"
     if request["embeddings"] == "openai":
+        if (pathlib.Path(request["source"]) / "example.py").exists():
+            values["batches"].append("source still present")
         if not ended.exists():
             values["batches"].append("first")
             ended.touch()
@@ -280,10 +283,32 @@ else:
             service = CodeGraphService(root=root / "cache", gateway_url="http://gateway:8646",
                                        python=Path(sys.executable), runner=runner)
             service.client = client
+            # A previous build left an incomplete index in the disposable workspace.
+            stale = root / "cache" / "work" / "index" / "graph.db"
+            stale.parent.mkdir()
+            stale.write_text(json.dumps({"batches": ["stale"]}))
             request = {"identity": GraphIdentity(1, 2, 3).to_mapping(), "operation": "prepare", "pattern": "", "target": ""}
             query = {**request, "identity": GraphIdentity(2, 3, 1).to_mapping(),
                      "operation": "query", "pattern": "symbol", "target": "example"}
+            remove = shutil.rmtree
+
+            def fail_after_indexing(work: Path) -> None:
+                if (work / "source" / "example.py").exists():
+                    raise OSError("workspace is busy")
+                remove(work)
+
             try:
+                with patch.object(shutil, "rmtree", side_effect=fail_after_indexing):
+                    first = {**request, "identity": GraphIdentity(3, 4, 1).to_mapping()}
+                    self.assertEqual(service.handle(first)["status"], "building")
+                    semantic = {**query, "pattern": "semantic"}
+                    deadline = time.monotonic() + 5
+                    while (result := service.handle(semantic))["status"] == "building" and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertEqual(result["status"], "embeddings_unavailable")
+                    self.assertEqual(result["embedding_state"], "unavailable")
+                    self.assertFalse(ended.exists())
+
                 self.assertEqual(service.handle(request)["status"], "building")
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:

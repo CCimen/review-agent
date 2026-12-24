@@ -165,8 +165,12 @@ step; one answered `busy`, `unavailable` or `embeddings_unavailable` before
 that sends nothing. The other patterns send nothing, and vectors are stored
 and searched locally.
 
-The structural graph is saved before embeddings start, and each embedding batch
-is committed as it completes. If the review ends, authorization is revoked, or
+Each build starts with an empty workspace. The service saves the structural
+graph and removes extracted source files before requesting embeddings. A hard
+stop can leave temporary files on the graph volume until the next startup.
+Saved graphs and vectors remain available within the cache budget after merge.
+
+Each embedding batch commits as it completes. If the review ends, authorization is revoked, or
 embedding stops, a later authorized review retries only missing or changed
 vectors. A failed embedding attempt is not retried within the same review, and
 there is no background retry loop. Retained cache data does not authorize

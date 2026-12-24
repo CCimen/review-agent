@@ -8,7 +8,7 @@ import logging
 from typing import Any, Literal, cast
 
 from .. import capacity
-from ..github import changed_files
+from ..github import changed_files, gateway_client
 from ..domain import diff as domain_diff, failure_codes, review_validation
 from ..review import (
     contract as review_contract,
@@ -25,13 +25,15 @@ from ..domain import repository_decision_context, repository_guidance_context
 from ..domain.review import DiffState, ReviewRunId
 from ..github.source import GIT_BLOB_SHA_RE
 from ..github.gateway import GitHubGatewayError, GitHubGatewayRejected
-from ..review.diff_cache import DiffSnapshot, DiffSnapshotKey
+from ..review.diff_cache import DiffSnapshot, DiffSnapshotKey, GitReadFailure
 from .related_code import prepare_graph
 from ..review.source_initialization import (
+    GitInventoryMismatch,
     enumerate_changed_file_index as _enumerate_changed_file_index,
     initialize_review,
     load_changed_files,
     registered_git_changes,
+    require_matching_pull_counts,
 )
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.jobs import ReviewJobLeaseLost
@@ -609,44 +611,69 @@ _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_autho
 
 
 def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject) -> DiffSnapshot:
-    # pr_diff already checked this lease, repository and both revisions. Only
-    # a verified Git inventory can exceed the REST limit. Share its immutable
-    # blocks across parts, never their per-lease exposure or coverage.
-    shared = (
-        replace(key, job_id=None, lease_generation=None)
-        if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT else None
-    )
-    if shared is not None and (cached := diff_cache.snapshots.get(shared, "patches")) is not None:
+    # pr_diff already checked this lease, repository and both revisions.
+    cache = diff_cache.snapshots
+    if (cached := cache.get(key, "patches")) is not None:
         return cached
-    snapshot = diff_cache.snapshots.get(key, "patches")
-    if snapshot is None:
-        git_files = (
-            registered_git_changes(
-                source, postgres_runtime(), reported=key.reported_files, pull=pull,
-                recheck=lambda: _validate_diff_fill(source, key),
+    if key.reported_files > changed_files.GITHUB_PR_FILES_LIMIT:
+        def recheck() -> None:
+            require_matching_pull_counts(pull, _validate_diff_fill(source, key))
+
+        def load_git(waited: bool) -> DiffSnapshot | GitReadFailure | None:
+            try:
+                if waited:
+                    recheck()
+                files = registered_git_changes(
+                    source, postgres_runtime(), reported=key.reported_files, pull=pull,
+                    recheck=lambda: _validate_diff_fill(source, key),
+                )
+            except RetryableSourceError as exc:
+                if exc.retry_at is None:
+                    raise  # A single failed transfer or stale observation is local.
+                return GitReadFailure(str(exc), retry_at=exc.retry_at)
+            except GitInventoryMismatch as exc:
+                return GitReadFailure(str(exc))
+            if files is None:
+                return None
+            return DiffSnapshot(domain_diff.prepare_fallback_diff(files), "complete")
+
+        # A parser mismatch is only meaningful for identical provider totals.
+        additions, deletions = pull.get("additions"), pull.get("deletions")
+        shared_key = replace(
+            key, job_id=None, lease_generation=None,
+            additions=additions if type(additions) is int else None,
+            deletions=deletions if type(deletions) is int else None,
+        )
+        try:
+            shared = cache.shared_patches(
+                shared_key, load_git, recheck,
+                # One Git transfer and one live PR check.
+                timeout=2 * gateway_client.REQUEST_TIMEOUT_SECONDS,
             )
-            if shared is not None else None
-        )
-        index = (
-            changed_files.ChangedFileIndex(git_files, "complete", key.reported_files, len(git_files))
-            if git_files is not None else _enumerate_changed_file_index(source, reported=key.reported_files)
-        )
-        # Keep recoverable paths out of the unavailable set. A batch then asks
-        # for an exact read, without making unrelated requests on this fill.
-        added = {
-            entry["path"]: entry["blob_sha"]
-            for entry in index.files
-            if entry["status"] == "added" and entry["patch_state"] == "missing"
-            and entry["changes"] > 0 and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"])
-        }
-        diff = domain_diff.prepare_fallback_diff(
-            entry for entry in index.files if entry["path"] not in added
-        )
-        snapshot = DiffSnapshot(diff, index.index_state, added)
-        if git_files is None:
-            _validate_diff_fill(source, key)
-        if index.index_state != "incomplete":
-            diff_cache.snapshots.put(shared if shared is not None and git_files is not None else key, "patches", snapshot)
+        except TimeoutError as exc:
+            raise RetryableSourceError(retry_at=None) from exc
+        if isinstance(shared, GitReadFailure):
+            if shared.retry_at is not None:
+                raise RetryableSourceError(retry_at=shared.retry_at, message=shared.message)
+            raise ToolInputError(shared.message)
+        if shared is not None:
+            return shared
+
+    # REST inventory and recoverable added blobs remain private to this lease.
+    index = _enumerate_changed_file_index(source, reported=key.reported_files)
+    added = {
+        entry["path"]: entry["blob_sha"]
+        for entry in index.files
+        if entry["status"] == "added" and entry["patch_state"] == "missing"
+        and entry["changes"] > 0 and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"])
+    }
+    diff = domain_diff.prepare_fallback_diff(
+        entry for entry in index.files if entry["path"] not in added
+    )
+    snapshot = DiffSnapshot(diff, index.index_state, added)
+    _validate_diff_fill(source, key)
+    if index.index_state != "incomplete":
+        cache.put(key, "patches", snapshot)
     return snapshot
 
 

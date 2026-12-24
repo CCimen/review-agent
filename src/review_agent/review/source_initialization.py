@@ -138,9 +138,13 @@ def _large_changes(
         return None
 
 
-def _check_counts(original: JsonObject, current: JsonObject) -> None:
+def require_matching_pull_counts(original: JsonObject, current: JsonObject) -> None:
     if any(current.get(k) != original.get(k) for k in ("changed_files", "additions", "deletions")):
         raise RetryableSourceError(retry_at=None)
+
+
+class GitInventoryMismatch(ToolInputError):
+    """The registered paths cannot be restored for this exact review."""
 
 
 def registered_git_changes(
@@ -165,10 +169,10 @@ def registered_git_changes(
     files = _large_changes(source, pull)
     # A cold read may fail precisely because the PR changed. Stop obsolete
     # work before interpreting a mismatch or accepting the restored files.
-    _check_counts(pull, recheck())
+    require_matching_pull_counts(pull, recheck())
     if (files is None or len(files) != reported or len(files) != len(inventory)
             or any(inventory.get(f["path"]) != (f["status"], f["previous_path"]) for f in files)):
-        raise ToolInputError("could not restore the registered Git comparison")
+        raise GitInventoryMismatch("could not restore the registered Git comparison")
     return files
 
 
@@ -310,7 +314,7 @@ def initialize_review(
 
     def recheck_counts(original: JsonObject, phase: review_runs.RunPhase) -> JsonObject:
         current = snapshot(phase)
-        _check_counts(original, current)
+        require_matching_pull_counts(original, current)
         return current
 
     def inventory(

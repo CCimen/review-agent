@@ -157,12 +157,17 @@ class ReviewDiffReuseTests(unittest.TestCase):
         patch_text = "@@ -0,0 +1 @@\n+" + "\x01" * 2200
         self.use_files({path: patch_text})
         expected = f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n{patch_text}\n"
-        with tools.capacity.execution(tools.capacity.CapacityLimits(7000, 1000, 7000)):
+        limits = tools.capacity.CapacityLimits(7000, 1000, 7000)
+        with tools.capacity.execution(limits):
             self.assertIn("alone with path", self.read_batch([path])["error"])
             self.record.assert_not_called()
             text = ""
             while len(text) < len(expected):
-                page = self.read(path, len(text))
+                raw = tools.pr_diff.__wrapped__({
+                    "run_id": self.source.run_id, "path": path, "max_chars": 1000, "start_char": len(text)
+                })
+                self.assertLessEqual(len(raw), limits.result_max_chars)
+                page = json.loads(raw)
                 self.assertTrue(page.get("diff"), page.get("error"))
                 evidence = self.record.call_args.args[2].page
                 self.assertEqual(evidence.start_char, len(text))

@@ -354,7 +354,7 @@ function TeamEditor({
         <Banner
           status="warning"
           title="Team details not saved"
-          description="The team changed before your update. Check the latest details before editing again."
+          description={save.error.message}
         />
       ) : team && save.isError && isTemporaryFailure(save.error) ? (
         <Banner

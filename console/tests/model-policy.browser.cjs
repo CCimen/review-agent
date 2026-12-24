@@ -96,6 +96,7 @@ async function verify(browser, width) {
       "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 },
       "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
       "/api/teams/1/members": { items: [], total: 0 },
+      "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
     };
@@ -517,6 +518,18 @@ async function verify(browser, width) {
   await limit.fill("9");
   await limit.press("Tab");
   await click(btn("Edit details"));
+  // A 409 need not mean that a newer revision exists.
+  const duplicate = "A team with this name already exists";
+  const rejectName = route => patch(route.request())
+    ? route.fulfill({ status: 409, json: { detail: duplicate } }) : route.fallback();
+  await page.route("**/api/teams/1", rejectName);
+  await teamName.fill("Taken");
+  const unchanged = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.request().method() === "GET");
+  await click(btn("Save team"));
+  await unchanged;
+  await page.getByText(duplicate, { exact: true }).waitFor();
+  assert(await teamName.isEditable() && await teamName.inputValue() === "Taken");
+  await page.unroute("**/api/teams/1", rejectName);
   await teamName.fill("Rejected");
   const accessCheck = Promise.withResolvers();
   const reject = Promise.withResolvers();
@@ -532,11 +545,10 @@ async function verify(browser, width) {
       return route.fallback();
     }
     rejected++;
-    if (touch) await reject.promise;
+    await reject.promise;
     return route.fulfill({ status: touch ? 401 : 403, json: {} });
   };
   await page.route("**/api/teams/1", refuse);
-  const checkingAccount = page.waitForRequest("**/api/me");
   const started = page.waitForRequest(patch);
   await click(btn("Save team"));
   await started;
@@ -545,10 +557,18 @@ async function verify(browser, width) {
     await click(btn("Leave page"));
     await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
     assert(!await teamName.isEditable() && !await description.isEditable());
-    reject.resolve();
+    await click(btn("Open navigation"));
+    await click(page.getByRole("link", { name: "Teams", exact: true }));
+    await click(btn("Leave page"));
+    await click(page.getByRole("link", { name: team.name, exact: true }));
+    await btn("Edit details").waitFor();
+    assert(await btn("Edit details").isDisabled());
   }
+  const checkingAccount = page.waitForRequest("**/api/me");
+  reject.resolve();
   const checkMe = await checkingAccount;
   await teamName.waitFor({ state: "hidden" });
+  await btn("Edit details").waitFor({ state: "hidden" });
   if (!touch) {
     await (await checkMe.response()).finished();
     await afterRender();
@@ -611,6 +631,12 @@ async function verify(browser, width) {
   await stillDenied();
   reread.resolve();
   assert.equal((await teamRefresh.response())?.status(), 404);
+  await stillDenied();
+  // A failed poll cannot restore a workspace from before the denial.
+  const failedPoll = page.waitForResponse(r => r.url().endsWith("/api/teams/1") && r.status() === 503);
+  await page.route("**/api/teams/1", r => r.fulfill({ status: 503 }), { times: 1 });
+  await page.clock.fastForward(10_001);
+  await failedPoll;
   await stillDenied();
   const refreshed = page.waitForResponse("**/api/me");
   account.resolve();

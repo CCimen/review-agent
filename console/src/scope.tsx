@@ -37,7 +37,7 @@ interface Scope {
   teamId: string | null;
   team: Team | undefined;
   teamKey: readonly (string | null)[];
-  teamQuery: UseQueryResult<Team>;
+  teamQuery: UseQueryResult<Team | null>;
   applyTeamUpdate: (saved: Team) => void;
   teams: TeamPage | undefined;
   key: string;
@@ -125,14 +125,14 @@ export function ScopeProvider({
     routeTeamId ?? requestedTeamId ?? (onlyTeam ? String(onlyTeam.id) : null);
   const valid = teamId === null || /^[1-9]\d{0,18}$/.test(teamId);
   const teamKey = useMemo(() => ["team", teamId, identity], [teamId, identity]);
-  const selected = useQuery({
+  const selected = useQuery<Team | null>({
     queryKey: teamKey,
     queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
     enabled: valid && teamId !== null,
     retry: false,
   });
   const denied =
-    !valid ||
+    !valid || selected.data === null ||
     (selected.error instanceof APIError &&
       [401, 403, 404, 422].includes(selected.error.status));
   const key = `${identity}:${teamId ?? "all"}:${selected.data?.role ?? ""}`;
@@ -182,11 +182,11 @@ export function ScopeProvider({
         current,
         allTeamsLabel: current.role === "member" ? "All my teams" : "All teams",
         teamId,
-        team: selected.data,
+        team: selected.data ?? undefined,
         teamKey,
         teamQuery: selected,
         applyTeamUpdate(saved) {
-          const current = client.getQueryState<Team>(teamKey);
+          const current = client.getQueryState<Team | null>(teamKey);
           if (
             current?.data?.id === saved.id &&
             (!current.error || isTemporaryFailure(current.error)) &&

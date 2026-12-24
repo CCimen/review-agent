@@ -250,6 +250,20 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertEqual(plan.parts, (("a.py",), ("b.py",), ("c.py",)))
         self.assertEqual(plan.unassigned, ())
 
+    def test_escaped_paths_can_split_small_edits(self) -> None:
+        # The same three paths without JSON escaping would fit this window.
+        paths = ['say"' * 25 + f"{name}.py" for name in "abc"]
+        _, split, _ = self.initialize(
+            window=replace(WINDOW, context_tokens=20_000, compaction_tokens=16_000),
+            files=[
+                {"filename": path, "status": "modified", "changes": 2, "patch": "@@ -1 +1 @@\n-x\n+y"}
+                for path in paths
+            ],
+        )
+        plan = split.call_args.kwargs["plan"]
+        self.assertGreater(len(plan.parts), 1)
+        self.assertEqual([path for part in plan.parts for path in part], paths)
+
     def test_a_caller_that_may_not_split_initializes_as_before(self) -> None:
         result, split, snapshot = self.initialize(window=None)
 

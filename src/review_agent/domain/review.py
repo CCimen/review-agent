@@ -213,12 +213,10 @@ BATCHED_FILE_OVERHEAD_CHARS = 200
 
 
 def part_sizes(*, context_tokens: int, compaction_tokens: int) -> tuple[int, int]:
-    """Preferred and largest part, in estimated characters, for one session.
+    """Preferred total estimate and patch character limit for one session.
 
-    The largest part is predicted to stay below the point where the session
-    starts compacting, which reduces the risk that a part loses the diffs it
-    read first; packing uses it only when the preferred size cannot cover the
-    pull request in MAX_REVIEW_PARTS parts.
+    The patch limit uses the compaction threshold. The estimated cost including
+    tool calls may exceed it to keep files assigned within MAX_REVIEW_PARTS.
     """
 
     def diff_chars(tokens: float) -> int:

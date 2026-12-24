@@ -176,7 +176,7 @@ def _split_large_review(
         # coverage for them.
         logger.info(
             "Review run %s split into %s parts for a %s-token window "
-            "(target %s, limit %s estimated chars); %s changed files unassigned",
+            "(target %s estimated chars, patch limit %s chars), %s changed files unassigned",
             source.run_id,
             planned,
             window.context_tokens,

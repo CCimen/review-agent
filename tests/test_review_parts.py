@@ -233,10 +233,11 @@ class ReviewPartPlanTests(unittest.TestCase):
         # The single session then reads the huge file as far as it gets, which
         # covers more than a split review that excludes it.
         plan = review_domain.plan_review_parts(
-            [("db/dump.sql", 70), ("src/small.py", 5)],
+            [("db/dump.sql", 70), ("src/a.py", 5), ("src/b.py", 5)],
             part_target=40,
             part_limit=60,
             max_parts=8,
+            overhead={"src/a.py": 35, "src/b.py": 35},
         )
 
         self.assertEqual(plan.parts, ())
@@ -257,6 +258,13 @@ class ReviewPartPlanTests(unittest.TestCase):
             part_target=40, part_limit=60,
         )
         self.assertEqual(plan.parts, (("a",), ("b", "c"), ("d",)))
+
+    def test_a_relaxed_estimate_still_limits_patch_text(self) -> None:
+        plan = review_domain.plan_review_parts(
+            [("a", 40), ("b", 30), ("c", 30)],
+            part_target=40, part_limit=60, max_parts=2, overhead={"c": 60},
+        )
+        self.assertEqual(plan.parts, (("a",), ("b", "c")))
 
     def test_a_missing_patch_is_sized_from_its_changed_lines(self) -> None:
         self.assertEqual(review_domain.changed_file_diff_size(patch_chars=3, changes=9), 3)

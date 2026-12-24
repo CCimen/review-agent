@@ -38,10 +38,12 @@ interface Scope {
   teamId: string | null;
   team: Team | undefined;
   teamKey: readonly (string | null)[];
+  directoryRole: (team: Team) => Team["role"];
   teamQuery: UseQueryResult<Team | null>;
   applyTeamUpdate: (saved: Team) => void;
   teams: TeamPage | undefined;
   key: string;
+  directoryKey: string;
   path: (path: string) => string;
 }
 const ScopeContext = createContext<Scope | null>(null);
@@ -112,6 +114,10 @@ export function teamTab(params: URLSearchParams, role: Account["role"]) {
     : "repositories";
 }
 
+function teamDetailKey(id: string | null, identity: string) {
+  return ["team", id, identity] as const;
+}
+
 export function ScopeProvider({
   current,
   children,
@@ -136,7 +142,7 @@ export function ScopeProvider({
   const teamId =
     routeTeamId ?? requestedTeamId ?? (onlyTeam ? String(onlyTeam.id) : null);
   const valid = teamId === null || /^[1-9]\d{0,18}$/.test(teamId);
-  const teamKey = useMemo(() => ["team", teamId, identity], [teamId, identity]);
+  const teamKey = useMemo(() => teamDetailKey(teamId, identity), [teamId, identity]);
   const selected = useQuery<Team | null>({
     queryKey: teamKey,
     queryFn: ({ signal }) => read<Team>(`/api/teams/${teamId}`, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
@@ -148,26 +154,27 @@ export function ScopeProvider({
     (selected.error instanceof APIError &&
       [401, 403, 404, 422].includes(selected.error.status));
   const key = `${identity}:${teamId ?? "all"}:${selected.data?.role ?? ""}`;
+  // Resolving a member's only workspace must not remount the team directory.
+  const memberDirectory = current.role === "member" && !denied;
+  const directoryKey = memberDirectory ? identity : key;
+  const directory = useMatch("/teams");
   // Only an explicit team switch can discard the same owner's settings draft.
   const pageKey = useMatch("/settings") && current.role === "owner"
     ? `settings:${current.id}:${requestedTeamId ?? "all"}`
-    : key;
+    : directory ? directoryKey : key;
   useEffect(() => {
     // Cancel requests as well as discarding results after an access revision changes.
-    const predicate = (query: { queryKey: readonly unknown[] }) =>
-      query.queryKey.includes("scoped") && !query.queryKey.includes(key);
+    const predicate = ({ queryKey }: { queryKey: readonly unknown[] }) => {
+      if (!queryKey.includes("scoped")) return false;
+      // On denial the list switches keys and reads the remaining teams afresh.
+      if (current.role === "member" && queryKey[0] === "teams" && queryKey[1] === "list")
+        return queryKey.at(-1) !== directoryKey;
+      return denied || !queryKey.includes(key);
+    };
     void client
       .cancelQueries({ predicate })
       .then(() => client.removeQueries({ predicate }));
-  }, [client, key]);
-  useEffect(() => {
-    if (!denied) return;
-    const predicate = (query: { queryKey: readonly unknown[] }) =>
-      query.queryKey.includes("scoped");
-    void client
-      .cancelQueries({ predicate })
-      .then(() => client.removeQueries({ predicate }));
-  }, [denied, client]);
+  }, [client, key, current.role, directoryKey, denied]);
   useEffect(() => {
     const destination =
       routeTeamId ??
@@ -201,6 +208,11 @@ export function ScopeProvider({
         team: selected.data ?? undefined,
         teamKey,
         teamQuery: selected,
+        directoryRole(team) {
+          // Back can restore a fresh list that predates a visit to a team.
+          const detail = client.getQueryData<Team | null>(teamDetailKey(String(team.id), identity));
+          return detail && detail.revision > team.revision ? detail.role : team.role;
+        },
         applyTeamUpdate(saved) {
           const current = client.getQueryState<Team | null>(teamKey);
           if (
@@ -213,6 +225,7 @@ export function ScopeProvider({
         },
         teams: teams.data,
         key,
+        directoryKey,
         path,
       }}
     >

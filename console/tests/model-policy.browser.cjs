@@ -1481,6 +1481,92 @@ async function verify(browser, width) {
   await page.getByText("The previous team details were rejected.", { exact: true }).waitFor();
   assert.equal(await page.getByText(duplicate, { exact: true }).count(), 0);
   assert(await btn("Create team").isEnabled());
+
+  // A member can start using the directory before their only workspace loads.
+  const workspace = Promise.withResolvers();
+  let directoryReads = 0;
+  let selectorReads = 0;
+  const remaining = { ...team, id: 2, name: "Other workspace", role: "viewer" };
+  await page.route("**/api/teams?search=*", r => {
+    directoryReads++;
+    return r.fallback();
+  });
+  const reader = { ...owner, id: "reader", role: "member" };
+  await page.route("**/api/me", r => r.fulfill({ json: reader }));
+  await page.route("**/api/teams?limit=100", async r => {
+    selectorReads++;
+    await workspace.promise;
+    await r.fulfill({ json: { items: [team], total: 1 } });
+  });
+  const demoted = { ...team, revision: team.revision + 1, role: "viewer" };
+  await page.route("**/api/teams/1", r => r.fulfill({ json: demoted }));
+  await page.goto("/teams");
+  const teamLink = page.getByRole("link", { name: team.name, exact: true });
+  await teamLink.focus();
+  const selectedTeam = page.waitForResponse("**/api/teams/1");
+  workspace.resolve();
+  await (await selectedTeam).finished();
+  await page.waitForURL("/teams?team_id=1");
+  await afterRender();
+  assert(await teamLink.evaluate(el => el === document.activeElement));
+  assert.equal(directoryReads, 1);
+  assert.equal(selectorReads, 1);
+  await page.getByRole("row").filter({ has: teamLink }).getByText(/Viewer/).waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForURL("/teams/1?team_id=1");
+  const directory = "**/api/teams?search=*";
+  const otherLink = page.getByRole("link", { name: remaining.name, exact: true });
+  const kept = { items: [remaining], total: 1 };
+  async function expectRevocation(path, response) {
+    // Neither the regular poll nor the new list may hide a stale row for us.
+    const change = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route(path, r => change.promise.then(() => r.fulfill(response)));
+    await page.route(directory, r => release.promise.then(() => r.fulfill({ json: kept })));
+    const polls = Promise.all([page.waitForRequest(path), page.waitForRequest(directory)]);
+    await page.clock.fastForward(10_001);
+    await polls;
+    const replacement = page.waitForRequest(directory);
+    change.resolve();
+    await replacement;
+    assert.equal(await teamLink.count(), 0);
+    release.resolve();
+    await otherLink.waitFor();
+  }
+  // Back can reuse this account's list, but a denial must replace it.
+  await page.route(directory, () => {});
+  await page.goBack();
+  await teamLink.waitFor();
+  await expectRevocation("**/api/teams/1", { status: 404, json: {} });
+
+  await page.route("**/api/teams/2", r => r.fulfill({ json: remaining }));
+  await page.route("**/api/teams?*", r => r.fulfill({ json: { items: [team, remaining], total: 2 } }));
+  // An initial list request that outlives the selector must still time out.
+  await page.route(directory, () => {}, { times: 1 });
+  const stalledList = page.waitForRequest(directory);
+  await page.goto("/teams");
+  await stalledList;
+  await page.evaluate(() => window.expireRead());
+  const accessRow = page.getByRole("row").filter({ has: teamLink });
+  await accessRow.getByText(/Maintainer/).waitFor();
+
+  // Returning to all teams can reuse the list but not its superseded role.
+  await page.route("**/api/teams/1", r => r.fulfill({ json: demoted }));
+  const newer = page.waitForResponse("**/api/teams/1");
+  await click(teamLink);
+  await (await newer).finished();
+  await page.waitForURL("/teams/1?team_id=1");
+  await page.goBack();
+  await accessRow.getByText(/Viewer/).waitFor();
+
+  // Losing another membership changes access, not the selected workspace's role.
+  const selectedOther = page.waitForResponse("**/api/teams/2");
+  await page.goto("/teams?team_id=2");
+  await (await selectedOther).finished();
+  await teamLink.waitFor();
+  await otherLink.waitFor();
+  await page.route("**/api/teams?limit=100", r => r.fulfill({ json: kept }));
+  await expectRevocation("**/api/me", { json: { ...reader, access_revision: reader.access_revision + 1 } });
   assert.deepEqual(errors, []);
   console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
   await page.close();

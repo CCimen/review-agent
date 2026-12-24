@@ -505,7 +505,7 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
   const { compact, ref } = useTableLayout(assignRepository ? 928 : 712);
   function access(team: Team) {
     if (isAdmin(scope.current.role)) return "Platform admin";
-    return team.role === "maintainer" ? "Maintainer" : "Viewer";
+    return scope.directoryRole(team) === "maintainer" ? "Maintainer" : "Viewer";
   }
   const teamColumns: TableColumn<TeamPage["items"][number]>[] = [
     {
@@ -596,12 +596,16 @@ export function TeamsPage({ interruptedMoves: tracker }: { interruptedMoves: Mov
     setParams(next, { replace: true, preventScrollReset: true });
   });
   const query = useQuery({
-    queryKey: ["teams", "list", search, after, "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<TeamPage>(
-        `/api/teams?${new URLSearchParams({ search, after_id: after })}`,
-        signal,
-      ),
+    queryKey: ["teams", "list", search, after, "scoped", scope.directoryKey],
+    queryFn: ({ signal }) => {
+      const request = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const params = new URLSearchParams({ search, after_id: after });
+      return read<TeamPage>(`/api/teams?${params}`, request).catch(error => {
+        if (request.reason?.name === "TimeoutError")
+          throw new Error("The team list took too long to load.");
+        throw error;
+      });
+    },
   });
   useEffect(() => {
     document.title = "Review Agent · Teams";

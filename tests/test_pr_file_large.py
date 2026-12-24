@@ -234,6 +234,11 @@ class ReviewSourceFilePageTests(unittest.TestCase):
             self.assertEqual(cache.get(active), b"aa")
             clock.return_value += 900
             self.assertIsNone(cache.get(active))
+            # Lazy expiry must return the entire byte budget as well.
+            cache.put(active, b"aa")
+            cache.put(idle, b"bb")
+            self.assertEqual(cache.get(active), b"aa")
+            self.assertEqual(cache.get(idle), b"bb")
 
     def test_raw_file_within_the_gateway_memory_budget_is_pageable(self) -> None:
         github = Mock()

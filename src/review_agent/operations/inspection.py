@@ -198,6 +198,11 @@ def sync_github_app_installation(
     installation_id = input_checks.positive(
         provider_installation_id, field="provider_installation_id"
     )
+    with runtime.transaction() as connection:
+        _console_admin_access(connection, access_request)
+        observation = postgres_github_app.observe_installation(
+            connection, installation_id, inventory=True
+        )
     inventory = app_inventory.read_installation_inventory(
         authenticator,
         provider_installation_id=installation_id,
@@ -211,6 +216,7 @@ def sync_github_app_installation(
             definition=inventory.definition,
             status=inventory.status,
             repositories=inventory.repositories,
+            observation=observation,
             actor=actor,
             reason=reason,
         )
@@ -240,6 +246,11 @@ def approve_github_app_installation(
     installation_id = input_checks.positive(
         provider_installation_id, field="provider_installation_id"
     )
+    with runtime.transaction() as connection:
+        _console_admin_access(connection, access_request)
+        observation = postgres_github_app.observe_installation(
+            connection, installation_id
+        )
     metadata = app_inventory.read_installation_metadata(
         authenticator,
         provider_installation_id=installation_id,
@@ -249,7 +260,7 @@ def approve_github_app_installation(
         scope = _console_admin_access(connection, access_request, write=True)
         actor = scope.actor if scope is not None else actor
         installation = postgres_github_app.sync_installation(
-            connection, metadata.definition
+            connection, metadata.definition, observation=observation
         )
         if installation.status is not metadata.status:
             installation = postgres_github_app.set_installation_status(

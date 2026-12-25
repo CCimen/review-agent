@@ -248,6 +248,10 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
         action: Literal["sync", "approve", "enable", "disable", "onboard", "status"],
     ) -> HTTPException:
         if isinstance(error, github_app.RepositoryAccessChanged):
+            if action in ("sync", "approve", "onboard"):
+                return HTTPException(
+                    409, "GitHub access changed. Refresh access and check the installation before trying again."
+                )
             return HTTPException(
                 409, "Repository access changed. Cancel and reopen the action to review the latest settings."
             )

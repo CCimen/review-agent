@@ -7,6 +7,7 @@ import unittest
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import psycopg
@@ -42,22 +43,94 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         with psycopg.connect(DSN) as connection:
             runner.apply_migrations(connection)
 
+    def definition(self) -> github_app.InstallationDefinition:
+        return github_app.InstallationDefinition(
+            provider_installation_id=7001,
+            account_id=8001,
+            account_login="CCimen",
+            account_type=github_app.AccountType.USER,
+            repository_selection=github_app.RepositorySelection.SELECTED,
+            contents_permission=github_app.PermissionLevel.READ,
+            issues_permission=github_app.PermissionLevel.WRITE,
+            pull_requests_permission=github_app.PermissionLevel.WRITE,
+        )
+
     def installation(self) -> github_app.GitHubAppInstallation:
-        with psycopg.connect(DSN) as connection:
-            with connection.transaction():
-                return github_app.sync_installation(
-                    connection,
-                    github_app.InstallationDefinition(
-                        provider_installation_id=7001,
-                        account_id=8001,
-                        account_login="CCimen",
-                        account_type=github_app.AccountType.USER,
-                        repository_selection=github_app.RepositorySelection.SELECTED,
-                        contents_permission=github_app.PermissionLevel.READ,
-                        issues_permission=github_app.PermissionLevel.WRITE,
-                        pull_requests_permission=github_app.PermissionLevel.WRITE,
-                    ),
+        with psycopg.connect(DSN) as connection, connection.transaction():
+            return github_app.sync_installation(connection, self.definition())
+
+    def test_first_onboarding_cannot_reverse_a_removal_during_verification(self) -> None:
+        self.installation()
+        name = "ccimen/new"
+        with psycopg.connect(DSN) as db, db.transaction():
+            before = github_app.observe_repository_access(db, repository=name)
+        with psycopg.connect(DSN) as db, db.transaction():
+            github_app.remove_repository_access_for_installation(
+                db, provider_repository_id=9002, expected_provider_installation_id=7001,
+                actor="github-app", reason="removed",
+            )
+        with psycopg.connect(DSN) as db:
+            with self.assertRaises(github_app.RepositoryAccessChanged), db.transaction():
+                github_app.accept_verified_repository(
+                    db, definition=self.definition(), observation=before,
+                    status=github_app.InstallationStatus.ACTIVE,
+                    repository=github_app.InstallationRepositoryDefinition(9002, name),
+                    profile="standard", actor="admin", reason="onboard",
                 )
+            with db.transaction():
+                self.assertEqual(github_app.list_repository_access(db, limit=1), ())
+
+    def test_old_inventory_cannot_undo_a_new_grant_or_suspension(self) -> None:
+        installation = self.installation()
+        with psycopg.connect(DSN) as db:
+            for change in ("grant", "suspend"):
+                with db.transaction():
+                    before = github_app.observe_installation(db, 7001, inventory=True)
+                with db.transaction():
+                    if change == "grant":
+                        github_app.grant_repository_access(
+                            db, installation_id=installation.id, provider_repository_id=9002,
+                            full_name="CCimen/new", actor="admin", reason="add",
+                        )
+                    else:
+                        github_app.set_installation_status(
+                            db, installation_id=installation.id, actor="github-app",
+                            status=github_app.InstallationStatus.SUSPENDED, reason="suspend",
+                        )
+                with self.assertRaises(github_app.RepositoryAccessChanged), db.transaction():
+                    github_app.reconcile_selected_installation(
+                        db, definition=self.definition(), observation=before, repositories=(),
+                        status=github_app.InstallationStatus.ACTIVE, actor="admin", reason="sync",
+                    )
+            with db.transaction():
+                access = github_app.get_repository_access_by_provider_id(db, 9002)
+            self.assertEqual(access.access_state, github_app.RepositoryAccess.INSTALLATION_SUSPENDED)
+
+    def test_explicit_onboarding_after_reinstall_with_all_repositories(self) -> None:
+        old = self.installation()
+        name = "CCimen/new"
+        replacement = replace(
+            self.definition(), provider_installation_id=7002, repository_selection=github_app.RepositorySelection.ALL
+        )
+        with psycopg.connect(DSN) as db, db.transaction():
+            github_app.grant_repository_access(
+                db, installation_id=old.id, provider_repository_id=9002,
+                full_name=name, actor="github-app", reason="grant",
+            )
+            github_app.set_installation_status(
+                db, installation_id=old.id, status=github_app.InstallationStatus.DELETED,
+                actor="github-app", reason="uninstall",
+            )
+            current = github_app.sync_installation(db, replacement)
+        with psycopg.connect(DSN) as db, db.transaction():
+            _, access = github_app.accept_verified_repository(
+                db, definition=replacement, status=github_app.InstallationStatus.ACTIVE,
+                observation=github_app.observe_repository_access(db, repository=name),
+                repository=github_app.InstallationRepositoryDefinition(9002, name),
+                profile="standard", actor="admin", reason="onboard",
+            )
+        self.assertTrue(access.enabled)
+        self.assertEqual(access.installation_id, current.id)
 
     def test_selected_repository_starts_available_and_disabled(self) -> None:
         installation = self.installation()
@@ -433,16 +506,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                     reason="repository selected",
                 )
 
-        definition = github_app.InstallationDefinition(
-            provider_installation_id=7001,
-            account_id=8001,
-            account_login="CCimen",
-            account_type=github_app.AccountType.USER,
-            repository_selection=github_app.RepositorySelection.SELECTED,
-            contents_permission=github_app.PermissionLevel.READ,
-            issues_permission=github_app.PermissionLevel.WRITE,
-            pull_requests_permission=github_app.PermissionLevel.WRITE,
-        )
+        definition = self.definition()
         repositories = (
             github_app.InstallationRepositoryDefinition(
                 provider_repository_id=9001,
@@ -457,6 +521,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
             with connection.transaction():
                 result = github_app.reconcile_selected_installation(
                     connection,
+                    observation=github_app.observe_installation(connection, 7001, inventory=True),
                     definition=definition,
                     status=github_app.InstallationStatus.ACTIVE,
                     repositories=repositories,
@@ -475,6 +540,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                 first_events = access_events(connection, installation.id)
                 repeated = github_app.reconcile_selected_installation(
                     connection,
+                    observation=github_app.observe_installation(connection, 7001, inventory=True),
                     definition=definition,
                     status=github_app.InstallationStatus.ACTIVE,
                     repositories=repositories,
@@ -533,6 +599,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                 with connection.transaction():
                     github_app.reconcile_selected_installation(
                         connection,
+                        observation=github_app.observe_installation(connection, 7001, inventory=True),
                         definition=github_app.InstallationDefinition(
                             provider_installation_id=7001,
                             account_id=8001,
@@ -647,6 +714,11 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                         pull_requests_permission=github_app.PermissionLevel.READ,
                     ),
                 )
+                with self.assertRaisesRegex(github_app.GitHubAppStateError, "permissions"):
+                    github_app.enable_repository(
+                        connection, repository_id=access.repository_id, profile_key="new",
+                        trigger_mode=github_app.TriggerMode.MANUAL, actor="admin", reason="enable",
+                    )
                 with self.assertRaises(
                     github_app.GitHubAppRepositoryUnauthorized
                 ):

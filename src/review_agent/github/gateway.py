@@ -809,7 +809,13 @@ class ReviewGitHubGateway:
             )
             return True
 
-        return self._provider_feedback(target.provider_repository_id, operation)
+        return run_publication_operation(
+            self._tokens,
+            target.provider_repository_id,
+            operation,
+            purpose="publication",
+            fallback="github_feedback_failed",
+        )
 
     def acknowledge_feedback(
         self,
@@ -859,7 +865,13 @@ class ReviewGitHubGateway:
             )
             return True
 
-        return self._provider_feedback(command.provider_repository_id, operation)
+        return run_publication_operation(
+            self._tokens,
+            command.provider_repository_id,
+            operation,
+            purpose="publication",
+            fallback="github_feedback_failed",
+        )
 
     @staticmethod
     def _current_pull(scope: review_runs.ReviewRunScope, pull: ReviewPullSource) -> bool:
@@ -1500,40 +1512,6 @@ class ReviewGitHubGateway:
             return False
         return True
 
-    def _provider_feedback(
-        self,
-        provider_repository_id: int,
-        operation: Callable[[str], ProviderResult],
-    ) -> ProviderResult:
-        attempt = 0
-        while True:
-            try:
-                token = self._tokens.token_for(
-                    provider_repository_id, purpose="publication"
-                )
-                return operation(token.value)
-            except GitHubAppTokenRetryable as exc:
-                raise GitHubGatewayRetryable("token_exchange_unavailable", retry_at=exc.retry_at) from exc
-            except GitHubAppTokenPermanent as exc:
-                raise GitHubGatewayRejected("provider_authorization_denied") from exc
-            except github_app.GitHubAppRepositoryUnauthorized as exc:
-                raise GitHubGatewayRejected(exc.reason) from exc
-            except GitHubPublicationError as exc:
-                if exc.status == 401 and attempt == 0:
-                    self._tokens.invalidate(
-                        provider_repository_id, purpose="publication"
-                    )
-                    attempt += 1
-                    continue
-                reason = (
-                    exc.code
-                    if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", exc.code)
-                    else "github_feedback_failed"
-                )
-                if exc.retryable:
-                    raise GitHubGatewayRetryable(reason, retry_at=exc.retry_at) from exc
-                raise GitHubGatewayRejected(reason) from exc
-
     def _require_review_acknowledgement(
         self, run_id: int
     ) -> _ReviewAcknowledgementTarget:
@@ -1686,6 +1664,43 @@ def _comparison_interrupted(exc: GitHubReadError | OSError | IncompleteRead) -> 
         exc.retryable and exc.retry_at is None
         and exc.kind in {"invalid_json", "timeout", "unreachable", "http_error"}
     )
+
+
+def run_publication_operation(
+    tokens: GitHubAppTokenService,
+    provider_repository_id: int,
+    operation: Callable[[str], ProviderResult],
+    *,
+    purpose: Literal["publication", "documentation_publication"],
+    fallback: str,
+) -> ProviderResult:
+    """Retry an authorized publication once after invalidating a rejected token."""
+    retried = False
+    while True:
+        try:
+            token = tokens.token_for(provider_repository_id, purpose=purpose)
+            return operation(token.value)
+        except GitHubAppTokenRetryable as exc:
+            raise GitHubGatewayRetryable(
+                "token_exchange_unavailable", retry_at=exc.retry_at
+            ) from exc
+        except GitHubAppTokenPermanent as exc:
+            raise GitHubGatewayRejected("provider_authorization_denied") from exc
+        except github_app.GitHubAppRepositoryUnauthorized as exc:
+            raise GitHubGatewayRejected(exc.reason) from exc
+        except GitHubPublicationError as exc:
+            if exc.status == 401 and not retried:
+                tokens.invalidate(provider_repository_id, purpose=purpose)
+                retried = True
+                continue
+            reason = (
+                exc.code
+                if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", exc.code)
+                else fallback
+            )
+            if exc.retryable:
+                raise GitHubGatewayRetryable(reason, retry_at=exc.retry_at) from exc
+            raise GitHubGatewayRejected(reason) from exc
 
 
 def _github_read_failure(exc: GitHubReadError) -> GitHubGatewayError:

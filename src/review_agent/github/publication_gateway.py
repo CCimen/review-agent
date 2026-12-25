@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-import re
 from typing import Literal, cast
 
 from ..domain.publication import CheckRunDelivery, PublicationId, PublicationPartType, PublicationStatus
@@ -15,12 +14,12 @@ from .app_auth import (
     GitHubAppTokenPermanent,
     GitHubAppTokenRetryable,
     GitHubAppTokenService,
-    GitHubAppTokenPurpose,
 )
 from .gateway import (
     GitHubGatewayProtocolError,
     GitHubGatewayRejected,
     GitHubGatewayRetryable,
+    run_publication_operation,
 )
 from .publication import (
     CheckRun,
@@ -319,8 +318,16 @@ class ReviewPublicationGateway:
                 return result
             return _execute_provider(github, scope, request)
 
-        result = self._provider(scope.provider_repository_id, operation,
-            purpose="documentation_publication" if scope.purpose is ReviewPurpose.DOCUMENTATION or "check_run" in request.operation else "publication")
+        documentation = (
+            scope.purpose is ReviewPurpose.DOCUMENTATION or "check_run" in request.operation
+        )
+        result = run_publication_operation(
+            self._tokens,
+            scope.provider_repository_id,
+            operation,
+            purpose="documentation_publication" if documentation else "publication",
+            fallback="github_publication_failed",
+        )
         self._require_authority(request)
         return result
 
@@ -441,41 +448,6 @@ class ReviewPublicationGateway:
             raise GitHubGatewayRejected("publication_authority_invalid") from exc
         except github_app.GitHubAppRepositoryUnauthorized as exc:
             raise GitHubGatewayRejected(exc.reason) from exc
-
-    def _provider(
-        self,
-        provider_repository_id: int,
-        operation: Callable[[str], PublicationResult],
-        *, purpose: GitHubAppTokenPurpose = "publication",
-    ) -> PublicationResult:
-        attempt = 0
-        while True:
-            try:
-                token = self._tokens.token_for(
-                    provider_repository_id, purpose=purpose
-                )
-                return operation(token.value)
-            except GitHubAppTokenRetryable as exc:
-                raise GitHubGatewayRetryable("token_exchange_unavailable", retry_at=exc.retry_at) from exc
-            except GitHubAppTokenPermanent as exc:
-                raise GitHubGatewayRejected("provider_authorization_denied") from exc
-            except github_app.GitHubAppRepositoryUnauthorized as exc:
-                raise GitHubGatewayRejected(exc.reason) from exc
-            except GitHubPublicationError as exc:
-                if exc.status == 401 and attempt == 0:
-                    self._tokens.invalidate(
-                        provider_repository_id, purpose=purpose
-                    )
-                    attempt += 1
-                    continue
-                reason = (
-                    exc.code
-                    if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", exc.code)
-                    else "github_publication_failed"
-                )
-                if exc.retryable:
-                    raise GitHubGatewayRetryable(reason, retry_at=exc.retry_at) from exc
-                raise GitHubGatewayRejected(reason) from exc
 
 
 def _execute_provider(

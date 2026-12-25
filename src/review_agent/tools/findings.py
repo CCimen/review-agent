@@ -33,6 +33,7 @@ from ..review.tool_runtime import (
     run_subject,
     run_terminal_payload,
     session_part,
+    source_error,
     worker_lease_fence,
 )
 
@@ -102,7 +103,6 @@ def _history_page(
 def finding_history(args: dict[str, Any], **context: Any) -> str:
     try:
         source = gateway_source_session(args, context)
-        repository, pr_number, _ = pull_request_identity(source)
         raw_paths_value = args.get("paths", [])
         if not isinstance(raw_paths_value, list):
             raise ToolInputError("paths must be an array")
@@ -115,10 +115,23 @@ def finding_history(args: dict[str, Any], **context: Any) -> str:
         if scope not in (None, "prior", "paths"):
             raise ToolInputError("scope must be prior or paths")
         part = session_part(context)
-        if scope == "paths" and not raw_paths:
-            raise ToolInputError("scope paths requires at least one changed path")
+        if not raw_paths and (scope == "paths" or (part and scope is None)):
+            raise ToolInputError("path history requires at least one changed path")
         if scope == "prior" and (part or raw_paths):
             raise ToolInputError("prior history requires the main session and an empty paths array")
+        cursor = args.get("cursor")
+        if cursor is None:
+            repository, pr_number, _ = pull_request_identity(source)
+        else:
+            # Authorize each page without fetching the same live PR from GitHub.
+            try:
+                identity = source.client.get_review_identity(
+                    run_id=source.run_id, job_id=source.lease.job_id,
+                    lease_generation=source.lease.lease_generation,
+                )
+            except GitHubGatewayError as exc:
+                raise source_error(exc) from exc
+            repository, pr_number = identity.repository, identity.pr_number
         history = review_findings.load_live_context(
             postgres_runtime(),
             review_findings.FindingContextQuery(
@@ -128,7 +141,7 @@ def finding_history(args: dict[str, Any], **context: Any) -> str:
                 include_recent=scope != "prior",
             ),
         )
-        return _history_page(history, run_id=source.run_id, cursor=args.get("cursor"))
+        return _history_page(history, run_id=source.run_id, cursor=cursor)
     except (
         ToolInputError,
         review_findings.ReviewFindingError,

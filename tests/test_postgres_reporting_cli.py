@@ -1638,6 +1638,8 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         from unittest.mock import patch
 
         from review_agent import capacity
+        from review_agent.github.gateway import GitHubGatewayRejected
+        from review_agent.github.source import ReviewPullSource
         from review_agent.tools import findings as tools
 
         paths = tuple(f"src/rate_{i}.py" for i in range(20))
@@ -1656,16 +1658,22 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         with (
             patch.object(tools, "postgres_runtime", return_value=self.runtime),
             patch.object(tools, "gateway_source_session") as session,
-            patch.object(tools, "pull_request_identity", return_value=(self.repository, 60, {})),
             capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)),
         ):
             session.return_value.run_id = current.run.id
+            client = session.return_value.client
+            pull = ReviewPullSource(self.repository, 60, {})
+            client.get_review_pull.return_value = pull
+            client.get_review_identity.return_value.repository = pull.repository
+            client.get_review_identity.return_value.pr_number = pull.pr_number
             local = read(part=1, paths=[paths[0]])
             self.assertEqual(local["repeat_review_findings"], [])
             self.assertEqual([x["path"] for x in local["recent_findings"]], [paths[0]])
             self.assertIn("error", read(part=1, paths=[], scope="prior"))
             self.assertIn("error", read(part=1, paths=[], scope="paths"))
 
+            self.assertIn("error", read(part=1, paths=[]))
+            client.reset_mock()
             page = read(paths=[], scope="prior")
             self.assertEqual(page["recent_findings"], [])
             cursor = page["next_cursor"]
@@ -1687,6 +1695,21 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                 [item.local_reference for item in batch.items],
             )
 
+            client.get_review_pull.assert_called_once()
+            self.assertTrue(client.get_review_identity.called)
+            with capacity.execution(capacity.CapacityLimits(100_000, 10_000, 100_000)):
+                combined = read(paths=[paths[0]])
+                self.assertEqual(combined["repeat_review_findings"], received)
+                self.assertEqual(combined["recent_findings"], local["recent_findings"])
+                self.assertEqual(read(paths=[paths[0]], scope="paths"), local)
+                self.assertEqual(len(read(paths=[])["recent_findings"]), len(paths))
+
+            session.return_value.run_id += 1
+            self.assertIn("error", read(paths=[], scope="prior", cursor=first_cursor))
+            session.return_value.run_id = current.run.id
+            client.get_review_identity.side_effect = GitHubGatewayRejected("repository_not_authorized")
+            self.assertIn("no longer enabled", read(paths=[], scope="prior", cursor=first_cursor)["error"])
+            client.get_review_identity.side_effect = None
             review_decisions.decide_finding(
                 self.runtime,
                 review_decisions.DecisionRequest(

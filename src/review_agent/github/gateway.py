@@ -67,6 +67,7 @@ from .source import (
     ReviewFilePage,
     ReviewFilePatch,
     ReviewFileCache,
+    ReviewPullIdentity,
     ReviewPullSource,
     ReviewSourceBytes,
     read_added_file_patch,
@@ -333,11 +334,17 @@ class OperatorAppStatus:
             events=tuple(cast(list[str], event_values)),
         )
 
+ReviewSourceOperation = Literal[
+    "pull", "pull_identity", "changed_files", "large_diff", "diff", "file", "added_file_patch",
+    "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy",
+]
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewSourceRequest:
     """Closed source operation plus durable run and worker lease identity."""
 
-    operation: Literal["pull", "changed_files", "large_diff", "diff", "file", "added_file_patch", "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy"]
+    operation: ReviewSourceOperation
     run_id: int
     job_id: int
     lease_generation: int
@@ -358,6 +365,7 @@ class ReviewSourceRequest:
         common = {"operation", "run_id", "job_id", "lease_generation"}
         expected = {
             "pull": common,
+            "pull_identity": common,
             "graph_subject": common,
             "archive": common,
             "documentation_comparison": common,
@@ -376,9 +384,7 @@ class ReviewSourceRequest:
                 "gateway request fields do not match a source operation"
             )
         request = cls(
-            operation=cast(
-                Literal["pull", "changed_files", "large_diff", "diff", "file", "added_file_patch", "graph_subject", "archive", "documentation_comparison", "documentation_file", "documentation_policy"], operation
-            ),
+            operation=cast(ReviewSourceOperation, operation),
             run_id=_positive(value.get("run_id"), "run_id"),
             job_id=_positive(value.get("job_id"), "job_id"),
             lease_generation=_positive(
@@ -456,7 +462,7 @@ class ReviewSourceRequest:
         return request
 
 
-SourceResult = ReviewPullSource | ReviewSourceBytes | ReviewFilePage | ReviewFilePatch | ReviewComparison | ReviewPolicySource | GraphSubject | bytes
+SourceResult = ReviewPullIdentity | ReviewPullSource | ReviewSourceBytes | ReviewFilePage | ReviewFilePatch | ReviewComparison | ReviewPolicySource | GraphSubject | bytes
 ProviderResult = TypeVar("ProviderResult")
 
 
@@ -934,6 +940,8 @@ class ReviewGitHubGateway:
             job_id=request.job_id,
             lease_generation=request.lease_generation,
         )
+        if request.operation == "pull_identity":
+            return ReviewPullIdentity(scope.repository, scope.pr_number)
         if request.operation in {"documentation_comparison", "documentation_file", "documentation_policy"}:
             if scope.run.purpose is not ReviewPurpose.DOCUMENTATION:
                 raise GitHubGatewayRejected("documentation_review_required")

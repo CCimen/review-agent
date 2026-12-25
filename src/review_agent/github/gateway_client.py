@@ -46,6 +46,7 @@ from .source import (
     ReviewPolicySource,
     ReviewFilePage,
     ReviewFilePatch,
+    ReviewPullIdentity,
     ReviewPullSource,
     ReviewSourceBytes,
 )
@@ -259,6 +260,18 @@ class ReviewGitHubGatewayClient:
             payload,
             max_response_bytes=_MAX_PUBLICATION_RESPONSE_BYTES,
         )
+
+    def get_review_identity(
+        self, *, run_id: int, job_id: int, lease_generation: int,
+    ) -> ReviewPullIdentity:
+        decoded = self._post(READ_REVIEW_SOURCE_PATH, {
+            "operation": "pull_identity", "run_id": run_id,
+            "job_id": job_id, "lease_generation": lease_generation,
+        })
+        try:
+            return ReviewPullIdentity.from_mapping(decoded)
+        except GitHubSourceError as exc:
+            raise GitHubGatewayProtocolError(str(exc)) from exc
 
     def get_review_pull(
         self,

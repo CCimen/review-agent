@@ -30,7 +30,12 @@ from ..postgres.runtime import (
     PostgreSQLRuntimeRole,
     PostgreSQLRuntimeError,
 )
-from ..settings import PostgresDatabaseUrl, ReviewAgentSettings, SettingsError
+from ..settings import (
+    PostgresDatabaseUrl,
+    ReviewAgentSettings,
+    SettingsError,
+    positive_integer,
+)
 
 
 GITHUB_APP_PATH = "/webhooks/github-app"
@@ -78,7 +83,7 @@ def load_config(environment: Mapping[str, str] | None = None) -> AdmissionConfig
         profile=settings.profile,
         github_app_secret=github_app_secret,
         contract_environment=review_contract.deployment_environment(values),
-        webhook_delivery_max_attempts=_positive_integer(
+        webhook_delivery_max_attempts=positive_integer(
             values, "REVIEW_AGENT_WEBHOOK_DELIVERY_MAX_ATTEMPTS", 3
         ),
     )
@@ -193,23 +198,10 @@ def response_body(status: str) -> bytes:
 GITHUB_APP_MAX_BODY_BYTES = 2_097_152
 
 
-def _positive_integer(
-    environment: Mapping[str, str], name: str, default: int
-) -> int:
-    raw = environment.get(name, str(default)).strip()
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise SettingsError(f"{name} must be an integer") from exc
-    if value < 1:
-        raise SettingsError(f"{name} must be positive")
-    return value
-
-
 def _bounded_positive_integer(
     environment: Mapping[str, str], name: str, default: int, maximum: int
 ) -> int:
-    value = _positive_integer(environment, name, default)
+    value = positive_integer(environment, name, default)
     if value > maximum:
         raise SettingsError(f"{name} must not exceed {maximum}")
     return value
@@ -236,10 +228,10 @@ def load_server_config(
             GITHUB_APP_MAX_BODY_BYTES,
             GITHUB_APP_MAX_BODY_BYTES,
         ),
-        max_concurrent_requests=_positive_integer(
+        max_concurrent_requests=positive_integer(
             values, "REVIEW_AGENT_ADMISSION_MAX_CONCURRENT_REQUESTS", 8
         ),
-        request_timeout_seconds=_positive_integer(
+        request_timeout_seconds=positive_integer(
             values, "REVIEW_AGENT_ADMISSION_REQUEST_TIMEOUT_SECONDS", 30
         ),
     )

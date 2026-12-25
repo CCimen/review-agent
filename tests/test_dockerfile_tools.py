@@ -57,20 +57,6 @@ class DockerfileToolsTests(unittest.TestCase):
             "ln -s /opt/hermes/.venv/bin/review-agent-* /usr/local/bin/", dockerfile
         )
 
-    def test_container_installs_the_pinned_python_dependencies(self) -> None:
-        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-
-        self.assertIn(
-            "COPY --chown=root:root requirements.txt /opt/review-agent-requirements.txt",
-            dockerfile,
-        )
-        self.assertIn(
-            "uv pip install --no-config --no-cache --python /opt/hermes/.venv/bin/python \\\n"
-            "        --requirement /opt/review-agent-requirements.txt \\\n"
-            "        --requirement /opt/review-agent-hermes-requirements.txt",
-            dockerfile,
-        )
-
     def test_docker_build_context_excludes_python_bytecode(self) -> None:
         lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 
@@ -91,7 +77,6 @@ class DockerfileToolsTests(unittest.TestCase):
 
         self.assertIn("apt-get -o Acquire::Retries=3 upgrade", dockerfile)
         self.assertNotIn("apt-get -o Acquire::Retries=3 install", dockerfile)
-        self.assertIn("/usr/local/lib/node_modules/npm", dockerfile)
 
     def test_container_records_the_pinned_hermes_base_for_contracts(self) -> None:
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")

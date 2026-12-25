@@ -190,6 +190,17 @@ class WorkerBoundaryTests(unittest.TestCase):
                 "hermes": {"failed": True, "error": "API call failed after 3 retries: overloaded",
                            "error_code": "agent_error"},
             }).encode())
+            for reason, source_code, expected in (
+                ("length", "iteration_budget_exhausted", "hermes_iteration_budget_exhausted"),
+                ("length", "output_truncated", "hermes_output_truncated"),
+                ("cancelled", "agent_error", "hermes_cancelled"),
+            ):
+                with self.subTest(reason=reason, source_code=source_code):
+                    stopped = failure(json.dumps({
+                        "choices": [{"finish_reason": reason}],
+                        "hermes": {"completed": False, "error_code": source_code},
+                    }).encode())
+                    self.assertEqual(stopped.code, expected)
             incomplete = failure(json.dumps({"error": {
                 "message": "Agent run did not produce a response.", "code": "agent_incomplete",
             }}).encode(), status=502)

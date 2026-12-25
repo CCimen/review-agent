@@ -206,45 +206,33 @@ the resolved dependencies before removing or changing an override.
 
 ## Runtime dependency pins
 
-`HERMES_IMAGE` is pinned to the Hermes v2026.9.7 release tag and its immutable
+`HERMES_IMAGE` is pinned to the Hermes v1.1.1 release tag and its immutable
 multi-platform digest in `.env.example`, `compose.yaml`, and `Dockerfile`.
 Update the tag and digest together through a reviewed dependency bump; never
 use the moving `latest` or `main` tag. Hermes owns the supported provider
 integrations; the Review Agent renders the selected provider, model, and effort
 into managed config.
 
-The pinned Hermes image supplies Python 3.13.5, and its installed package
-requires Python below 3.14, so the main and graph environments keep 3.13.5. The
-admin image and PostgreSQL CI checks use Python 3.14.7. The bundle CI check runs
-on 3.13.5 to cover the Hermes runtime. Recheck the upstream constraint when
-changing Hermes; upgrading the admin runtime does not change Hermes's
-interpreter.
+The Hermes runtime, graph environment and bundle CI use Python 3.14.9.
+Hermes supplies the Python dependencies in its own lockfile except for
+the PostgreSQL driver and pool in `requirements/requirements-hermes.txt`.
+The image check verifies the installed wheel's core and Hermes requirements
+against that environment. Keep the console and local test pins in
+`requirements.txt` separate to avoid downgrading the runtime.
 
-The main runtime's `requirements.txt` pins, over versions inherited from Hermes:
+Check the upstream tag, Docker manifest and both platforms' install stamps.
+Hermes v1.1.1 still declares 1.0.6 in its
+[package metadata](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/pyproject.toml).
+Use the install stamp commit and pinned digest to identify the build.
+Recheck the source hashes for both auxiliary modules and the account usage
+reader before applying the local patches. Run the offline image checks to
+verify the managed profile, tools visible to the model, session identity,
+compression, account selection and quota handling.
 
-- `httpx2` 2.12.0, which selects the matching `httpcore2` release, for
-  [WebSocket TLS through SOCKS proxies](https://github.com/pydantic/httpx2/security/advisories/GHSA-7mj9-2mp8-4m2p)
-  and [unbounded response decompression](https://github.com/pydantic/httpx2/security/advisories/GHSA-8xx6-hgc6-gc2m);
-- `anyio` 4.15.1 over the inherited 4.12.1 for the critical CVE-2026-63374,
-  matching the admin and code-graph environments;
-- `urllib3` 2.8.0 for its
-  [HTTPS proxy TLS and streaming fixes](https://github.com/urllib3/urllib3/releases/tag/2.8.0).
-
-`requirements/requirements-hermes.txt` pins `pillow` 13.0.0, `pyasn1` 0.6.5,
-`oauthlib` 4.0.1, `certifi` 2026.10.18, `brotlicffi` 1.2.1.0 and `mcp` 2.2.0,
-whose inherited versions fail the release image scan. Only the runtime image
-installs it, into the Hermes environment; the admin lock includes
-`requirements.txt` and stays free of these packages. Hermes declares exact
-Pillow and certifi versions and uses Pillow for image processing, which the
-managed review profile disables.
-
-The runtime image removes the inherited SSH client, C headers, system
-libxml2 and the unused RIST media library with its libmbedcrypto16 dependency.
-The managed reviewer uses HTTPS, text and prebuilt graph parsers. The image
-applies security updates from the pinned base's Debian release at build time and
-replaces its `uv` binary from a second digest-pinned upstream image. Reassess
-these pins when updating the Hermes base, using the built image's dependency
-inventory, compatibility checks, and vulnerability report.
+The runtime removes the inherited SSH client, C headers, system libxml2
+and unused Node dependency trees. It applies Debian updates at build time
+and installs a digest-pinned `uv` for the Review Agent build. Check the
+built image's dependency inventory and vulnerability report on every bump.
 
 ## Release evidence
 

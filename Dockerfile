@@ -1,4 +1,4 @@
-ARG HERMES_IMAGE=nousresearch/hermes-agent:v2026.9.7@sha256:63bfb6d732f49a55d453e801057273785cc61e0f6ee43db3fa2f2a79846301b7
+ARG HERMES_IMAGE=nousresearch/hermes-agent:v1.1.1@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f
 ARG REVIEW_AGENT_UV_IMAGE=ghcr.io/astral-sh/uv:0.12.7-python3.13-trixie@sha256:767ae9f0bb33c54c8b6d1fc7e1ec842f85b18146936d7d0b9f16a357cec4f3fe
 FROM ${REVIEW_AGENT_UV_IMAGE} AS review_agent_uv
 # The package's wheel is built here, so the build backend that pyproject.toml
@@ -16,22 +16,20 @@ USER root
 # published after that image was built still need to be applied to the release
 # candidate. The configured review gateway uses Python; Hermes' frontend builds
 # and npm-based tools are disabled. Remove their unused dependency trees.
-# The managed reviewer uses HTTPS, text and prebuilt graph parsers. Remove
-# unused SSH, XML, compiler and media packages, including the RIST libraries.
+# Git comparisons use HTTPS. No compilers or system XML libraries are needed.
 RUN apt-get -o Acquire::Retries=3 update \
     && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 upgrade \
         -y --no-install-recommends \
     && DEBIAN_FRONTEND=noninteractive apt-get purge \
-        -y linux-libc-dev openssh-client libxml2 librist4 libmbedcrypto16 \
+        -y linux-libc-dev openssh-client libxml2 \
     && rm -rf /var/lib/apt/lists/* \
-        /usr/local/lib/node_modules/npm /opt/hermes/node_modules \
+        /opt/hermes/node_modules /opt/hermes/plugins/platforms/photon/sidecar/node_modules \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/uvx
 COPY --chmod=0755 --from=review_agent_uv /usr/local/bin/uv /usr/local/bin/uv
-COPY --chown=root:root requirements.txt /opt/review-agent-requirements.txt
+# Keep Hermes' pinned Python environment intact. Only the PostgreSQL driver
+# and connection pool are missing from the base image.
 COPY --chown=root:root requirements/requirements-hermes.txt /opt/review-agent-hermes-requirements.txt
-# Hermes' project overrides must not replace Review Agent's dependency pins.
 RUN uv pip install --no-config --no-cache --python /opt/hermes/.venv/bin/python \
-        --requirement /opt/review-agent-requirements.txt \
         --requirement /opt/review-agent-hermes-requirements.txt
 
 # Graph parsing runs in a separate service and environment. Its dependencies do
@@ -55,8 +53,9 @@ LABEL org.opencontainers.image.version=$REVIEW_AGENT_VERSION \
 # Keep inference and quota reads bound to the selected account. Check upstream
 # source before applying the pinned changes to its existing owners.
 RUN printf '%s\n' \
-        '1fae4b096f75878de687c8f1f6554b2458321a437a2febae45e317e58e3bb0b1  /opt/hermes/agent/auxiliary_client.py' \
-        '57baab45e75e871b8dc150a1c0511a3f5ac2d3450faccfb5580a64e039a0f46a  /opt/hermes/agent/account_usage.py' \
+        '4ad8679a8d70e8b89ccfb78814897ebabfbfe3570c832ba50437a8b91d5713fc  /opt/hermes/agent/auxiliary_client.py' \
+        'd7d24e9306b710f174def8d3de9540ede9d5bd8fe54f05a7d87439768f6d590f  /opt/hermes/agent/auxiliary_task_config.py' \
+        'e4870b32e955c0c611c300371dd64f636180658dc3115e097c43311c2e283cd7  /opt/hermes/agent/account_usage.py' \
         | sha256sum -c - \
     && git -C /opt/hermes apply --check /opt/review-agent-bootstrap/hermes/auxiliary-no-fallback.patch \
     && git -C /opt/hermes apply /opt/review-agent-bootstrap/hermes/auxiliary-no-fallback.patch \

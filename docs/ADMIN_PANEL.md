@@ -554,7 +554,7 @@ with `API_SERVER_KEY`, which is not passed to the admin service. Recreate Hermes
 and its provider-control service in the same Compose operation. Health shows
 these engine checks separately from worker heartbeats and container state; they
 do not call the model provider. See the
-[pinned Hermes API contract](https://github.com/NousResearch/hermes-agent/blob/v2026.9.7/website/docs/user-guide/features/api-server.md).
+[pinned Hermes API contract](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/apps/docs/content/en/user-guide/features/api-server.md).
 
 Without provider control or Dokploy, the console reports those parts as
 unavailable; history, quality and database-backed controls still work.

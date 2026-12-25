@@ -2,7 +2,6 @@
 !pyproject.toml
 !LICENSE
 !NOTICE.md
-!requirements.txt
 !requirements/
 !requirements/requirements-code-graph.txt
 !requirements/requirements-hermes.txt

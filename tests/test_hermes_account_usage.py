@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 @unittest.skipUnless(importlib.util.find_spec("hermes_cli"), "requires Hermes")
 class HermesAccountUsageTests(unittest.TestCase):
-    def fetch(self, payload: object):
+    def fetch(self, payload: object, *, status: int = 200):
         import httpx
         from agent.account_usage import fetch_account_usage
 
@@ -20,8 +20,8 @@ class HermesAccountUsageTests(unittest.TestCase):
             self.assertEqual(request.headers["ChatGPT-Account-Id"], "account-a")
             self.assertEqual(request.headers["Authorization"], "Bearer test-token")
             if isinstance(payload, bytes):
-                return httpx.Response(200, content=payload)
-            return httpx.Response(200, json=payload)
+                return httpx.Response(status, content=payload)
+            return httpx.Response(status, json=payload)
 
         transport = httpx.MockTransport(respond)
         with (
@@ -31,22 +31,19 @@ class HermesAccountUsageTests(unittest.TestCase):
                     transport=transport, **kwargs
                 ),
             ),
-            patch(
-                "agent.account_usage.resolve_codex_runtime_credentials",
-                side_effect=AssertionError("Explicit usage must keep its account"),
-            ),
-            patch(
-                "agent.account_usage._read_codex_tokens",
-                side_effect=AssertionError("Do not read another account header"),
-            ),
+            patch("agent.account_usage.resolve_codex_runtime_credentials") as resolve,
+            patch("agent.account_usage._read_codex_tokens") as read_tokens,
         ):
-            return fetch_account_usage(
+            snapshot = fetch_account_usage(
                 "openai-codex",
                 api_key="test-token",
                 base_url="https://chatgpt.com/backend-api/codex",
                 account_id="account-a",
                 user_id="user-a",
             )
+        resolve.assert_not_called()
+        read_tokens.assert_not_called()
+        return snapshot
 
     def test_account_quota_preserves_buckets_units_and_missing_values(self) -> None:
         snapshot = self.fetch(
@@ -109,6 +106,11 @@ class HermesAccountUsageTests(unittest.TestCase):
     def test_wrong_account_response_is_unavailable(self) -> None:
         self.assertIsNone(self.fetch({"account_id": "account-b"}))
         self.assertIsNone(self.fetch({"account_id": "account-a", "user_id": "user-b"}))
+
+    def test_explicit_quota_failure_returns_no_snapshot_or_credential_retry(self) -> None:
+        for status in (401, 429):
+            with self.subTest(status=status):
+                self.assertIsNone(self.fetch({}, status=status))
 
     def test_oversized_response_is_unavailable(self) -> None:
         self.assertIsNone(

@@ -558,6 +558,15 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
+#### Source builds after 0.5.0-rc.4
+
+The runtime now uses Hermes v1.1.1. Remove an old `HERMES_IMAGE` override
+or match the exact reference in this checkout's `.env.example`. Drain
+reviews before rebuilding and rerun the profile installer for every model
+connection. Restart the gateway and workers together. The managed profile
+changes, so request any review reporting `review_contract_changed` again.
+The published rc.4 images retain their original Hermes version.
+
 #### Upgrading to 0.5.0-rc.4
 
 This is a prerelease. **Check for updates** lists stable releases only.

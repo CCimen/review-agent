@@ -1,4 +1,4 @@
-_config_version: 41
+_config_version: 61
 
 group_sessions_per_user: true
 
@@ -39,13 +39,8 @@ display:
   busy_ack_enabled: false
   long_running_notifications: false
 
-# Hermes' default compression threshold (0.50) compacts at half the context window,
-# which caused frequent mid-review compaction and noisy "Compacting context" PR
-# comments. 0.80 keeps normal and medium reviews uncompacted. Keep the legacy
-# codex_gpt55_autoraise setting off so its "raised to 85%" notice never posts as a
-# comment. Review parts are sized from window x threshold, so this block sets no
-# per-model thresholds or absolute token caps, and model sets no max_tokens output
-# reservation. (The gateway session-hygiene safety net stays fixed at 85%.)
+# Size review parts against the same threshold Hermes uses. A per-model
+# override or automatic Codex increase would make that estimate inconsistent.
 compression:
   threshold: 0.80
   codex_gpt55_autoraise: false
@@ -56,9 +51,11 @@ terminal:
   timeout: 60
   home_mode: profile
 
-# The webhook review gets only the purpose-built PR tools plus the narrow
-# deterministic publisher. Hermes logs the final agent receipt; it does not post
-# the model's final text through generic github_comment delivery.
+tools:
+  # The review procedure calls its small, fixed toolset directly.
+  tool_search:
+    enabled: 'off'
+
 platform_toolsets:
   cli:
     - review_agent

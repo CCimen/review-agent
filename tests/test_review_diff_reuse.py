@@ -234,6 +234,54 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.assertEqual(self.record.call_count, 4)
         self.assertEqual(self.client.get_review_diff.call_count, 4)
 
+    def test_parts_refetch_only_matching_rest_pages_and_never_share_text(self) -> None:
+        files = [
+            {"filename": f"src/{i:03}.go", "status": "modified", "sha": f"{i:040x}",
+             "additions": 1, "deletions": 1, "changes": 2, "patch": f"@@ -1 +1 @@\n-x\n+{i}"}
+            for i in range(201)
+        ]
+        self.pull.update(changed_files=201, additions=201, deletions=201)
+        inventory = {item["filename"]: ("modified", None) for item in files}
+        pages: list[int] = []
+
+        def page(*, per_page, page, **_kwargs):
+            pages.append(page)
+            start = (page - 1) * per_page
+            return SimpleNamespace(
+                state="ok", truncated=False, headers={},
+                body=json.dumps(files[start:start + per_page]).encode(),
+            )
+
+        def read(part: int, paths: list[str]):
+            self.source.lease.job_id = part
+            result = json.loads(tools.pr_diff.__wrapped__(
+                {"run_id": 91, "paths": paths}, review_part=part,
+            ))
+            self.assertEqual(result.get("paths_returned"), paths, result)
+            return result["diff"]
+
+        self.client.get_changed_files_page.side_effect = page
+        with patch.object(coverage, "registered_inventory", return_value=inventory):
+            read(1, ["src/001.go"])
+            self.assertEqual(pages, [1, 2, 3])
+            pages.clear()
+            read(2, ["src/099.go", "src/100.go"])
+            read(2, ["src/126.go"])
+            self.assertEqual(pages, [1, 2])
+            pages.clear()
+            # A request outside the targeted pages must still see its file.
+            read(2, ["src/200.go"])
+            self.assertEqual(pages, [1, 2, 3])
+            pages.clear()
+            # Same names, status, counts and head blobs, different patch.
+            files[124]["patch"] = "@@ -1 +1 @@\n-y\n+124"
+            self.assertIn("-y\n+124", read(3, ["src/124.go"]))
+            self.assertEqual(pages, [2, 1, 2, 3])
+            pages.clear()
+            diff_cache.snapshots.release_run(91)
+            read(4, ["src/200.go"])
+            self.assertEqual(pages, [1, 2, 3])
+
     def test_only_a_verified_git_inventory_can_share_blocks_across_parts(self) -> None:
         self.pull.update(changed_files=3001, additions=0, deletions=0)
         paths = {f"src/{i:04}.py": ("modified", None) for i in range(1, 3001)}

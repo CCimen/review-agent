@@ -32,9 +32,11 @@ from ..review.source_initialization import (
     enumerate_changed_file_index as _enumerate_changed_file_index,
     initialize_review,
     load_changed_files,
+    read_matching_pages,
     registered_git_changes,
     require_matching_pull_counts,
 )
+from ..postgres import coverage
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.jobs import ReviewJobLeaseLost
 from ..postgres.runtime import PostgreSQLRuntimeError, TRANSIENT_DATABASE_ERRORS
@@ -616,7 +618,10 @@ def _validate_diff_fill(source: GatewaySourceSession, key: DiffSnapshotKey) -> J
 _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_authorized"})
 
 
-def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject) -> DiffSnapshot:
+def _patch_snapshot(
+    source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject,
+    part_paths: tuple[str, ...] = (),
+) -> DiffSnapshot:
     # pr_diff already checked this lease, repository and both revisions.
     cache = diff_cache.snapshots
     if (cached := cache.get(key, "patches")) is not None:
@@ -665,22 +670,80 @@ def _patch_snapshot(source: GatewaySourceSession, key: DiffSnapshotKey, pull: Js
         if shared is not None:
             return shared
 
-    # REST inventory and recoverable added blobs remain private to this lease.
-    index = _enumerate_changed_file_index(source, reported=key.reported_files)
+    return _rest_snapshot(source, key, pull, part_paths)
+
+
+def _rest_snapshot(
+    source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject,
+    part_paths: tuple[str, ...],
+) -> DiffSnapshot:
+    cache = diff_cache.snapshots
+    track = bool(part_paths) and (
+        changed_files.DEFAULT_PER_PAGE_SEQUENCE[0] < key.reported_files
+        <= changed_files.GITHUB_PR_FILES_LIMIT
+    )
+    shared = replace(key, job_id=None, lease_generation=None)
+    if track and (directory := cache.get(shared, "pages")) is not None:
+        snapshot = _read_part_pages(source, key, pull, part_paths, directory)
+        if snapshot is not None:
+            return snapshot
+        track = False
+
+    index = _enumerate_changed_file_index(source, reported=key.reported_files, track_pages=track)
+    snapshot = _prepare_patches(index.files, index.index_state)
+    current = _validate_diff_fill(source, key)
+    if track and len(index.page_hints) == key.reported_files:
+        require_matching_pull_counts(pull, current)
+        with postgres_runtime().transaction() as connection:
+            registered = coverage.registered_inventory(connection, run_id=ReviewRunId(key.run_id))
+        if registered == {f["path"]: (f["status"], f["previous_path"]) for f in index.files}:
+            cache.put(shared, "pages", DiffSnapshot(None, page_hints=index.page_hints))
+    if index.index_state != "incomplete":
+        cache.put(key, "patches", snapshot)
+    return snapshot
+
+
+def _read_part_pages(
+    source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject,
+    paths: tuple[str, ...], directory: DiffSnapshot,
+) -> DiffSnapshot | None:
+    """Try one targeted fill per lease. A later miss uses the full pager."""
+    cache = diff_cache.snapshots
+    if (local := cache.get(key, "pages")) is not None:
+        return local if all(path in local.page_hints for path in paths) else None
+
+    hints = directory.page_hints
+    if any(path not in hints for path in paths):
+        return None
+    pages = tuple(sorted({hints[path] for path in paths}, key=lambda hint: hint.page))
+    if len(pages) * pages[0].per_page >= key.reported_files:
+        return None
+
+    files = read_matching_pages(source, pages)
+    require_matching_pull_counts(pull, _validate_diff_fill(source, key))
+    if files is None:
+        return None
+    available = {f["path"]: hints[f["path"]] for f in files}
+    if not all(path in available for path in paths):
+        return None
+    snapshot = replace(_prepare_patches(files, "complete"), page_hints=available)
+    cache.put(key, "pages", snapshot)
+    return snapshot
+
+
+def _prepare_patches(
+    files: list[domain_diff.ChangedFile], state: changed_files.IndexState,
+) -> DiffSnapshot:
     added = {
         entry["path"]: entry["blob_sha"]
-        for entry in index.files
+        for entry in files
         if entry["status"] == "added" and entry["patch_state"] == "missing"
         and entry["changes"] > 0 and GIT_BLOB_SHA_RE.fullmatch(entry["blob_sha"])
     }
     diff = domain_diff.prepare_fallback_diff(
-        entry for entry in index.files if entry["path"] not in added
+        entry for entry in files if entry["path"] not in added
     )
-    snapshot = DiffSnapshot(diff, index.index_state, added)
-    _validate_diff_fill(source, key)
-    if index.index_state != "incomplete":
-        cache.put(key, "patches", snapshot)
-    return snapshot
+    return DiffSnapshot(diff, state, added)
 
 
 def _added_diff(
@@ -866,7 +929,7 @@ def _pr_diff_from_patches(
     part: int = 0,
 ) -> str:
     """Render the diff from per-file patches when GitHub refuses the whole-PR diff."""
-    snapshot = _patch_snapshot(source, key, pull)
+    snapshot = _patch_snapshot(source, key, pull, (path,) if part and path else ())
     assert snapshot.diff is not None
     diff = snapshot.diff
     if blob_sha := snapshot.added_blobs.get(path):
@@ -1033,7 +1096,7 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             return _pr_diff_batch(
                 repository=repository, number=number, run_id=run_id,
                 paths=paths, max_chars=max_chars,
-                snapshot=snapshot if rendered else _patch_snapshot(source, key, pull),
+                snapshot=snapshot if rendered else _patch_snapshot(source, key, pull, paths if part else ()),
                 diff_source="rendered" if rendered else "per_file_patch",
                 part=part,
             )

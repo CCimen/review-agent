@@ -15,7 +15,8 @@ claiming coverage it could not obtain.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import hashlib
 import json
 from typing import Any, Literal, Protocol, TypeVar, cast
 
@@ -44,12 +45,20 @@ class RequestFn(Protocol):
     ) -> tuple[bytes, bool, dict[str, str]]: ...
 
 
+@dataclass(frozen=True, slots=True)
+class PageHint:
+    per_page: int
+    page: int
+    digest: bytes
+
+
 @dataclass(frozen=True)
 class ChangedFileIndex:
     files: list[ChangedFile]
     index_state: IndexState
     reported: int
     registered: int
+    page_hints: dict[str, PageHint] = field(default_factory=dict[str, PageHint])
 
 
 def _int(value: Any, default: int = 0) -> int:
@@ -129,6 +138,7 @@ def collect_changed_files(
     *,
     max_files: int = GITHUB_PR_FILES_LIMIT,
     per_page_sequence: tuple[int, ...] = DEFAULT_PER_PAGE_SEQUENCE,
+    pages: list[PageHint] | None = None,
 ) -> tuple[list[_T], bool]:
     """Project each page before fetching more. Return results and terminal-pass flag.
 
@@ -141,6 +151,8 @@ def collect_changed_files(
         terminal = size is None
         per_page = 1 if size is None else size
         items: list[_T] = []
+        if pages is not None:
+            pages.clear()
         for page in range(1, max_files + 1):
             raw, truncated, _ = request(per_page, page)
             if truncated:
@@ -148,11 +160,22 @@ def collect_changed_files(
                     continue
                 break
             entries = _project_page(raw, project, max_files - len(items))
+            if pages is not None and not terminal and entries:
+                hint = PageHint(per_page, page, hashlib.sha256(raw).digest())
+                pages.extend([hint] * len(entries))
             items.extend(entries)
             if len(entries) < per_page or len(items) >= max_files:
                 return items, terminal
         else:
             return items, terminal
+
+
+def read_matching_page(request: RequestFn, hint: PageHint) -> list[ChangedFile] | None:
+    """A fresh response must match the complete pass, including the patch text."""
+    raw, truncated, _ = request(hint.per_page, hint.page)
+    if truncated or hashlib.sha256(raw).digest() != hint.digest:
+        return None
+    return _project_page(raw, lambda entry: entry, hint.per_page)
 
 
 def enumerate_changed_files(
@@ -161,9 +184,12 @@ def enumerate_changed_files(
     reported: int,
     max_files: int = GITHUB_PR_FILES_LIMIT,
     per_page_sequence: tuple[int, ...] = DEFAULT_PER_PAGE_SEQUENCE,
+    track_pages: bool = False,
 ) -> ChangedFileIndex:
+    pages: list[PageHint] = []
     files, terminal = collect_changed_files(
-        request, lambda entry: entry, max_files=max_files, per_page_sequence=per_page_sequence
+        request, lambda entry: entry, max_files=max_files,
+        per_page_sequence=per_page_sequence, pages=pages if track_pages else None,
     )
     registered = len(files)
     if registered >= reported and registered > 0:
@@ -174,4 +200,7 @@ def enumerate_changed_files(
         state = "budget_exceeded"
     else:
         state = "incomplete"
-    return ChangedFileIndex(files=files, index_state=state, reported=reported, registered=registered)
+    hints: dict[str, PageHint] = {}
+    if pages and registered == reported and pages[0] != pages[-1]:
+        hints = {f["path"]: page for f, page in zip(files, pages, strict=True)}
+    return ChangedFileIndex(files, state, reported, registered, hints)

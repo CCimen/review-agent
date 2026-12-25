@@ -109,8 +109,12 @@ class PythonBundleWorkflowTests(unittest.TestCase):
         tag_sha = "a" * 40
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory)
+            (temporary / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
             llms = temporary / "website" / "static" / "llms.txt"
             llms.parent.mkdir(parents=True)
+            snapshot = named_step(build, "Publish stable update information")
+            destination = temporary / "website/build/stable.json"
+            destination.parent.mkdir()
             llms.write_text("Release state: v1.2.3\n", encoding="utf-8")
             fake_gh = temporary / "bin" / "gh"
             fake_gh.parent.mkdir()
@@ -121,6 +125,12 @@ class PythonBundleWorkflowTests(unittest.TestCase):
                     set -euo pipefail
                     query="${@: -1}"
                     case "$*" in
+                      "release view --json tagName --jq .tagName")
+                        echo v1.2.3 ;;
+                      "release download v1.2.3 --pattern SOURCE-SHA.txt --output -")
+                        echo "$TAG_SHA" ;;
+                      "release download v1.2.3 --pattern IMAGE-DIGESTS.txt --output -")
+                        echo "$MANIFESTS" ;;
                       "release view v1.2.3 --json assets --jq .assets[].name")
                         echo IMAGE-DIGESTS.txt ;;
                       "api repos/example/review-agent/commits/v1.2.3 --jq .sha")
@@ -137,6 +147,13 @@ class PythonBundleWorkflowTests(unittest.TestCase):
             )
             fake_gh.chmod(0o755)
             verify = {"name": "verify", "conclusion": "success"}
+            runtime = "ghcr.io/ccimen/review-agent"
+            admin = runtime + "-admin"
+            manifests = (
+                f"review-agent-admin manifest {admin}:v1.2.3 {admin}@sha256:{'a' * 64}\n"
+                f"review-agent linux/arm64 {runtime}:v1.2.3 {runtime}@sha256:{'b' * 64}\n"
+                f"review-agent manifest {runtime}:v1.2.3 {runtime}@sha256:{'c' * 64}"
+            )
             promotion = {"name": "Publish qualified version tags", "conclusion": "success"}
             for run, run_jobs, qualified in (
                 ((tag_sha, "completed", "success"), [verify, promotion], True),
@@ -185,6 +202,27 @@ class PythonBundleWorkflowTests(unittest.TestCase):
                     self.assertEqual(
                         qualified, completed.returncode == 0, completed.stderr
                     )
+                    if qualified:
+                        successful_run = environment
+
+            for rows, valid in (
+                (manifests, True),
+                (manifests.replace(admin + "@", runtime + "@"), False),
+            ):
+                result = subprocess.run(
+                    ["bash", "-e", "-c", str(snapshot["run"])],
+                    cwd=temporary,
+                    env=dict(successful_run, MANIFESTS=rows, RUNNER_TEMP=directory),
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                self.assertEqual(destination.exists(), valid)
+                if valid:
+                    data = json.loads(destination.read_text())
+                    self.assertEqual(data["revision"], tag_sha)
+                    self.assertEqual(data["runtime_image"], runtime + "@sha256:" + "c" * 64)
+                    self.assertEqual(data["admin_image"], admin + "@sha256:" + "a" * 64)
+                    destination.unlink()
         step_names = [
             str(mapping(step).get("name", "")) for step in sequence(build["steps"])
         ]

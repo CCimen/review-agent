@@ -128,6 +128,11 @@ are recorded before tool installation and checked against the generated inventor
    retriggers publication automatically; a maintained-branch backport leaves
    `main`'s documentation version unchanged. If needed, run **Publish
    documentation** manually from `main` after qualification.
+   Upstream Pages also publishes `stable.json` for the latest stable GitHub
+   release, which can differ from the documented version. Check its revision
+   and both manifest references against the release assets. If the stable
+   check fails, Pages can publish the docs without update information.
+   Rerun publication after correcting the release or withdrawing a version.
 7. Deploy the immutable digest only after the full release workflow succeeds
    and the generated vulnerability summary is visible, through the
    [upgrade procedure](docs/DEPLOYMENT.md#upgrade-and-roll-back-production).

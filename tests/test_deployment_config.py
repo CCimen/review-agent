@@ -459,16 +459,23 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertEqual(1, len(scripts))
         stopped = "review-postgres running\nhermes-review exited\nreview-admin exited\n"
 
-        def run(states: str, failing: str = "no step fails") -> tuple[int, list[str]]:
+        pinned = "registry.example:5000/team/runtime@sha256:" + "1" * 64
+
+        def run(
+            states: str, failing: str = "no step fails", *, images: str = pinned
+        ) -> tuple[int, list[str]]:
             with tempfile.TemporaryDirectory() as directory:
                 calls = Path(directory) / "calls"
                 listing = Path(directory) / "states"
                 listing.write_text(states, encoding="utf-8")
+                references = Path(directory) / "images"
+                references.write_text(images, encoding="utf-8")
                 stub = Path(directory) / "docker"
                 stub.write_text(
                     "#!/bin/sh\n"
                     f'echo "docker $*" >> "{calls}"\n'
                     'case "$*" in\n'
+                    f'  "compose config --images") cat "{references}";;\n'
                     '  "compose config --services") printf "%s\\n" review-postgres '
                     "review-profile-install review-db-migrate hermes-review review-admin;;\n"
                     f'  "compose ps --all --format"*) cat "{listing}";;\n'
@@ -497,6 +504,12 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertEqual(1, len(start))
         self.assertTrue(start[0].endswith(" hermes-review review-admin"))
         self.assertEqual("docker compose ps", calls[-1])
+
+        for images in ("", "postgres:17-alpine", pinned + "\nreview-agent-admin:local"):
+            with self.subTest(images=images):
+                code, calls = run(stopped, images=images)
+                self.assertNotEqual(0, code)
+                self.assertTrue(all(call.startswith("docker compose config ") for call in calls))
 
         for states, failing in (
             (stopped + "review-worker restarting\n", "no step fails"),

@@ -447,6 +447,14 @@ overlay file named in `COMPOSE_FILE` (`deploy.replicas`). Then run:
 
 ```bash
 bash -euo pipefail <<'COMPOSE_UPGRADE'
+images="$(docker compose config --images)"
+while IFS= read -r image; do
+  if [[ ! "$image" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+    echo "Check the image digests in Compose and its overlays before upgrading." >&2
+    exit 1
+  fi
+done <<< "$images"
+
 APP_SERVICES="$(docker compose config --services |
   grep -vxE 'review-postgres|review-profile-install|review-db-migrate')"
 
@@ -470,6 +478,12 @@ docker compose exec -T hermes-review review-agent-admin doctor </dev/null
 docker compose ps
 COMPOSE_UPGRADE
 ```
+
+The script checks the resolved image references before pulling or stopping
+services. A missing setting can otherwise select a local build or the default
+PostgreSQL tag. The check requires a pinned digest for every included service.
+Compare each application image with its own `manifest` row in the same release's
+`IMAGE-DIGESTS.txt`. A pinned digest alone cannot establish that match.
 
 The script stops and recreates every service of those files except
 `review-postgres` and the two one-shot jobs. It does not migrate unless every

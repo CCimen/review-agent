@@ -1147,10 +1147,15 @@ class PostgreSQLJobTests(unittest.TestCase):
                 connection,
                 limit=1,
             )
-            run = postgres_review_runs.get_run(connection, retry_run.run.id)
+            diagnostics = reporting.run_diagnostics(connection, run_id=retry_run.run.id)
         self.assertEqual(exhausted.jobs[0].status, jobs.ReviewJobStatus.DEAD_LETTER)
-        self.assertEqual(run.status, ReviewStatus.FAILED)
-        self.assertEqual(run.failure_code, failure_codes.JOB_RETRY_EXHAUSTED)
+        self.assertEqual(diagnostics.run.status, ReviewStatus.FAILED)
+        self.assertEqual(diagnostics.run.failure_code, failure_codes.JOB_RETRY_EXHAUSTED)
+        self.assertEqual(diagnostics.run.failure_detail, failure_codes.JOB_LEASE_EXPIRED)
+        self.assertEqual(
+            [(item.lease_generation, item.failure_code) for item in diagnostics.attempts],
+            [(2, failure_codes.JOB_LEASE_EXPIRED), (1, failure_codes.JOB_LEASE_EXPIRED)],
+        )
 
     def test_completed_run_atomically_succeeds_its_leased_job(self) -> None:
         pull_request = self.pull_request(provider_id=1020, number=30)

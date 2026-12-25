@@ -519,10 +519,13 @@ When GitHub omits the whole diff, parts can use page locations from a previous
 complete REST listing of the same review and revisions. The worker first
 checks the listed paths, statuses and renames against the registered files.
 It stores page numbers, page sizes and fingerprints in the bounded diff cache.
-Each part fetches its own pages and checks the response bytes and current
-pull request before using them. A changed or truncated page, a request outside
-the fetched pages, or an overview uses the full pager. REST patch text remains
-private to the job attempt.
+The first exact-path request in a part fetches the pages for its entire
+assignment and any requested context paths. Parallel calls in one job attempt
+coordinate this read. The worker verifies each page against the earlier
+response and rechecks the pull request. Only returned diffs count toward
+coverage. A changed or truncated page, a later request outside
+those pages, or an overview uses the full pager. A complete matching pass can
+refresh page locations. REST patch text remains private to the job attempt.
 
 An interrupted or busy Git comparison can be retried. On the final job
 attempt the initial listing can still use REST. Unsupported paths, skipped

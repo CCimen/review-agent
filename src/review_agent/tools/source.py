@@ -36,7 +36,7 @@ from ..review.source_initialization import (
     registered_git_changes,
     require_matching_pull_counts,
 )
-from ..postgres import coverage
+from ..postgres import coverage, parts as postgres_parts
 from ..postgres.coverage import FileIndexSummary, RunFile, RunFilePage
 from ..postgres.jobs import ReviewJobLeaseLost
 from ..postgres.runtime import PostgreSQLRuntimeError, TRANSIENT_DATABASE_ERRORS
@@ -620,7 +620,7 @@ _STOPPING_REJECTIONS = frozenset({"review_job_lease_lost", "repository_not_autho
 
 def _patch_snapshot(
     source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject,
-    part_paths: tuple[str, ...] = (),
+    *, part: int, paths: tuple[str, ...],
 ) -> DiffSnapshot:
     # pr_diff already checked this lease, repository and both revisions.
     cache = diff_cache.snapshots
@@ -670,29 +670,54 @@ def _patch_snapshot(
         if shared is not None:
             return shared
 
-    return _rest_snapshot(source, key, pull, part_paths)
+    multi_page = (
+        changed_files.DEFAULT_PER_PAGE_SEQUENCE[0] < key.reported_files
+        <= changed_files.GITHUB_PR_FILES_LIMIT
+    )
+    if not (part and paths and multi_page):
+        return _rest_snapshot(source, key, pull)
+
+    # Parallel tool calls in this attempt can need the same assignment.
+    fill = cache.rest_fill(key)
+    waited = not fill.lock.acquire(blocking=False)
+    if waited and not fill.lock.acquire(timeout=gateway_client.REQUEST_TIMEOUT_SECONDS):
+        # A healthy pager can take longer than one gateway request. Start
+        # an independent read instead of failing or cancelling its owner.
+        require_matching_pull_counts(pull, _validate_diff_fill(source, key))
+        return _rest_snapshot(source, key, pull, part, paths)
+    try:
+        if waited:
+            require_matching_pull_counts(pull, _validate_diff_fill(source, key))
+        if (cached := cache.get(key, "patches")) is not None:
+            return cached
+        previous = fill.snapshot
+        if previous is not None and (
+            not previous.page_hints or all(path in previous.page_hints for path in paths)
+        ):
+            return previous
+        result = _rest_snapshot(source, key, pull, part, paths)
+        if result.index_state == "complete":
+            fill.snapshot = result
+        return result
+    finally:
+        fill.lock.release()
 
 
 def _rest_snapshot(
     source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject,
-    part_paths: tuple[str, ...],
+    part: int = 0, paths: tuple[str, ...] = (),
 ) -> DiffSnapshot:
     cache = diff_cache.snapshots
-    track = bool(part_paths) and (
-        changed_files.DEFAULT_PER_PAGE_SEQUENCE[0] < key.reported_files
-        <= changed_files.GITHUB_PR_FILES_LIMIT
-    )
     shared = replace(key, job_id=None, lease_generation=None)
-    if track and (directory := cache.get(shared, "pages")) is not None:
-        snapshot = _read_part_pages(source, key, pull, part_paths, directory)
+    if part and (directory := cache.get(shared, "pages")) is not None:
+        snapshot = _read_part_pages(source, key, pull, part, paths, directory)
         if snapshot is not None:
             return snapshot
-        track = False
 
-    index = _enumerate_changed_file_index(source, reported=key.reported_files, track_pages=track)
+    index = _enumerate_changed_file_index(source, reported=key.reported_files, track_pages=bool(part))
     snapshot = _prepare_patches(index.files, index.index_state)
     current = _validate_diff_fill(source, key)
-    if track and len(index.page_hints) == key.reported_files:
+    if part and len(index.page_hints) == key.reported_files:
         require_matching_pull_counts(pull, current)
         with postgres_runtime().transaction() as connection:
             registered = coverage.registered_inventory(connection, run_id=ReviewRunId(key.run_id))
@@ -705,17 +730,22 @@ def _rest_snapshot(
 
 def _read_part_pages(
     source: GatewaySourceSession, key: DiffSnapshotKey, pull: JsonObject,
-    paths: tuple[str, ...], directory: DiffSnapshot,
+    part: int, paths: tuple[str, ...], directory: DiffSnapshot,
 ) -> DiffSnapshot | None:
     """Try one targeted fill per lease. A later miss uses the full pager."""
     cache = diff_cache.snapshots
     if (local := cache.get(key, "pages")) is not None:
         return local if all(path in local.page_hints for path in paths) else None
 
+    # A part can span several tool batches. Read the union once so the
+    # next batch need not restart pagination from the beginning.
+    with postgres_runtime().transaction() as connection:
+        assigned = postgres_parts.assigned_paths(connection, run_id=ReviewRunId(key.run_id), part=part)
     hints = directory.page_hints
-    if any(path not in hints for path in paths):
+    needed = (*assigned, *paths)
+    if any(path not in hints for path in needed):
         return None
-    pages = tuple(sorted({hints[path] for path in paths}, key=lambda hint: hint.page))
+    pages = tuple(sorted({hints[path] for path in needed}, key=lambda hint: hint.page))
     if len(pages) * pages[0].per_page >= key.reported_files:
         return None
 
@@ -724,7 +754,7 @@ def _read_part_pages(
     if files is None:
         return None
     available = {f["path"]: hints[f["path"]] for f in files}
-    if not all(path in available for path in paths):
+    if not all(path in available for path in needed):
         return None
     snapshot = replace(_prepare_patches(files, "complete"), page_hints=available)
     cache.put(key, "pages", snapshot)
@@ -929,7 +959,7 @@ def _pr_diff_from_patches(
     part: int = 0,
 ) -> str:
     """Render the diff from per-file patches when GitHub refuses the whole-PR diff."""
-    snapshot = _patch_snapshot(source, key, pull, (path,) if part and path else ())
+    snapshot = _patch_snapshot(source, key, pull, part=part, paths=(path,) if path else ())
     assert snapshot.diff is not None
     diff = snapshot.diff
     if blob_sha := snapshot.added_blobs.get(path):
@@ -1096,7 +1126,7 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
             return _pr_diff_batch(
                 repository=repository, number=number, run_id=run_id,
                 paths=paths, max_chars=max_chars,
-                snapshot=snapshot if rendered else _patch_snapshot(source, key, pull, paths if part else ()),
+                snapshot=snapshot if rendered else _patch_snapshot(source, key, pull, part=part, paths=paths),
                 diff_source="rendered" if rendered else "per_file_patch",
                 part=part,
             )

@@ -294,6 +294,16 @@ def _inline_review_comment_payload(
     return payload
 
 
+def _issue_comment_from_json(value: object, code: str) -> IssueComment:
+    root = _json_object(value, code)
+    user = _json_object(root.get("user"), code)
+    return IssueComment(
+        comment_id=_positive_int(root.get("id"), code),
+        body=str(root.get("body", "")),
+        author_login=str(user.get("login", "")),
+    )
+
+
 def _review_comment_from_json(value: object) -> PullRequestReviewComment:
     code = "github_bad_review_comments_response"
     root = _json_object(value, code)
@@ -310,6 +320,13 @@ def _review_comment_from_json(value: object) -> PullRequestReviewComment:
         start_line=_optional_positive_int(root.get("start_line"), code),
         start_side=_optional_review_side(root.get("start_side"), code),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Response:
+    data: object
+    status: int
+    link: str | None
 
 
 class GitHubIssueCommentGateway:
@@ -340,30 +357,10 @@ class GitHubIssueCommentGateway:
         method: str,
         endpoint: str,
         *,
+        operation: str,
         payload: dict[str, object] | None = None,
         max_bytes: int = PROVIDER_RESPONSE_MAX_BYTES,
-        operation: str = "",
-    ) -> object:
-        result, _, _ = self._request_json_with_token(
-            method,
-            endpoint,
-            token=self._token,
-            payload=payload,
-            max_bytes=max_bytes,
-            operation=operation,
-        )
-        return result
-
-    def _request_json_with_token(
-        self,
-        method: str,
-        endpoint: str,
-        *,
-        token: str,
-        payload: dict[str, object] | None,
-        max_bytes: int,
-        operation: str,
-    ) -> tuple[object, int, str | None]:
+    ) -> _Response:
         if not endpoint.startswith("/") or "//" in endpoint:
             raise GitHubPublicationError("invalid_github_endpoint")
         body = None
@@ -371,7 +368,7 @@ class GitHubIssueCommentGateway:
             "Accept": "application/vnd.github+json",
             "User-Agent": "Hermes-PR-Review-Publisher/1.0",
             "X-GitHub-Api-Version": "2022-11-28",
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {self._token}",
         }
         if payload is not None:
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -433,9 +430,9 @@ class GitHubIssueCommentGateway:
                     retryable=False,
                 )
             if method == "DELETE" and not data:
-                return {}, status, link_header
+                return _Response({}, status, link_header)
             try:
-                return json.loads(data.decode("utf-8")), status, link_header
+                return _Response(json.loads(data.decode("utf-8")), status, link_header)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise GitHubPublicationError(
                     "github_invalid_json", operation=operation, retryable=False
@@ -454,10 +451,11 @@ class GitHubIssueCommentGateway:
         total: int | None = None
         for page in range(1, max_pages + 1):
             query = urllib.parse.urlencode({"check_name": name, "app_id": app_id, "filter": "all", "per_page": 100, "page": page})
-            root = _json_object(self._request_json(
+            response = self._request_json(
                 "GET", f"/repos/{_owner_repo(repository)}/commits/{urllib.parse.quote(head_sha, safe='')}/check-runs?{query}",
                 operation="list_check_runs",
-            ), "github_bad_check_runs_response")
+            )
+            root = _json_object(response.data, "github_bad_check_runs_response")
             count = root.get("total_count")
             if type(count) is not int or count < 0:
                 raise GitHubPublicationError("github_bad_check_runs_response")
@@ -475,16 +473,18 @@ class GitHubIssueCommentGateway:
         return CheckRunScan(tuple(found), False, app_id)
 
     def create_check_run(self, repository: str, *, delivery: CheckRunDelivery, summary: str) -> CheckRun:
-        return check_run_from_json(self._request_json(
+        response = self._request_json(
             "POST", f"/repos/{_owner_repo(repository)}/check-runs",
             payload=self._check_payload(delivery, summary=summary, create=True), operation="create_check_run",
-        ))
+        )
+        return check_run_from_json(response.data)
 
     def update_check_run(self, repository: str, check_run_id: int, *, delivery: CheckRunDelivery, summary: str, cancelled: bool = False) -> CheckRun:
-        return check_run_from_json(self._request_json(
+        response = self._request_json(
             "PATCH", f"/repos/{_owner_repo(repository)}/check-runs/{check_run_id}",
             payload=self._check_payload(delivery, summary=summary, create=False, cancelled=cancelled), operation="update_check_run",
-        ))
+        )
+        return check_run_from_json(response.data)
 
     @staticmethod
     def _check_payload(delivery: CheckRunDelivery, *, summary: str, create: bool, cancelled: bool = False) -> dict[str, object]:
@@ -502,14 +502,12 @@ class GitHubIssueCommentGateway:
         return payload
 
     def get_pull_request(self, repository: str, pr_number: int) -> PullRequestState:
-        root = _json_object(
-            self._request_json(
-                "GET",
-                f"/repos/{_owner_repo(repository)}/pulls/{pr_number}",
-                operation="get_pull_request",
-            ),
-            "github_bad_pr_response",
+        response = self._request_json(
+            "GET",
+            f"/repos/{_owner_repo(repository)}/pulls/{pr_number}",
+            operation="get_pull_request",
         )
+        root = _json_object(response.data, "github_bad_pr_response")
         base = _json_object(root.get("base"), "github_bad_pr_response")
         head = _json_object(root.get("head"), "github_bad_pr_response")
         return PullRequestState(
@@ -543,12 +541,9 @@ class GitHubIssueCommentGateway:
                 )
             remaining -= 1
             try:
-                raw, _, link = self._request_json_with_token(
+                response = self._request_json(
                     "GET",
                     f"{endpoint}?per_page={size}&page={number}",
-                    token=self._token,
-                    payload=None,
-                    max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
                     operation="list_issue_comments",
                 )
             except _OversizedCommentPage as exc:
@@ -559,6 +554,7 @@ class GitHubIssueCommentGateway:
                 raw = None
                 oversized = True
             else:
+                raw, link = response.data, response.link
                 oversized = False
             last = number
             if number == 1 or (link and ('rel="next"' in link or 'rel="last"' in link)):
@@ -577,15 +573,10 @@ class GitHubIssueCommentGateway:
                 raise GitHubPublicationError("github_bad_comments_response")
             if items:
                 seen_through = max(seen_through, (number - 1) * size + len(items))
-            result: list[IssueComment] = []
-            for item in items:
-                comment = _json_object(item, "github_bad_comments_response")
-                user = _json_object(comment.get("user"), "github_bad_comments_response")
-                result.append(IssueComment(
-                    comment_id=_positive_int(comment.get("id"), "github_bad_comments_response"),
-                    body=str(comment.get("body", "")),
-                    author_login=str(user.get("login", "")),
-                ))
+            result = [
+                _issue_comment_from_json(item, "github_bad_comments_response")
+                for item in items
+            ]
             return result, last
 
         def split(number: int, size: int, last: int, reserved: int) -> list[IssueComment]:
@@ -673,40 +664,24 @@ class GitHubIssueCommentGateway:
     def update_issue_comment(
         self, repository: str, comment_id: int, body: str
     ) -> IssueComment:
-        root = _json_object(
-            self._request_json(
-                "PATCH",
-                f"/repos/{_owner_repo(repository)}/issues/comments/{comment_id}",
-                payload={"body": body},
-                operation="update_issue_comment",
-            ),
-            "github_bad_comment_response",
+        response = self._request_json(
+            "PATCH",
+            f"/repos/{_owner_repo(repository)}/issues/comments/{comment_id}",
+            payload={"body": body},
+            operation="update_issue_comment",
         )
-        user = _json_object(root.get("user"), "github_bad_comment_response")
-        return IssueComment(
-            comment_id=_positive_int(root.get("id"), "github_bad_comment_response"),
-            body=str(root.get("body", "")),
-            author_login=str(user.get("login", "")),
-        )
+        return _issue_comment_from_json(response.data, "github_bad_comment_response")
 
     def create_issue_comment(
         self, repository: str, issue_number: int, body: str
     ) -> IssueComment:
-        root = _json_object(
-            self._request_json(
-                "POST",
-                f"/repos/{_owner_repo(repository)}/issues/{issue_number}/comments",
-                payload={"body": body},
-                operation="create_issue_comment",
-            ),
-            "github_bad_comment_response",
+        response = self._request_json(
+            "POST",
+            f"/repos/{_owner_repo(repository)}/issues/{issue_number}/comments",
+            payload={"body": body},
+            operation="create_issue_comment",
         )
-        user = _json_object(root.get("user"), "github_bad_comment_response")
-        return IssueComment(
-            comment_id=_positive_int(root.get("id"), "github_bad_comment_response"),
-            body=str(root.get("body", "")),
-            author_login=str(user.get("login", "")),
-        )
+        return _issue_comment_from_json(response.data, "github_bad_comment_response")
 
     def create_issue_comment_reaction(
         self,
@@ -714,15 +689,13 @@ class GitHubIssueCommentGateway:
         comment_id: int,
         content: IssueCommentReaction,
     ) -> bool:
-        _, status, _ = self._request_json_with_token(
+        response = self._request_json(
             "POST",
             f"/repos/{_owner_repo(repository)}/issues/comments/{comment_id}/reactions",
-            token=self._token,
             payload={"content": content},
-            max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
             operation="create_issue_comment_reaction",
         )
-        return status == 201
+        return response.status == 201
 
     def delete_issue_comment(self, repository: str, comment_id: int) -> None:
         self._request_json(
@@ -752,20 +725,18 @@ class GitHubIssueCommentGateway:
         ]
         operation = "create_pull_request_review"
         try:
-            root = _json_object(
-                self._request_json(
-                    "POST",
-                    f"/repos/{_owner_repo(repository)}/pulls/{pr_number}/reviews",
-                    payload={
-                        "commit_id": commit_id,
-                        "body": body,
-                        "event": "COMMENT",
-                        "comments": comment_payloads,
-                    },
-                    operation=operation,
-                ),
-                "github_bad_review_response",
+            response = self._request_json(
+                "POST",
+                f"/repos/{_owner_repo(repository)}/pulls/{pr_number}/reviews",
+                payload={
+                    "commit_id": commit_id,
+                    "body": body,
+                    "event": "COMMENT",
+                    "comments": comment_payloads,
+                },
+                operation=operation,
             )
+            root = _json_object(response.data, "github_bad_review_response")
             user = _json_object(root.get("user"), "github_bad_review_response")
             response_body = _nonempty_string(
                 root.get("body"), "github_bad_review_response"
@@ -803,15 +774,13 @@ class GitHubIssueCommentGateway:
     ) -> list[PullRequestReviewComment]:
         comments: list[PullRequestReviewComment] = []
         for page in range(1, max_pages + 1):
-            page_items = _json_list(
-                self._request_json(
-                    "GET",
-                    f"/repos/{_owner_repo(repository)}/pulls/{pr_number}/comments"
-                    f"?per_page=100&page={page}&sort=created&direction=desc",
-                    operation="list_pull_request_review_comments",
-                ),
-                "github_bad_review_comments_response",
+            response = self._request_json(
+                "GET",
+                f"/repos/{_owner_repo(repository)}/pulls/{pr_number}/comments"
+                f"?per_page=100&page={page}&sort=created&direction=desc",
+                operation="list_pull_request_review_comments",
             )
+            page_items = _json_list(response.data, "github_bad_review_comments_response")
             comments.extend(_review_comment_from_json(item) for item in page_items)
             if len(page_items) < 100:
                 break

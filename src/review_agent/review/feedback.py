@@ -116,6 +116,14 @@ def record_feedback(
                 replayed=True,
             )
 
+        def finish(result: FeedbackResult) -> FeedbackResult:
+            postgres_feedback.complete_event(
+                connection,
+                event_id=result.event_id,
+                outcome=result.status,
+            )
+            return result
+
         publication = postgres_feedback.current_publication(
             connection,
             repository=resolved_repository,
@@ -123,33 +131,27 @@ def record_feedback(
             purpose=purpose,
         )
         if publication is None:
-            postgres_feedback.complete_event(
-                connection,
-                event_id=resolved_event_id,
-                outcome=FeedbackStatus.NO_MAPPING,
-            )
-            return FeedbackResult(
+            return finish(FeedbackResult(
                 status=FeedbackStatus.NO_MAPPING,
                 event_id=resolved_event_id,
-            )
+            ))
 
         if isinstance(command, ReviewQualityFeedbackCommand):
-            quality_target = postgres_feedback.current_finding(
-                connection,
-                publication_id=publication.publication_id,
-                local_reference=command.local_reference,
-            ) if command.local_reference else None
-            if command.local_reference and quality_target is None:
-                postgres_feedback.complete_event(
+            quality_target = (
+                postgres_feedback.current_finding(
                     connection,
-                    event_id=resolved_event_id,
-                    outcome=FeedbackStatus.NOT_CURRENT,
+                    publication_id=publication.publication_id,
+                    local_reference=command.local_reference,
                 )
-                return FeedbackResult(
+                if command.local_reference
+                else None
+            )
+            if command.local_reference and quality_target is None:
+                return finish(FeedbackResult(
                     status=FeedbackStatus.NOT_CURRENT,
                     event_id=resolved_event_id,
                     local_reference=command.local_reference,
-                )
+                ))
             if quality_target is not None:
                 command = replace(command, local_reference=quality_target.local_reference)
             feedback_id = postgres_feedback.record_quality_feedback(
@@ -163,16 +165,11 @@ def record_feedback(
                 source_comment_url=resolved_source_url or None,
                 created_at=moment,
             )
-            postgres_feedback.complete_event(
-                connection,
-                event_id=resolved_event_id,
-                outcome=FeedbackStatus.RECORDED,
-            )
-            return FeedbackResult(
+            return finish(FeedbackResult(
                 status=FeedbackStatus.RECORDED,
                 event_id=resolved_event_id,
                 feedback_id=feedback_id,
-            )
+            ))
 
         target = postgres_feedback.current_finding(
             connection,
@@ -180,16 +177,11 @@ def record_feedback(
             local_reference=command.local_reference,
         )
         if target is None:
-            postgres_feedback.complete_event(
-                connection,
-                event_id=resolved_event_id,
-                outcome=FeedbackStatus.NOT_CURRENT,
-            )
-            return FeedbackResult(
+            return finish(FeedbackResult(
                 status=FeedbackStatus.NOT_CURRENT,
                 event_id=resolved_event_id,
                 local_reference=command.local_reference,
-            )
+            ))
         if decision_definition is None:
             raise ReviewFeedbackError("finding feedback has no decision definition")
         intentional_evidence = None
@@ -205,17 +197,12 @@ def record_feedback(
                 finding_path=target.path,
             )
             if intentional_evidence is None:
-                postgres_feedback.complete_event(
-                    connection,
-                    event_id=resolved_event_id,
-                    outcome=FeedbackStatus.STALE,
-                )
-                return FeedbackResult(
+                return finish(FeedbackResult(
                     status=FeedbackStatus.STALE,
                     event_id=resolved_event_id,
                     local_reference=target.local_reference,
                     adr_id=command.adr_id,
-                )
+                ))
         decision = postgres_decisions.append_decision_with_audit(
             connection,
             finding_id=target.finding_id,
@@ -231,12 +218,7 @@ def record_feedback(
             ),
             intentional_evidence=intentional_evidence,
         )
-        postgres_feedback.complete_event(
-            connection,
-            event_id=resolved_event_id,
-            outcome=FeedbackStatus.RECORDED,
-        )
-        return FeedbackResult(
+        return finish(FeedbackResult(
             status=FeedbackStatus.RECORDED,
             event_id=resolved_event_id,
             decision_id=int(decision.id),
@@ -250,4 +232,4 @@ def record_feedback(
                 if decision.expires_at is not None
                 else None
             ),
-        )
+        ))

@@ -214,9 +214,26 @@ async function verify(browser, width) {
 
   assert.equal(updateChecks, 0);
   await page.route("**/api/version", served("a".repeat(40)), { times: 1 });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        async writeText(text) {
+          if (window.copiedImages) throw new DOMException("Denied", "NotAllowedError");
+          window.copiedImages = text;
+        },
+      },
+    });
+  });
   await click(btn("Check for updates"));
   await page.getByText(/Newer upstream release v1.0.10/).waitFor();
-  await page.getByText(/REVIEW_AGENT_ADMIN_IMAGE=/).waitFor();
+  const copyImages = page.getByRole("button", { name: /both image lines/i });
+  await click(copyImages);
+  assert.equal(await page.evaluate(() => window.copiedImages),
+    "REVIEW_AGENT_IMAGE=ghcr.io/ccimen/review-agent@sha256:" + "a".repeat(64) +
+    "\nREVIEW_AGENT_ADMIN_IMAGE=ghcr.io/ccimen/review-agent-admin@sha256:" + "b".repeat(64));
+  await click(copyImages);
+  await page.getByText(/Could not copy/).waitFor();
+  assert.equal(await btn("Copy both image lines").count(), 1);
   assert.equal(updateChecks, 1);
   await page.route("**/api/deployment/stable", route => route.fulfill({ status: 502, json: {} }));
   await click(btn("Check for updates"));

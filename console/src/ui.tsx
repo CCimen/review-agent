@@ -249,11 +249,11 @@ export function Copy({
   children: ReactNode;
   label: string;
 }) {
-  const [done, setDone] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const done = status === "copied";
   useEffect(() => {
     if (!done) return;
-    const timer = setTimeout(() => setDone(false), 1600);
+    const timer = setTimeout(() => setStatus("idle"), 1600);
     return () => clearTimeout(timer);
   }, [done]);
   if (typeof navigator === "undefined" || !navigator.clipboard)
@@ -271,11 +271,11 @@ export function Copy({
         tooltip={done ? "Copied" : `Copy ${label}`}
         icon={done ? <Check {...iconProps} /> : <CopyIcon {...iconProps} />}
         onClick={() => {
-          setFailed(false);
+          setStatus("idle");
           void navigator.clipboard
             .writeText(value)
-            .then(() => setDone(true))
-            .catch(() => setFailed(true));
+            .then(() => setStatus("copied"))
+            .catch(() => setStatus("failed"));
         }}
       />
       <VisuallyHidden>
@@ -283,7 +283,7 @@ export function Copy({
           {done ? `${label} copied to clipboard` : ""}
         </Text>
       </VisuallyHidden>
-      {failed && (
+      {status === "failed" && (
         <Text as="span" role="status" type="supporting">
           Could not copy. Select the value to copy it manually.
         </Text>

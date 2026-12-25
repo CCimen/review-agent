@@ -558,18 +558,41 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Migrations 040 and 041
+#### Upgrading to 0.5.0-rc.3
 
-Drain review and publication work and stop all application writers, including
-the GitHub App workers. Apply both migrations in order and upgrade all
-services to the same revision before resuming work.
+This is a prerelease. **Check for updates** lists stable releases only.
+Select rc.3 manually using the source revision and image digests from the
+[rc.3 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0-rc.3)
+after **Publish container image** succeeds.
+
+- **From 0.5.0-rc.2**, follow the steps below. Keep your existing Compose
+  files and environment settings. Check the
+  [managed model connections](#managed-model-connections) before restarting.
+- **From 0.4.14**, also follow the 0.4.14 notes below, especially the
+  replacement provider and code graph overlays and migration 039.
+  You can upgrade directly using the rc.3 files.
+- **From 0.5.0-rc.1**, also check the activation changes below.
+
+Pause new requests and let reviews and publications finish. The reviewer
+changed in rc.3. Request any review that fails with
+`review_contract_changed` again after the upgrade.
+
+Use the [Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy)
+procedure above. Stop all application writers, including separate workers,
+before running the migration job. It applies migrations 040–042 in order
+on an rc.2 database. Start all services on the same revision.
 
 Migration 040 links each retained run to its original request and recovers
 unambiguous promotions of automatic documentation reviews. Older shared
 comments without a stored link cannot be recovered. Redelivering one under
 a new delivery ID can start a review of a later commit. Migration 041 indexes
 unresolved reruns. Follow the [rollback boundary](#rollback-boundary) after
-the request migration.
+the request migration. An image-only downgrade to rc.2 or earlier is unsafe.
+
+Migration 042 keeps the default of one active pull request per repository.
+After verifying one review, owners can allow two different pull requests
+under **Settings > Workload and delivery**. Reviews on the same pull request
+still run one at a time.
 
 #### 0.5.0-rc.1 to 0.5.0-rc.2
 

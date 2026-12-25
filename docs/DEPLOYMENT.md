@@ -558,14 +558,14 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Upgrading to 0.5.1
+#### Upgrading to 0.5.2
 
 **Breaking upgrade from 0.4.14.** Schedule downtime. After migration 040,
 returning to 0.4.14 requires restoring the matching pre-upgrade backup.
 Read the [rollback boundary](#rollback-boundary) before you start.
 
 Use the source revision and both image digests from the
-[0.5.1 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.1)
+[0.5.2 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.2)
 once **Publish container image** succeeds. Keep the existing PostgreSQL
 image, settings, secrets and volumes. You can upgrade directly.
 
@@ -575,8 +575,8 @@ image, settings, secrets and volumes. You can upgrade directly.
 - **From 0.5.0-rc.1 or rc.2**, apply 040–042. If you ran rc.1 with automatic
   activation, [check repository access](#050-rc1-to-050-rc2).
 - **From 0.5.0-rc.4**, the database stays at schema 42. The same applies
-  if you built rc.3 or 0.5.0 from source and already applied 040–042.
-  Skip rc.3 and 0.5.0. Neither passed the image release checks.
+  if you built rc.3, 0.5.0 or 0.5.1 from source and already applied 040–042.
+  Skip these three versions. They did not pass the image release checks.
 
 For every path, pause new requests and let reviews and publications finish.
 Follow the [Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy)

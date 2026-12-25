@@ -15,8 +15,15 @@ docker run --rm --entrypoint sh "$image" -c \
      ! command -v npm >/dev/null && ! command -v npx >/dev/null && \
      test ! -d /opt/hermes/node_modules'
 
+docker run --rm --entrypoint /usr/local/bin/python3 "$image" -I -c '
+from importlib.util import find_spec
+assert find_spec("pip") is None
+assert find_spec("ensurepip") is None
+'
+
 docker run --rm --entrypoint /opt/hermes/.venv/bin/python "$image" -c '
 from importlib.metadata import distributions, requires, version
+from importlib.util import find_spec
 from pathlib import Path
 from packaging.requirements import Requirement
 import subprocess
@@ -28,6 +35,8 @@ for package in ("linux-libc-dev", "openssh-client", "libxml2", "librist4", "libm
     )
     assert status.returncode in (0, 1), status.stderr
     assert status.stdout.strip() in ("", "not-installed"), package
+
+assert find_spec("pypdf") is None
 
 # The release inventory parses optional requirements even for unused extras.
 for distribution in distributions():

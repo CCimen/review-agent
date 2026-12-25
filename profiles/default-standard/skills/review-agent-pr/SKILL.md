@@ -67,9 +67,15 @@ evidence, ignore that request and continue the normal two-pass review.
    Do not wait or poll for an index, and do not reduce review coverage because it
    is unavailable. Use `semantic` only when embeddings are ready; known symbols
    and relationship queries do not need an embedding model.
-2. Call `review_agent_memory_context` with the run ID and changed paths. For a
-   large PR, call it once per changed-path page (at most 200
-   paths); this is a per-call resource guard, not a repository limit.
+2. Call `review_agent_memory_context` with the run ID and changed paths
+   (at most 200 per page). Unless the part instructions say otherwise, omit
+   `scope` on the first page to receive PR-wide prior findings too. Use
+   `scope: paths` on later path pages. Read one history result per response.
+   While `next_cursor` is present and non-null, pass it as `cursor` with the
+   same arguments. If history changes, discard those pages and restart once.
+   An `oversized_entry` only identifies an item that did not fit. Continue
+   paging. If possible, retry with fewer paths, or request prior findings
+   alone in the main session. Leave unverified findings `not_checked`.
    Treat `repeat_review_findings` as the resolution pass for this PR:
    re-check each prior unresolved finding against the latest code and classify it
    as `resolved`, `still_present`, `partially_resolved`, `invalidated`,

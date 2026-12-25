@@ -1391,7 +1391,7 @@ Hermes. The model session has only these tools:
 | `review_agent_pr_file` | Read a file at the reviewed base or head commit |
 | `review_agent_java_guidance` | Load the Java companion when Java code is in scope |
 | `review_agent_related_code` | Query the optional [code graph](./CODE_GRAPH.md) |
-| `review_agent_memory_context` | Read findings from earlier reviews of the same paths |
+| `review_agent_memory_context` | Read path history and prior findings for this pull request |
 | `review_agent_memory_record` | Record findings for this run |
 | `review_agent_part_report` | Read part reports in the final session of a split review |
 | `review_agent_deliver` | Freeze the review for publication |
@@ -1401,6 +1401,18 @@ Documentation reviews use four separate tools (`review_agent_docs_begin`,
 
 The session has no shell, file system, browser, web access, delegation, or
 GitHub write tool. It never sees the App private key or an installation token.
+
+For code review, `review_agent_memory_context` normally returns both recent
+path history and prior PR findings. Use `scope: paths` with one or more file
+paths for path history alone. Part jobs receive only this history.
+The final session uses `scope: prior`
+with `paths: []` to recheck previous findings once across the PR. If a
+result has a non-null `next_cursor`, pass it as `cursor` with the same
+arguments. Pages never split a finding. If a single item cannot fit, an
+`oversized_entry` marker identifies it and the next page continues past it.
+Request fewer paths or read prior findings separately. Unverified findings
+stay `not_checked`. A change to the result invalidates the cursor so the
+reviewer can restart with current evidence.
 
 ## 4. The review
 

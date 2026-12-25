@@ -281,6 +281,16 @@ REVIEW_AGENT_MEMORY_CONTEXT = {
         "type": "object",
         "properties": {
             "run_id": {"type": "integer", "minimum": 1},
+            "scope": {
+                "type": "string",
+                "enum": ["prior", "paths"],
+                "description": (
+                    "prior with paths=[] reads earlier findings for this PR. paths requires "
+                    "one or more file paths for recent history and decisions. Omit for both. Part sessions "
+                    "receive path history only. Follow next_cursor with the same arguments."
+                ),
+            },
+            "cursor": {"type": "string", "description": "Copy next_cursor from the preceding history page."},
             "paths": {
                 "type": "array",
                 "items": {"type": "string"},

@@ -57,6 +57,7 @@ class FindingContextQuery:
     repository: str
     paths: tuple[str, ...]
     pr_number: int | None = None
+    include_recent: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,13 +443,15 @@ def load_live_context(
         repository = postgres_reporting.repository_scope(
             connection, repository=query.repository
         )
-        recent_reports = postgres_reporting.list_finding_context(
-            connection,
-            repository_id=repository.id,
-            paths=clean_paths,
-            limit=30,
-            now=moment,
-        )
+        recent_reports = ()
+        if query.include_recent:
+            recent_reports = postgres_reporting.list_finding_context(
+                connection,
+                repository_id=repository.id,
+                paths=clean_paths,
+                limit=30,
+                now=moment,
+            )
 
         repeats: tuple[RepeatFinding, ...] = ()
         suppressed_repeat_fingerprints = frozenset[str]()

@@ -1204,6 +1204,32 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertEqual(authorize.call_count, 2)
         read.assert_called_once_with(github, scope)
 
+    def test_history_continuation_checks_authority_without_a_live_pull(self) -> None:
+        factory = Mock()
+        service = ReviewGitHubGateway(
+            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=factory,
+        )
+        client = ReviewGitHubGatewayClient("http://review-github-gateway:8646")
+        lease = dict(run_id=51, job_id=61, lease_generation=7)
+
+        def post(_path, payload):
+            return service.read_review_source(ReviewSourceRequest.from_mapping(payload)).to_mapping()
+
+        with (
+            patch.object(client, "_post", side_effect=post),
+            patch.object(service, "_require_source_authority", return_value=self._scope()) as authorize,
+        ):
+            identity = client.get_review_identity(**lease)
+            self.assertEqual((identity.repository, identity.pr_number), ("CCimen/review-agent", 42))
+            authorize.assert_called_once_with(**lease)
+            with self.assertRaises(GitHubSourceError):
+                ReviewPullSource.from_mapping(identity.to_mapping())
+
+            authorize.side_effect = GitHubGatewayRejected("review_job_lease_lost")
+            with self.assertRaises(GitHubGatewayRejected):
+                client.get_review_identity(**lease)
+        factory.assert_not_called()
+
     def test_graph_archive_uses_persisted_subject_and_rechecks_authority(self) -> None:
         github = Mock()
         github.request_archive.return_value = b"archive"

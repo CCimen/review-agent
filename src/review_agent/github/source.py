@@ -185,6 +185,26 @@ class ReviewFileCache:
 
 
 @dataclass(frozen=True, slots=True)
+class ReviewPullIdentity:
+    """Authorized run coordinates only. These carry no live GitHub snapshot."""
+
+    repository: str
+    pr_number: int
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> "ReviewPullIdentity":
+        if set(value) != {"kind", "repository", "pr_number"} or value["kind"] != "pull_identity":
+            raise GitHubSourceError("gateway pull identity response has unexpected fields or kind")
+        repository = value["repository"]
+        if not isinstance(repository, str) or not repository.strip():
+            raise GitHubSourceError("gateway pull identity has no repository")
+        return cls(repository, _positive(value["pr_number"], "gateway pull identity has no PR number"))
+
+    def to_mapping(self) -> dict[str, object]:
+        return {"kind": "pull_identity", "repository": self.repository, "pr_number": self.pr_number}
+
+
+@dataclass(frozen=True, slots=True)
 class ReviewPullSource:
     repository: str
     pr_number: int
@@ -795,6 +815,7 @@ __all__ = [
     "GitHubSourceError",
     "ReviewFilePage",
     "ReviewFilePatch",
+    "ReviewPullIdentity",
     "ReviewPullSource",
     "ReviewSourceBytes",
     "read_changed_files_page",

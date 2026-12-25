@@ -18,7 +18,9 @@ from . import (
     runs as review_runs,
 )
 from ..domain.diff import ChangedFile
+from ..domain.part_locality import patch_imports
 from ..domain.review import (
+    MAX_REVIEW_PARTS,
     ReviewRunId,
     ReviewPurpose,
     batched_file_overhead,
@@ -199,6 +201,7 @@ def load_changed_files(
     *,
     paths: Set[str] | None = None,
     patch_paths: Set[str] = frozenset(),
+    planning_window: ModelWindow | None = None,
     git_files: list[ChangedFile] | None = None,
 ) -> list[JsonObject]:
     """Keep lengths for planning and bodies only for requested suggestions."""
@@ -219,7 +222,7 @@ def load_changed_files(
                 ).encode("utf-8")
             ).hexdigest()
         )
-        return {
+        item: JsonObject = {
             "path": entry["path"],
             "status": entry["status"],
             "previous_path": entry["previous_path"],
@@ -234,7 +237,20 @@ def load_changed_files(
             "context_hash_source": "blob" if is_blob else "patch",
         }
 
+        if (
+            planning_window is not None and entry["status"] != "removed"
+            and entry["path"].endswith(".py")
+        ):
+            item["imports"] = patch_imports(patch_text)
+        return item
+
     if git_files is not None:
+        # Skip import extraction entirely if even the raw Git patches
+        # exceed all parts together. The overflow planner cannot use it.
+        if planning_window is not None:
+            _, limit = _part_sizes(planning_window)
+            if sum(len(f["patch"] or "") for f in git_files) > MAX_REVIEW_PARTS * limit:
+                planning_window = None
         # Git parsing and registration already verified the full inventory.
         return [context(entry) for entry in git_files if paths is None or entry["path"] in paths]
 
@@ -250,6 +266,13 @@ def load_changed_files(
     return [item for item in files if item is not None]
 
 
+def _part_sizes(window: ModelWindow) -> tuple[int, int]:
+    return part_sizes(
+        context_tokens=window.context_tokens,
+        compaction_tokens=window.compaction_tokens,
+    )
+
+
 def _split_large_review(
     source: GatewaySourceSession,
     runtime: PostgreSQLRuntime,
@@ -257,10 +280,7 @@ def _split_large_review(
     window: ModelWindow,
 ) -> int:
     """Split a review too large for one session; return the number of parts."""
-    target, limit = part_sizes(
-        context_tokens=window.context_tokens,
-        compaction_tokens=window.compaction_tokens,
-    )
+    target, limit = _part_sizes(window)
     plan = plan_review_parts(
         (
             (
@@ -274,6 +294,7 @@ def _split_large_review(
         ),
         part_target=target,
         part_limit=limit,
+        imports={item["path"]: item["imports"] for item in inventory if "imports" in item},
         overhead={
             item["path"]: batched_file_overhead(
                 path=item["path"], previous_path=item.get("previous_path"), status=item["status"]
@@ -335,8 +356,9 @@ def initialize_review(
     def inventory(
         original: JsonObject, phase: review_runs.RunPhase, git_files: list[ChangedFile] | None,
     ) -> tuple[list[JsonObject], JsonObject]:
+        planning_window = split_window if phase == "fetching_pr" else None
         if git_files is not None:
-            return load_changed_files(source, git_files=git_files), original
+            return load_changed_files(source, git_files=git_files, planning_window=planning_window), original
         # REST pages follow the PR number, not a pinned revision. Check the
         # subject even on malformed data before blaming this review for it.
         reported = original.get("changed_files")
@@ -354,6 +376,7 @@ def initialize_review(
                 return [], current
             files = load_changed_files(
                 source, maximum=min(reported + 1, changed_files.GITHUB_PR_FILES_LIMIT),
+                planning_window=planning_window,
             )
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             recheck_counts(original, phase)

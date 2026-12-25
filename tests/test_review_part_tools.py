@@ -251,6 +251,25 @@ class ReviewPartToolTests(unittest.TestCase):
         # The split released the lease: no snapshot is loaded with it afterwards.
         self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
 
+    def test_split_follows_a_renamed_python_module_only_at_its_new_path(self) -> None:
+        for module, expected in (
+            ("a", (("b.py",), ("a.py", "c.py"))),
+            ("old", (("a.py", "b.py"), ("c.py",))),
+        ):
+            with self.subTest(module=module):
+                _, split, _ = self.initialize(
+                    window=replace(WINDOW, context_tokens=32_000, compaction_tokens=16_400),
+                    files=[
+                        {"filename": "a.py", "previous_filename": "old.py",
+                         "status": "renamed", "changes": 0},
+                        {"filename": "b.py", "status": "modified", "changes": 2,
+                         "patch": "@@ -1 +1 @@\n-x\n+" + "x" * 2_200},
+                        {"filename": "c.py", "status": "modified", "changes": 2,
+                         "patch": f"@@ -5 +5 @@ from {module} import f as g\n-x\n+" + "y" * 1_100},
+                    ],
+                )
+                self.assertEqual(split.call_args.kwargs["plan"].parts, expected)
+
     def test_patchless_moves_can_need_parts_due_to_their_old_paths(self) -> None:
         # This window allows about 3,150 characters. Only the previous
         # paths make the listing and diff exceed it.

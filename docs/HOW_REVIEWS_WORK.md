@@ -152,7 +152,11 @@ larger than the largest part, are together larger than that part
 ([sizes](./OPERATIONS.md#split-reviews)):
 
 1. The model's context window sets the size of each part. Files are packed in
-   path order. If they need more than twelve parts, the planner also tries
+   path order. When all files fit, the planner can use spare room to keep
+   a Python module with a caller that imports it. It looks for direct
+   `from … import` lines in the patches, including hunk headers. This adds
+   no file requests and does not change the number of parts or the checks
+   for unread files. If the files need more than twelve parts, the planner tries
    putting [migration and infrastructure paths](./OPERATIONS.md#split-reviews)
    first. The planner fills gaps in each arrangement with smaller files
    before comparing them. It switches only if the new plan keeps every

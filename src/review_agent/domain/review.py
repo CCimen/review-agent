@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import NewType, TypeAlias, cast
 
+from .part_locality import colocate_imports
+
 
 JsonValue: TypeAlias = (
     None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
@@ -333,6 +335,7 @@ def plan_review_parts(
     part_limit: int,
     max_parts: int = MAX_REVIEW_PARTS,
     overhead: Mapping[str, int] | None = None,
+    imports: Mapping[str, Sequence[str]] | None = None,
 ) -> ReviewPartPlan:
     """Split changed files into parts one reviewer session can read.
 
@@ -342,6 +345,8 @@ def plan_review_parts(
     losing any of those paths or reducing the total file count. Smaller
     files may fill gaps within the selected parts. A file larger than the
     patch limit stays unassigned when the other patches require a split.
+    On full assignments, import hints can bring related changes together
+    using spare capacity within those same parts.
     """
     ordered = sorted(files)
     oversized = tuple(path for path, size in ordered if size > part_limit)
@@ -396,6 +401,8 @@ def plan_review_parts(
         else:
             low = middle + 1
     parts = _pack_in_order(readable, part_limit, costs=costs, budget=low)
+    if imports and not oversized and len(parts) > 1:
+        parts = colocate_imports(parts, imports, costs, min(low, part_limit))
     return ReviewPartPlan(parts=tuple(parts), unassigned=oversized)
 
 

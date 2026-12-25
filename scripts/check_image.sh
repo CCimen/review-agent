@@ -16,7 +16,7 @@ docker run --rm --entrypoint sh "$image" -c \
      test ! -d /opt/hermes/node_modules'
 
 docker run --rm --entrypoint /opt/hermes/.venv/bin/python "$image" -c '
-from importlib.metadata import requires, version
+from importlib.metadata import distributions, requires, version
 from pathlib import Path
 from packaging.requirements import Requirement
 import subprocess
@@ -28,6 +28,11 @@ for package in ("linux-libc-dev", "openssh-client", "libxml2", "librist4", "libm
     )
     assert status.returncode in (0, 1), status.stderr
     assert status.stdout.strip() in ("", "not-installed"), package
+
+# The release inventory parses optional requirements even for unused extras.
+for distribution in distributions():
+    for spec in distribution.requires or ():
+        Requirement(spec)
 
 # Check the actual installed wheel against Hermes, including the plugin extra.
 for spec in requires("review-agent") or ():

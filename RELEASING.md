@@ -19,12 +19,12 @@ you publish the GitHub release.
   publishing an image.
 - Confirm the public docs, generated LLM files, and installation-skill mirrors
   are current.
-- Update `REVISION` in `scripts/generate_llms_docs.py`, `version` in
-  `pyproject.toml` (a test keeps the two equal), the image example in
+- Update `project.version` in `pyproject.toml`, the image example in
   `docs/REPOSITORY_CONTEXT.md`, and `REVIEW_AGENT_IMAGE` in
   `examples/workflows/review-agent-context.yml` to the same release. Regenerate
-  both LLM files and commit them, with any changed operator guidance, before
-  tagging.
+  both LLM files with `python3 scripts/generate_llms_docs.py`. The generator
+  reads the version from `pyproject.toml`. Commit both files and any updated
+  operator guidance before tagging.
 - The Pages gate requires an attached `IMAGE-DIGESTS.txt` and that the newest
   **Publish container image** run for the declared tag succeeded, including its
   **Publish qualified version tags** job, at the commit the tag names. A

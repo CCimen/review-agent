@@ -52,15 +52,19 @@ LABEL org.opencontainers.image.version=$REVIEW_AGENT_VERSION \
       org.opencontainers.image.revision=$REVIEW_AGENT_REVISION
 # Keep inference and quota reads bound to the selected account. Check upstream
 # source before applying the pinned changes to its existing owners.
+# Hermes v1.1.1 also omits the space before two direct URL markers in its
+# generated metadata. Restore it so Python inventory tools can parse the URLs.
 RUN printf '%s\n' \
         '4ad8679a8d70e8b89ccfb78814897ebabfbfe3570c832ba50437a8b91d5713fc  /opt/hermes/agent/auxiliary_client.py' \
         'd7d24e9306b710f174def8d3de9540ede9d5bd8fe54f05a7d87439768f6d590f  /opt/hermes/agent/auxiliary_task_config.py' \
         'e4870b32e955c0c611c300371dd64f636180658dc3115e097c43311c2e283cd7  /opt/hermes/agent/account_usage.py' \
+        'ab00eca6f7937c4d8c0f3d2a6e650d6ee0931c80862cdee3efce9d68b3d70c61  /opt/hermes/hermes_agent-1.0.6.dist-info/METADATA' \
         | sha256sum -c - \
     && git -C /opt/hermes apply --check /opt/review-agent-bootstrap/hermes/auxiliary-no-fallback.patch \
     && git -C /opt/hermes apply /opt/review-agent-bootstrap/hermes/auxiliary-no-fallback.patch \
     && git -C /opt/hermes apply --unidiff-zero --check /opt/review-agent-bootstrap/hermes/account-usage.patch \
-    && git -C /opt/hermes apply --unidiff-zero /opt/review-agent-bootstrap/hermes/account-usage.patch
+    && git -C /opt/hermes apply --unidiff-zero /opt/review-agent-bootstrap/hermes/account-usage.patch \
+    && git -C /opt/hermes apply --unidiff-zero /opt/review-agent-bootstrap/hermes/direct-url-markers.patch
 # The image holds one copy of the package, installed. The commands and the
 # profile installer import it from the Hermes environment, and the installer
 # copies it from there into the Hermes home as the plugin. The graph indexer

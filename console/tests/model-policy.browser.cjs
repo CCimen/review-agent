@@ -316,8 +316,77 @@ async function verify(browser, width) {
     assert.equal(attempts, 1);
   }
 
+  let connected = false;
+  await page.route("**/api/access/connection", r => r.fulfill({ json: {
+    status: connected ? "connected" : "unavailable", issues: [],
+  } }));
   await page.goto("/access");
+  const checkApp = btn("Check connection now");
+  await checkApp.waitFor();
+  connected = true;
+  await click(checkApp);
+  await page.getByText("GitHub App · Connected", { exact: true }).waitFor();
+  if (!touch) assert(await checkApp.evaluate(el => el === document.activeElement));
+
+  // An installation can arrive after the admin returns from GitHub.
+  await page.getByText("No installations", { exact: true }).waitFor();
+  const installation = {
+    installation_id: 73, account: "demo", status: "active", repository_selection: "selected",
+    repository_activation: "explicit", updated_at: "2026-09-08T08:00:00Z",
+  };
+  await page.route("**/api/access/installations?*", r => r.fulfill({ json: {
+    capability: { configured: true, default_profile: "standard" }, items: [installation], next_after_id: null,
+  } }));
+  await page.route("**/installations/73/approve", r => {
+    installation.repository_activation = r.request().postDataJSON().policy;
+    return r.fulfill({ json: installation });
+  });
+  await page.route("**/installations/73/sync", r => r.fulfill({ json: {
+    installation, repositories_seen: 101, repositories_enabled: 5, repositories_removed: 3,
+  } }));
+  await click(btn("Refresh access"));
+  await click(btn("Change activation policy"));
+  await selectLast(page.getByRole("combobox").filter({ hasText: "Only explicitly enabled" }), "All accessible repositories");
+  const inventory = Promise.withResolvers();
+  await page.route("**/api/access/repositories?*", async r => {
+    await inventory.promise;
+    await r.fallback();
+  }, { times: 1 });
+  await click(btn("Save activation policy"));
+  await page.getByText("Automatic on first authorized request", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/The saved policy changed/).count(), 0);
+  inventory.resolve();
+  const savedPolicy = page.getByText("Activation policy saved.");
+  await savedPolicy.waitFor();
+  await click(btn("Sync repositories"));
+  await page.getByText(/Synced 101 .* 5 enabled .* 3 removed/).waitFor();
+  assert.equal(await savedPolicy.count(), 0);
+
+  // A repository outage must not prevent turning off automatic activation.
+  await page.route("**/api/access/repositories?*", r => r.fulfill({ status: 403 }), { times: 1 });
+  await click(btn("Refresh access"));
+  await page.getByText(/Could not load repositories/).waitFor();
+  assert(await btn("Sync repositories").isDisabled());
+  await click(page.getByRole("combobox").filter({ hasText: "All accessible repositories" }));
+  if (touch) await click(page.getByRole("option", { name: "Only explicitly enabled repositories" }));
+  else {
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
+  }
+  await click(btn("Save activation policy"));
+  await savedPolicy.waitFor();
+  assert.equal(installation.repository_activation, "explicit");
+
+  // A fresh repository can still be disabled during an installation outage.
+  await page.route("**/api/access/installations?*", r => r.fulfill({ status: 403 }), { times: 1 });
+  await click(btn("Refresh access"));
+  await page.getByText(/Could not load installations/).waitFor();
   const disable = btn("Disable reviews");
+  await click(disable);
+  assert(await disable.nth(1).isEnabled());
+  await click(disable.first());
+  await click(btn("Retry"));
+  await btn("Retry").waitFor({ state: "hidden" });
   const stalled = page.waitForRequest("**/7/disable");
   await page.route("**/7/disable", r => touch ? undefined : r.fulfill({ status: 504 }), { times: 1 });
   await click(disable);

@@ -563,7 +563,8 @@ test("access distinguishes GitHub scope from review activation and preserves dis
     ],
   ];
   const html = renderConsolePage(createElement(Access), cache);
-  assert.match(html, /How repository access works/);
+  assert.match(html, /Refresh access/);
+  assert.doesNotMatch(html, /Sync repositories|Next installations|Next repositories/);
   assert.match(html, /without assigning a team/);
   // A repository that was never enabled is not the same as one an admin disabled.
   assert.match(html, /example\/repository[\s\S]*?>Disabled<[\s\S]*?Automatic activation blocked/);
@@ -572,7 +573,7 @@ test("access distinguishes GitHub scope from review activation and preserves dis
   assert.match(trigger(html), /aria-expanded="false"/);
   // The Repositories page's Add repository action opens the form directly.
   assert.match(trigger(renderConsolePage(createElement(Access), cache, "/access?add=1")), /aria-expanded="true"/);
-  assert.match(html, /GitHub grants access to/);
+  assert.match(html, /Last recorded GitHub access/);
   assert.match(html, /All repositories/);
   assert.match(html, /Only explicitly enabled repositories/);
   assert.match(html, /Automatic activation blocked/);

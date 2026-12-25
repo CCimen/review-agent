@@ -28,7 +28,7 @@ _GITHUB_RAW_FILE_MAX_BYTES = 2_000_000
 # Retain at most two maximum-size files: under 1.5% of the gateway's 256 MiB
 # budget, separate from concurrent request allocations. Entry count bounds keys.
 _FILE_CACHE_MAX_BYTES = 2 * _GITHUB_RAW_FILE_MAX_BYTES
-_FILE_CACHE_MAX_ENTRIES = 32
+_FILE_CACHE_MAX_ENTRIES = 256
 _FILE_CACHE_IDLE_SECONDS = 15 * 60
 
 

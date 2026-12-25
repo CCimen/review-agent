@@ -1087,6 +1087,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/deployment/stable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stable Release
+         * @description Read the upstream Pages snapshot without sending deployment credentials.
+         */
+        get: operations["stable_release_api_deployment_stable_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/access/connection": {
         parameters: {
             query?: never;
@@ -2411,6 +2431,8 @@ export interface components {
             application?: string | null;
             /** Dashboard Url */
             dashboard_url?: string | null;
+            /** Environment Url */
+            environment_url?: string | null;
             /** Containers */
             containers: components["schemas"]["DeploymentContainer"][];
             /**
@@ -4493,6 +4515,22 @@ export interface components {
             denominator: number;
             /** Denominator Name */
             denominator_name: string;
+        };
+        /** StableRelease */
+        StableRelease: {
+            /** Version */
+            version: string;
+            /** Revision */
+            revision: string;
+            /** Runtime Image */
+            runtime_image: string;
+            /** Admin Image */
+            admin_image: string;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
         };
         /** Team */
         Team: {
@@ -7267,6 +7305,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeploymentStatus"];
+                };
+            };
+        };
+    };
+    stable_release_api_deployment_stable_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StableRelease"];
                 };
             };
         };

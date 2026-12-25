@@ -782,7 +782,8 @@ ones.
 | `POST /api/findings/{fingerprint}/decisions`, `POST /api/quality/feedback/{id}/triage` | Team maintainer, owner or admin | Audited finding decisions and feedback triage. |
 | `GET /api/history/{run_id}/controls`, `POST /api/history/{run_id}/actions` | Team maintainer, owner or admin | Run controls and their preconditions; stale-run recovery needs owner or admin. |
 | `GET /api/settings`, `PUT /api/settings` | Owner | Current policy, revision history, startup records and conditional saves. |
-| `GET /api/deployment` | Owner | Dokploy container state. |
+| `GET /api/deployment` | Owner | Dokploy container state and optional Compose environment link. |
+| `GET /api/deployment/stable` | Owner | Read the published upstream stable release snapshot on request. |
 | `GET /api/providers`, `GET /api/providers/models` | Owner | Hermes provider state and model catalog. |
 | `GET /api/providers/runtime` | Owner | Hermes readiness, version, active agents, shutdown state, API support and default model. |
 | `GET /api/model-connections`, `GET /api/model-connections/{id}` | Scoped member, owner or admin | Shared or team connections, recorded accounts and permitted controls. |
@@ -830,7 +831,21 @@ configured, container state.
 Open **Version and upgrades** to find upstream releases and the
 [upgrade and rollback guide](./DEPLOYMENT.md#upgrade-and-roll-back-production).
 Open the guide before stopping services. Keep a fork's own release instructions
-handy if they differ. The console never polls GitHub for updates.
+handy if they differ.
+
+Owners can select **Check for updates**. This refreshes the admin API version
+and requests the [upstream stable snapshot](https://ccimen.github.io/review-agent/stable.json)
+from the admin server. It sends no installation details or credentials, needs
+no GitHub token and runs only on request. The timestamp shows when upstream
+checked the release. A failed Pages deployment leaves the previous snapshot
+in place. Confirm the release is still published and check its evidence before
+using the suggested images. Use **GitHub releases** for manual checks when
+the snapshot is unavailable.
+
+For a newer stable version, the console shows the matching Compose source
+and the two image references. For prereleases, development builds or missing
+revisions, compare manually. No check changes a deployment or starts a job.
+See [Upgrade with Dokploy](./DEPLOYMENT.md#upgrade-with-dokploy) for the handoff.
 
 After deployment, select **Refresh version**. Compare the console version with
 the release tag and paste the full revision from that release's

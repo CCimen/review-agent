@@ -32,7 +32,12 @@ import type {
   WorkerInstance,
 } from "./api";
 import { read } from "./api";
-import { EngineServices, HermesHealth, ProviderHealth } from "./deployment";
+import {
+  EngineServices,
+  HermesHealth,
+  ProviderHealth,
+  StableUpdate,
+} from "./deployment";
 import { useScope } from "./scope";
 import {
   Copy,
@@ -417,6 +422,7 @@ function Events({ workerId, clear }: { workerId: string; clear: () => void }) {
 }
 
 function UpgradeCheck() {
+  const { current } = useScope();
   const build = useBuildInfo();
   const [target, setTarget] = useState("");
   const expected = target.trim().toLowerCase();
@@ -427,31 +433,32 @@ function UpgradeCheck() {
       <VStack paddingBlock={4}>
         <Grid columns={{ minWidth: 380, max: 2, repeat: "fit" }} gap={6}>
           <VStack gap={3}>
-            <Heading level={2}>Prepare an upgrade</Heading>
+            {current.role === "owner" ? (
+              <StableUpdate />
+            ) : (
+              <>
+                <Heading level={2}>Plan an upgrade</Heading>
+                <ExternalLink href="https://github.com/CCimen/review-agent/releases/latest">
+                  Latest stable release
+                </ExternalLink>
+              </>
+            )}
             <Text as="p">
-              Choose an upstream release and check that its image workflow
-              succeeded. If you run a fork, use its releases and instructions.
+              Before stopping services, open the guide, back up the database
+              and drain jobs. For a fork, follow its own release instructions.
             </Text>
             <HStack gap={4} wrap="wrap">
-              <ExternalLink href="https://github.com/CCimen/review-agent/releases/latest">
-                Latest stable release
+              <ExternalLink href="https://ccimen.github.io/review-agent/docs/deployment#upgrade-and-roll-back-production">
+                Upgrade and rollback guide
               </ExternalLink>
               <ExternalLink href="https://github.com/CCimen/review-agent/releases">
-                All releases
+                GitHub releases
               </ExternalLink>
             </HStack>
-            <Text as="p">
-              Open the guide before stopping services. Back up the database,
-              drain jobs and deploy both images from the same release through
-              your deployment platform.
-            </Text>
-            <ExternalLink href="https://ccimen.github.io/review-agent/docs/deployment#upgrade-and-roll-back-production">
-              Upgrade and rollback guide
-            </ExternalLink>
           </VStack>
           <VStack gap={3}>
             <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
-              <Heading level={2}>Verify the console</Heading>
+              <Heading level={2}>Installed console</Heading>
               <Button
                 label="Refresh version"
                 variant="secondary"

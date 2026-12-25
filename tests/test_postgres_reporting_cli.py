@@ -450,7 +450,9 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
                     "UPDATE review_agent.model_connections SET state = %s WHERE id = %s",
                     (state, connection_id),
                 )
-            queues = {queue.kind: queue for queue in inspection.queue_health(self.runtime).progress}
+            snapshot = inspection.queue_health(self.runtime)
+            self.assertEqual(snapshot.review_queue.active, 3)
+            queues = {queue.kind: queue for queue in snapshot.progress}
             review = queues["review"]
             self.assertEqual((review.waiting, review.leased, review.due, review.paused_due), (4, 1, 4, paused_due))
             history = console_application.history(self.runtime, access=self.admin_access)

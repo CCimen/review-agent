@@ -64,7 +64,7 @@ def _queue_health(connection: psycopg.Connection[TupleRow]) -> QueueHealth:
     reviews, publications = kinds["review"], kinds["publisher"]
     return QueueHealth(
         review_queue=postgres_jobs.ReviewQueueHealth(
-            active=reviews.waiting + reviews.leased + reviews.awaiting_publication,
+            active=postgres_jobs.count_active_reviews(connection),
             queued=reviews.waiting,
             leased=reviews.leased,
             expired_leases=reviews.expired_leases,

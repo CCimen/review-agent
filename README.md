@@ -7,6 +7,8 @@ with deterministic controls.
 [![Publish documentation](https://github.com/CCimen/review-agent/actions/workflows/docs-pages.yml/badge.svg)](https://github.com/CCimen/review-agent/actions/workflows/docs-pages.yml)
 [![Documentation](https://img.shields.io/badge/docs-ccimen.github.io-blue)](https://ccimen.github.io/review-agent/)
 
+[Python source](src/review_agent/) · [Review logic](src/review_agent/review/) · [Web console](console/src/) · [Contributor guide](CONTRIBUTING.md#where-the-code-lives)
+
 Deploy Review Agent once, approve a GitHub App installation, and maintainers
 request reviews by commenting `/review` on a pull request. Repositories need no
 workflow, secret, or local setup. Reviews are advisory: the model's tools read
@@ -107,30 +109,27 @@ the Compose files read.
 
 ## Development
 
-The runtime, admin API, and console live in this repository so API and schema
-changes ship together:
+| To work on | Start here |
+| --- | --- |
+| A `/review` request | [Webhook intake](src/review_agent/cli/admission.py) → [GitHub App processing](src/review_agent/github/app_processor.py) → [Review worker](src/review_agent/cli/worker.py) → [Publisher](src/review_agent/cli/publisher.py) |
+| Review quality | [Reviewer profiles](profiles/), [review tools](src/review_agent/tools/), [large PRs](src/review_agent/review/parts.py), [findings](src/review_agent/review/findings.py), [GitHub output](src/review_agent/publication/) |
+| Web console | [React entry point](console/src/main.tsx), [FastAPI routes](src/review_agent/console/api/) |
+| Model integration | [Hermes client](src/review_agent/hermes/), [image setup](hermes/) |
+| Stored data | [PostgreSQL stores](src/review_agent/postgres/), [migrations](src/review_agent/postgres/migrations/) |
+| Tests and builds | [Tests](tests/), [CI and release scripts](scripts/), [command definitions](pyproject.toml) |
+| Documentation and deployment | [Guides](docs/), [documentation site](website/), [examples](examples/), [Helm chart](examples/helm/review-agent/) |
 
-```text
-src/review_agent/             the application package; start reading here
-hermes/                       what the image installs into Hermes: installer, managed configuration, patches
-profiles/                     reviewer profiles
-console/                      admin console frontend
-tests/  scripts/              tests, CI checks and release tooling
-docs/  website/  examples/    documentation, its site, deployment templates
-```
-
-[CONTRIBUTING.md](CONTRIBUTING.md#where-the-code-lives) describes each package
-inside the application and which way its imports point.
+The [package guide](CONTRIBUTING.md#where-the-code-lives) describes how the
+packages fit together. After [installing the development tools](CONTRIBUTING.md),
+run Ruff, Pyright and the unit tests together with this command.
 
 ```bash
 ./scripts/check_bundle.sh
 ```
 
-is the fast local bundle, which includes Ruff, Pyright and the unit tests. CI
-runs it and also checks the installed package, the admin frontend, the
-PostgreSQL contract, the images and dependency vulnerabilities. See
-[CONTRIBUTING.md](CONTRIBUTING.md), and [RELEASING.md](RELEASING.md) for how
-images are built, scanned, and published.
+CI also checks the installed package, the console, the PostgreSQL contract,
+the images and their dependencies. See [RELEASING.md](RELEASING.md) for
+the image build and publication process.
 
 ## License
 

@@ -24,6 +24,19 @@ class SettingsError(ValueError):
     """A configured value cannot be interpreted safely."""
 
 
+def positive_integer(
+    environment: Mapping[str, str], name: str, default: int
+) -> int:
+    raw = environment.get(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise SettingsError(f"{name} must be an integer") from exc
+    if value < 1:
+        raise SettingsError(f"{name} must be positive")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewAgentSettings:
     """Read one environment mapping without caching or validating unused values."""
@@ -134,70 +147,27 @@ class ReviewAgentSettings:
 
     @property
     def publication_max_attempts(self) -> int:
-        raw = self.environment.get(
-            "REVIEW_AGENT_PUBLICATION_MAX_ATTEMPTS", "3"
-        ).strip()
-        try:
-            value = int(raw)
-        except ValueError as exc:
-            raise SettingsError(
-                "REVIEW_AGENT_PUBLICATION_MAX_ATTEMPTS must be an integer"
-            ) from exc
-        if value < 1:
-            raise SettingsError(
-                "REVIEW_AGENT_PUBLICATION_MAX_ATTEMPTS must be positive"
-            )
-        return value
+        return positive_integer(
+            self.environment, "REVIEW_AGENT_PUBLICATION_MAX_ATTEMPTS", 3
+        )
 
     @property
     def active_job_limit(self) -> int:
-        raw = self.environment.get("REVIEW_AGENT_ACTIVE_JOB_LIMIT", "100").strip()
-        try:
-            value = int(raw)
-        except ValueError as exc:
-            raise SettingsError(
-                "REVIEW_AGENT_ACTIVE_JOB_LIMIT must be an integer"
-            ) from exc
-        if value < 1:
-            raise SettingsError(
-                "REVIEW_AGENT_ACTIVE_JOB_LIMIT must be positive"
-            )
-        return value
+        return positive_integer(
+            self.environment, "REVIEW_AGENT_ACTIVE_JOB_LIMIT", 100
+        )
 
     @property
     def operator_page_max_items(self) -> int:
-        raw = self.environment.get(
-            "REVIEW_AGENT_OPERATOR_PAGE_MAX_ITEMS", "100"
-        ).strip()
-        try:
-            value = int(raw)
-        except ValueError as exc:
-            raise SettingsError(
-                "REVIEW_AGENT_OPERATOR_PAGE_MAX_ITEMS must be an integer"
-            ) from exc
-        if value < 1:
-            raise SettingsError(
-                "REVIEW_AGENT_OPERATOR_PAGE_MAX_ITEMS must be positive"
-            )
-        return value
+        return positive_integer(
+            self.environment, "REVIEW_AGENT_OPERATOR_PAGE_MAX_ITEMS", 100
+        )
 
     @property
     def operator_export_max_rows(self) -> int:
-        raw = self.environment.get(
-            "REVIEW_AGENT_OPERATOR_EXPORT_MAX_ROWS",
-            str(DEFAULT_OPERATOR_EXPORT_MAX_ROWS),
-        ).strip()
-        try:
-            value = int(raw)
-        except ValueError as exc:
-            raise SettingsError(
-                "REVIEW_AGENT_OPERATOR_EXPORT_MAX_ROWS must be an integer"
-            ) from exc
-        if value < 1:
-            raise SettingsError(
-                "REVIEW_AGENT_OPERATOR_EXPORT_MAX_ROWS must be positive"
-            )
-        return value
+        return positive_integer(
+            self.environment, "REVIEW_AGENT_OPERATOR_EXPORT_MAX_ROWS", DEFAULT_OPERATOR_EXPORT_MAX_ROWS
+        )
 
     def policy_revision(self, explicit: str | None = None) -> str:
         raw = explicit or self.environment.get(

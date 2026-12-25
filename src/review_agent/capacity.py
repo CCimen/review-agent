@@ -8,10 +8,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from .domain.model_execution import ModelWindow
-from .domain.review import MAX_REVIEW_PARTS
+from .domain.review import BASE_REVIEW_PARTS
 
 
 DEFAULT_RESULT_MAX_CHARS = 160_000
+# The largest two-finding report across 58 measured parts took 2,595
+# serialized characters with a full-width run ID. Keep one spare share
+# and bound the job count even when the operator raises the result limit.
+_EXPANDED_REPORT_CHARS = 2_600
+MAX_REVIEW_PARTS = DEFAULT_RESULT_MAX_CHARS // _EXPANDED_REPORT_CHARS - 1
 MIN_TEXT_PAGE_CHARS = 1_000
 _JSON_WORST_CASE_EXPANSION = 6
 _TEXT_PAGE_DIVISOR = _JSON_WORST_CASE_EXPANSION + 1
@@ -51,6 +56,12 @@ class CapacityLimits:
         return min(
             self.result_max_chars, self.response_max_chars // (PARALLEL_DIFF_CALLS + 1)
         )
+
+    @property
+    def review_part_limit(self) -> int:
+        """Only expand the plan if the final session can hold the reports."""
+        affordable = self.response_max_chars // _EXPANDED_REPORT_CHARS - 1
+        return min(MAX_REVIEW_PARTS, max(BASE_REVIEW_PARTS, affordable))
 
     def part_report_max_chars(self, parts: int, *, committed: Sequence[int] = ()) -> int:
         """Share unused characters among unfinished parts, keeping one spare share.

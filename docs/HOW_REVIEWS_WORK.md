@@ -156,7 +156,9 @@ larger than the largest part, are together larger than that part
    a Python module with a caller that imports it. It looks for direct
    `from … import` lines in the patches, including hunk headers. This adds
    no file requests and does not change the number of parts or the checks
-   for unread files. If the files need more than twelve parts, the planner tries
+   for unread files. If the changes need more than twelve parts, the planner
+   adds jobs as far as the final session's report budget allows, up to 60
+   parts. The same concurrency limits apply. If files still do not fit, it tries
    putting [migration and infrastructure paths](./OPERATIONS.md#split-reviews)
    first. The planner fills gaps in each arrangement with smaller files
    before comparing them. It switches only if the new plan keeps every
@@ -171,7 +173,7 @@ larger than the largest part, are together larger than that part
 
 A split review costs the first session that registers the files and splits the
 review, one session per part, and the final one, and takes correspondingly
-longer. In a split review, files that cannot fit in any of the twelve parts
+longer. In a split review, files that cannot fit in any part
 remain unassigned. Once all reports are in, the delivery tool asks the final
 session to check any unseen diffs in a fully registered file list. If that
 pass leaves gaps, the review reports incomplete coverage.

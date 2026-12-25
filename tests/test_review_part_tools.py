@@ -251,6 +251,27 @@ class ReviewPartToolTests(unittest.TestCase):
         # The split released the lease: no snapshot is loaded with it afterwards.
         self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
 
+    def test_large_split_expands_only_as_far_as_the_report_budget_allows(self) -> None:
+        # Two patches fit per part. Allowing all 60 parts for a 14-part
+        # review would spend a separate session on every file.
+        paths = [f"pkg/{i:03}.go" for i in range(28)]
+        files = [
+            {"filename": path, "status": "modified", "changes": 2,
+             "patch": "@@ -1 +1 @@\n-x\n+" + "y" * 7_000}
+            for path in paths
+        ]
+        window = replace(WINDOW, context_tokens=30_000, compaction_tokens=24_000)
+        with patch.dict(PULL, changed_files=len(files)):
+            for budget, expected in ((160_000, 14), (36_400, 13), (7_000, 12)):
+                with self.subTest(budget=budget):
+                    _, split, _ = self.initialize(
+                        window=replace(window, turn_chars=budget), files=files
+                    )
+                    plan = split.call_args.kwargs["plan"]
+                    self.assertEqual(len(plan.parts), expected)
+                    self.assertEqual([p for part in plan.parts for p in part], paths[:2 * expected])
+                    self.assertEqual(plan.unassigned, tuple(paths[2 * expected:]))
+
     def test_split_follows_a_renamed_python_module_only_at_its_new_path(self) -> None:
         for module, expected in (
             ("a", (("b.py",), ("a.py", "c.py"))),

@@ -365,6 +365,7 @@ class ReviewAgentMemoryCliTests(unittest.TestCase):
     def test_run_diagnostics_stay_readable_in_one_512_kib_file_read(self) -> None:
         from datetime import datetime, timezone
 
+        from review_agent.capacity import MAX_REVIEW_PARTS
         from review_agent.domain.review import CoverageState, FailureStatusDelivery, ReviewRunId
         from review_agent.postgres import reporting
 
@@ -391,11 +392,11 @@ class ReviewAgentMemoryCliTests(unittest.TestCase):
                     max_attempts=10, lease_generation=2**62, failure_code="j" * 80,
                     created_at=moment, started_at=moment, completed_at=moment,
                 )
-                for part in range(13)
+                for part in range(MAX_REVIEW_PARTS + 1)
             ),
             attempts=tuple(
                 reporting.AttemptDiagnostics(
-                    job_id=2**62, part=12, lease_generation=2**62, started_at=moment,
+                    job_id=2**62, part=MAX_REVIEW_PARTS, lease_generation=2**62, started_at=moment,
                     finished_at=moment, provider="p" * 200, prompt_tokens=2**62,
                     completion_tokens=2**62, total_tokens=2**62,
                     failure_code="a" * 80, failure_detail=wide * 300,
@@ -405,7 +406,7 @@ class ReviewAgentMemoryCliTests(unittest.TestCase):
             attempts_total=2**62, attempts_truncated=True,
             parts=tuple(
                 reporting.PartDiagnostics(part=part, reported_at=moment, findings=2**31, notes=10)
-                for part in range(1, 13)
+                for part in range(1, MAX_REVIEW_PARTS + 1)
             ),
             usage=reporting.AttemptUsageTotals(2**62, 2**62, 2**62, 2**62, 2**62),
             coverage=reporting.CoverageReport(

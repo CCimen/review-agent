@@ -21,7 +21,7 @@ from pathlib import Path
 from packaging.requirements import Requirement
 import subprocess
 
-for package in ("linux-libc-dev", "openssh-client", "libxml2"):
+for package in ("linux-libc-dev", "openssh-client", "libxml2", "librist4", "libmbedcrypto16"):
     status = subprocess.run(
         ["dpkg-query", "-W", "-f=${db:Status-Status}", package],
         capture_output=True, text=True,

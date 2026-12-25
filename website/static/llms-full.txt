@@ -1,7 +1,7 @@
 # Review Agent: full public documentation
 
 Generated from the live documentation sources listed in `website/public-documents.json`. Internal review notes are excluded.
-Runtime release selected by `llms.txt`: v0.5.0-rc.3
+Runtime release selected by `llms.txt`: v0.5.0-rc.4
 
 ---
 
@@ -677,23 +677,29 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Upgrading to 0.5.0-rc.3
+#### Upgrading to 0.5.0-rc.4
 
 This is a prerelease. **Check for updates** lists stable releases only.
-Select rc.3 manually using the source revision and image digests from the
-[rc.3 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0-rc.3)
-after **Publish container image** succeeds.
+Select rc.4 manually using the source revision and image digests from the
+[rc.4 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0-rc.4)
+after **Publish container image** succeeds. Skip rc.3. Its runtime image
+failed the release checks and its version tags were never promoted.
 
-- **From 0.5.0-rc.2**, follow the steps below. Keep your existing Compose
-  files and environment settings. Check the
+- **From 0.5.0-rc.2**, replace the runtime and admin image references.
+  Keep the other settings. If you build from source, use the rc.4 Compose
+  files and update any `HERMES_IMAGE` override to match the pinned version
+  in `.env.example`. Check the
   [managed model connections](#managed-model-connections) before restarting.
 - **From 0.4.14**, also follow the 0.4.14 notes below, especially the
   replacement provider and code graph overlays and migration 039.
-  You can upgrade directly using the rc.3 files.
+  You can upgrade directly using the rc.4 files.
 - **From 0.5.0-rc.1**, also check the activation changes below.
 
+If you built rc.3 from source and already applied migrations 040–042,
+the schema is unchanged in rc.4. Replace the application images together.
+
 Pause new requests and let reviews and publications finish. The reviewer
-changed in rc.3. Request any review that fails with
+changed in rc.4. Request any review that fails with
 `review_contract_changed` again after the upgrade.
 
 Use the [Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy)
@@ -1790,7 +1796,7 @@ docker run --rm --read-only \
   --network none \
   --entrypoint review-agent-admin \
   --mount type=bind,source="$PWD",target=/repo,readonly \
-  ghcr.io/ccimen/review-agent:v0.5.0-rc.3 \
+  ghcr.io/ccimen/review-agent:v0.5.0-rc.4 \
   repository-context validate /repo
 ```
 
@@ -2988,7 +2994,7 @@ with `API_SERVER_KEY`, which is not passed to the admin service. Recreate Hermes
 and its provider-control service in the same Compose operation. Health shows
 these engine checks separately from worker heartbeats and container state; they
 do not call the model provider. See the
-[pinned Hermes API contract](https://github.com/NousResearch/hermes-agent/blob/v2026.8.31/website/docs/user-guide/features/api-server.md).
+[pinned Hermes API contract](https://github.com/NousResearch/hermes-agent/blob/v2026.9.7/website/docs/user-guide/features/api-server.md).
 
 Without provider control or Dokploy, the console reports those parts as
 unavailable; history, quality and database-backed controls still work.
@@ -4715,7 +4721,7 @@ Services read these values at startup.
 | Variable | Default | Used by | Meaning |
 | --- | --- | --- | --- |
 | **Images and platform** | | | |
-| `HERMES_IMAGE` | `nousresearch/hermes-agent:v2026.8.31` with the digest pinned in `compose.yaml` | Build argument of the main image | Hermes base image, pinned by tag and digest. |
+| `HERMES_IMAGE` | `nousresearch/hermes-agent:v2026.9.7` with the digest pinned in `compose.yaml` | Build argument of the main image | Hermes base image, pinned by tag and digest. |
 | `REVIEW_AGENT_IMAGE` | `review-agent:local` | Every service except `review-postgres` and `review-admin` | Main image. In production, the manifest reference from `IMAGE-DIGESTS.txt`. |
 | `REVIEW_AGENT_ADMIN_IMAGE` | `review-agent-admin:local` | `review-admin` | Console image. |
 | `POSTGRES_IMAGE` | `postgres:17-alpine` | `review-postgres` | Bundled database image; pin its digest in production. |

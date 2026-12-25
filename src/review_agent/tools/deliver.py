@@ -9,8 +9,7 @@ from .. import settings
 from . import parts as part_tools
 from ..review import diff_cache, parts as review_parts, runs as review_runs
 from ..publication import planner as publication_planner, publish
-from ..domain.review import ReviewRunId
-from ..postgres.coverage import CoverageSummary
+from ..domain.review import DiffState, ReviewRunId
 from ..postgres.jobs import ReviewJobLeaseLost
 from ..postgres.runtime import PostgreSQLRuntimeError, TRANSIENT_DATABASE_ERRORS
 from ..review.tool_runtime import (
@@ -35,14 +34,39 @@ from ..review.tool_runtime import (
 )
 
 
-def _recoverable_diff_gap(coverage: CoverageSummary) -> int:
-    """Count registered paths Hermes can still diff-review before delivery."""
+def _coverage_retry(run: review_runs.LiveRunState) -> str | None:
+    """Offer one pass over unseen diffs before freezing the publication."""
+    index = run.file_index
     if (
-        not coverage.registration_complete
-        or coverage.changed_files_reported != coverage.changed_files_registered
+        run.phase in {"rendering", "publishing"}
+        or not index.registration_complete
+        or index.changed_files_reported != index.changed_files_registered
     ):
-        return 0
-    return coverage.unseen_paths
+        return None
+    counts = dict(index.by_diff_state)
+    unseen = counts.get(DiffState.UNSEEN, 0)
+    if not unseen:
+        return None
+    return output_json(
+        {
+            "stage": "validation_failed",
+            "published": False,
+            "retryable": True,
+            "run_id": run.run_id,
+            "error": f"{unseen} registered changed path(s) have not been diff-reviewed",
+            "changed_paths_registered": index.changed_files_registered,
+            "changed_paths_with_complete_diff": counts.get(DiffState.COMPLETE, 0),
+            "changed_paths_unseen": unseen,
+            "next_action": (
+                "Page review_agent_pr_files with diff_state unseen. Pass each page's "
+                "paths to review_agent_pr_diff in paths batches and follow deferred, "
+                "exact-path, and continuation outcomes. Examine the diffs, prioritizing "
+                "changed contracts and callers. If you find more issues, re-record "
+                "the full set. Make this pass once, then retry review_agent_deliver "
+                "with this same run_id. If already attempted, retry delivery directly."
+            ),
+        }
+    )
 
 
 @worker_lease_fence()
@@ -69,61 +93,29 @@ def review_deliver(args: dict[str, Any], **context: Any) -> str:
                 run_id=run_id,
             ),
         )
-        # Advancing to rendering consumes the single coverage recovery attempt.
-        # Read first so a transient database failure cannot skip that request.
-        coverage = None
-        if not persisted.parts and persisted.phase not in {"rendering", "publishing"}:
-            coverage = review_runs.summarize_coverage(postgres_runtime(), ReviewRunId(run_id))
-        # Validate the pull before returning a gap or preparing publication.
+        # Rendering spends the coverage retry. A missing report must not spend
+        # it, even when the final session asks for delivery out of order.
+        unread = (
+            review_parts.unread_reports(
+                postgres_runtime(), run_id=ReviewRunId(run_id), lease=source.lease
+            )
+            if persisted.parts
+            else ()
+        )
+        # Validate even when waiting for reports. A new push supersedes the
+        # review, and replay of a frozen plan must stay in publishing.
         review_run_snapshot(
             source=source,
             repository=repository,
             pr_number=number,
-            # A frozen publication plan is already in the publishing phase and
-            # can be replayed idempotently after a worker reclaim.
-            phase=(
-                "publishing" if persisted.phase == "publishing" else "rendering"
-            ),
-            # A push after the review started supersedes the run.
+            phase=persisted.phase if unread or persisted.phase == "publishing" else "rendering",
             observed_pull=initial_pull,
         )
-        if persisted.parts:
-            unread = review_parts.unread_reports(
-                postgres_runtime(), run_id=ReviewRunId(run_id), lease=source.lease
-            )
-            if unread:
-                return output_json(
-                    part_tools.unread_reports_payload(run_id, unread)
-                )
-        elif coverage is not None:
-            recoverable_paths = _recoverable_diff_gap(coverage)
-            if recoverable_paths:
-                return output_json(
-                    {
-                        "stage": "validation_failed",
-                        "published": False,
-                        "retryable": True,
-                        "run_id": run_id,
-                        "error": (
-                            f"{recoverable_paths} registered changed path(s) "
-                            "have not been diff-reviewed"
-                        ),
-                        "changed_paths_registered": (
-                            coverage.changed_files_registered
-                        ),
-                        "changed_paths_with_complete_diff": (
-                            coverage.changed_paths_with_complete_diff
-                        ),
-                        "changed_paths_unseen": coverage.unseen_paths,
-                        "next_action": (
-                            "Page review_agent_pr_files with diff_state unseen. Pass "
-                            "each page's paths to review_agent_pr_diff in paths "
-                            "batches and follow deferred, exact-path, and "
-                            "continuation outcomes. Examine what they show, then "
-                            "call review_agent_deliver again with this same run_id."
-                        ),
-                    }
-                )
+        if unread:
+            return output_json(part_tools.unread_reports_payload(run_id, unread))
+        retry = _coverage_retry(persisted)
+        if retry is not None:
+            return retry
         configured = settings.ReviewAgentSettings.from_environment()
         prepared = publish.prepare_review_publication(
             postgres_runtime(),

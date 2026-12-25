@@ -156,7 +156,9 @@ larger than the largest part, are together larger than that part
 A split review costs the first session that registers the files and splits the
 review, one session per part, and the final one, and takes correspondingly
 longer. In a split review, files that cannot fit in any of the twelve parts
-remain unassigned. Unread files count toward incomplete coverage.
+remain unassigned. Once all reports are in, the delivery tool asks the final
+session to check any unseen diffs in a fully registered file list. If that
+pass leaves gaps, the review reports incomplete coverage.
 **Coverage details** shows totals and a sample of paths.
 When the other files fit in one part, a single session pages through the
 large file as far as it gets. A diff it does not finish counts as incomplete

@@ -45,7 +45,6 @@ from review_agent.domain import (  # noqa: E402
 from review_agent.domain.repository_decisions import RepositoryDecision  # noqa: E402
 from review_agent.domain.documentation_review import PreviousDocumentationFinding  # noqa: E402
 from review_agent.domain.review import (  # noqa: E402
-    CoverageState,
     DiffState,
     ReviewPurpose,
     classify_review_mode,
@@ -54,7 +53,6 @@ from review_agent.domain.review import (  # noqa: E402
 from review_agent.github.source import ReviewFilePage, ReviewSourceBytes  # noqa: E402
 from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable  # noqa: E402
 from review_agent.postgres.coverage import (  # noqa: E402
-    CoverageSummary,
     FileIndexSummary,
     RunFile,
     RunFileLookup,
@@ -169,7 +167,6 @@ class ToolContractTests(unittest.TestCase):
                 patch.object(deliver_tool, "pull_request_identity", return_value=("example/project", 1, {"head": {"sha": "a" * 40}})),
                 patch.object(deliver_tool, "postgres_runtime"),
                 patch.object(review_runs, "load_live_run_state", return_value=SimpleNamespace(phase="reviewing", parts=0)),
-                patch.object(review_runs, "summarize_coverage"),
                 patch.object(deliver_tool, "review_run_snapshot", side_effect=failure),
                 patch.object(deliver_tool, "mark_run_failed") as mark_failed,
                 patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
@@ -1489,18 +1486,10 @@ class ToolContractTests(unittest.TestCase):
             lease=SimpleNamespace(job_id=7, lease_generation=3),
         )
         pull = {"state": "open", "head": {"sha": "b" * 40}}
-        coverage = CoverageSummary(
-            state=CoverageState.INCOMPLETE,
-            changed_files_reported=2,
-            changed_files_registered=2,
-            registration_complete=True,
-            changed_paths_with_complete_diff=1,
-            changed_paths_with_source_reads=1,
-            supporting_context_paths_read=0,
-            context_ranges_read=1,
-            unseen_paths=1,
-            unavailable_paths=0,
-            truncated_paths=0,
+        state = self._live_state()
+        index = replace(
+            state.file_index, changed_files_reported=2, changed_files_registered=2,
+            by_diff_state=(("unseen", 1), ("complete", 1)),
         )
         with (
             patch.object(deliver_tool, "postgres_runtime", return_value=runtime),
@@ -1515,17 +1504,12 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_run_state",
-                return_value=SimpleNamespace(phase="reviewing", parts=0),
+                return_value=replace(state, file_index=index),
             ),
             patch.object(
                 deliver_tool,
                 "review_run_snapshot",
                 return_value=pull,
-            ),
-            patch.object(
-                review_runs,
-                "summarize_coverage",
-                return_value=coverage,
             ),
             patch.object(
                 deliver_tool.publish,
@@ -1547,25 +1531,6 @@ class ToolContractTests(unittest.TestCase):
         self.assertIn("review_agent_pr_diff", result["next_action"])
         prepare.assert_not_called()
 
-    def test_delivery_keeps_terminal_gaps_publishable(
-        self,
-    ) -> None:
-        coverage = CoverageSummary(
-            state=CoverageState.INCOMPLETE,
-            changed_files_reported=2,
-            changed_files_registered=2,
-            registration_complete=True,
-            changed_paths_with_complete_diff=1,
-            changed_paths_with_source_reads=0,
-            supporting_context_paths_read=0,
-            context_ranges_read=0,
-            unseen_paths=0,
-            unavailable_paths=1,
-            truncated_paths=0,
-        )
-
-        self.assertEqual(deliver_tool._recoverable_diff_gap(coverage), 0)
-
     def test_delivery_publishes_after_one_coverage_recovery_attempt(self) -> None:
         key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
         diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
@@ -1575,19 +1540,6 @@ class ToolContractTests(unittest.TestCase):
             lease=SimpleNamespace(job_id=7, lease_generation=3),
         )
         pull = {"state": "open", "head": {"sha": "b" * 40}}
-        coverage = CoverageSummary(
-            state=CoverageState.INCOMPLETE,
-            changed_files_reported=2,
-            changed_files_registered=2,
-            registration_complete=True,
-            changed_paths_with_complete_diff=1,
-            changed_paths_with_source_reads=1,
-            supporting_context_paths_read=0,
-            context_ranges_read=1,
-            unseen_paths=1,
-            unavailable_paths=0,
-            truncated_paths=0,
-        )
         prepared = SimpleNamespace(
             publication_id=81,
             findings_count=0,
@@ -1608,18 +1560,13 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 review_runs,
                 "load_live_run_state",
-                return_value=SimpleNamespace(phase="rendering", parts=0),
+                return_value=replace(self._live_state(), phase="rendering"),
             ),
             patch.object(
                 deliver_tool,
                 "review_run_snapshot",
                 return_value=pull,
             ),
-            patch.object(
-                review_runs,
-                "summarize_coverage",
-                return_value=coverage,
-            ) as summarize,
             patch.object(
                 deliver_tool.settings.ReviewAgentSettings,
                 "from_environment",
@@ -1642,7 +1589,6 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(result["stage"], "queued_for_publication")
         self.assertEqual(result["publication_id"], 81)
         self.assertIsNone(diff_cache.snapshots.get(key, "patches"))
-        summarize.assert_not_called()
         prepare.assert_called_once()
         self.assertEqual(prepare.call_args.kwargs["review_job_id"], 7)
         self.assertEqual(prepare.call_args.kwargs["review_lease_generation"], 3)
@@ -1715,7 +1661,6 @@ class ToolContractTests(unittest.TestCase):
                 "load_live_run_state",
                 return_value=SimpleNamespace(phase="reviewing", parts=0),
             ),
-            patch.object(review_runs, "summarize_coverage"),
             patch.object(
                 deliver_tool,
                 "review_run_snapshot",

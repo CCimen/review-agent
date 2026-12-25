@@ -44,6 +44,7 @@ from review_agent.github.gateway import GitHubGatewayRejected
 from review_agent.github.source import ReviewSourceBytes, read_review_file_page
 from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
 from review_agent.postgres import jobs  # noqa: E402
+from review_agent.postgres import parts as postgres_parts  # noqa: E402
 from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
 from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
 from review_agent.postgres.migrations import runner  # noqa: E402
@@ -475,6 +476,43 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             run = postgres_review_runs.get_run(connection, run_id)
         self.assertEqual(run.failure_code, "snapshot_superseded")
 
+    def test_split_delivery_waits_for_reports_before_requesting_unassigned_diffs(self) -> None:
+        run_id, _, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3)
+        assigned = ("src/0.py", "src/1.py")
+        support.record_postgres_diff_observation(
+            self.runtime, run_id=run_id, paths=assigned, state=DiffState.COMPLETE,
+        )
+        with self.runtime.transaction() as connection:
+            postgres_parts.assign(connection, run_id=run_id, parts=((assigned[0],), (assigned[1],)))
+            for part in (1, 2):
+                postgres_parts.store_report(connection, run_id=run_id, part=part, report={})
+            postgres_parts.mark_report_read(connection, run_id=run_id, part=1, lease_generation=1)
+
+        with (
+            patch.object(deliver_tool, "gateway_source_session", return_value=source),
+            patch.object(deliver_tool, "postgres_runtime", return_value=self.runtime),
+            patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
+            patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
+        ):
+            waiting = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            self.assertIn("review_agent_part_report", waiting["next_action"])
+            with self.runtime.transaction() as connection:
+                postgres_parts.mark_report_read(connection, run_id=run_id, part=2, lease_generation=1)
+            gap = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            prepare.assert_not_called()
+            self.assertEqual((gap["changed_paths_unseen"], gap["changed_paths_with_complete_diff"]), (1, 2))
+            self.assertIn("diff_state unseen", gap["next_action"])
+
+            # A second delivery can report incomplete coverage even if the
+            # reviewer could not retrieve the remaining file.
+            prepare.return_value = SimpleNamespace(
+                publication_id=1, findings_count=0, suggestions_count=0,
+                resolved_count=0, ignored_previous_verdicts=(),
+            )
+            retry = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            self.assertEqual(retry["stage"], "queued_for_publication")
+            prepare.assert_called_once()
+
     def test_delivery_retries_after_database_timeout_and_missing_count_still_request_unseen_diffs(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
         with (
@@ -483,7 +521,7 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             patch.object(review_tool_runtime, "postgres_runtime", return_value=self.runtime),
             patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
         ):
-            with patch.object(review_runs, "summarize_coverage", side_effect=psycopg.errors.QueryCanceled()):
+            with patch.object(postgres_coverage, "file_index_summary", side_effect=psycopg.errors.QueryCanceled()):
                 busy = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
             del pull["changed_files"]
             missing = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))

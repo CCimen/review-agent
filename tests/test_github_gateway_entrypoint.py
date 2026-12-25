@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -289,14 +291,32 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         self.assertEqual(self.gateway.calls, [])
         raised.exception.close()
 
+    @contextmanager
+    def _wait_for_transfer_release(self, server: github_gateway.GatewayServer) -> Iterator[None]:
+        # The client can finish reading the response before the handler's
+        # finally block returns the transfer slots.
+        released = threading.Event()
+        release = server.release_transfer
+
+        def release_and_signal(slots: int) -> None:
+            release(slots)
+            released.set()
+
+        with patch.object(server, "release_transfer", release_and_signal):
+            yield
+            self.assertTrue(released.wait(5), "gateway did not release the transfer")
+
     def test_bulk_transfers_are_exclusive_with_archives_but_leave_room_for_pull_reads(self) -> None:
         client = ReviewGitHubGatewayClient(self.base_url)
         identity = GraphIdentity(51, 61, 7)
-        self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
+
         def comparison() -> bytes:
             return client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7)
 
-        self.assertEqual(comparison(), b"bounded comparison bytes")
+        with self._wait_for_transfer_release(self.server):
+            self.assertEqual(client.get_code_graph_archive(identity), b"bounded archive bytes")
+        with self._wait_for_transfer_release(self.server):
+            self.assertEqual(comparison(), b"bounded comparison bytes")
         slot = self.server.acquire_transfer(archive=False)
         self.assertTrue(slot)
         try:
@@ -319,10 +339,11 @@ class GitHubGatewayEntrypointTests(unittest.TestCase):
         slot = server.acquire_transfer(archive=False)
         self.assertTrue(slot)
         try:
-            self.assertEqual(
-                client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7),
-                b"bounded comparison bytes",
-            )
+            with self._wait_for_transfer_release(server):
+                self.assertEqual(
+                    client.get_large_review_diff(run_id=51, job_id=61, lease_generation=7),
+                    b"bounded comparison bytes",
+                )
             with self.assertRaises(GitHubGatewayRetryable) as busy:
                 client.get_code_graph_archive(identity)
             self.assertEqual(busy.exception.reason, "code_graph_archive_busy")

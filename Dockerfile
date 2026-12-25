@@ -26,8 +26,7 @@ RUN apt-get -o Acquire::Retries=3 update \
         /opt/hermes/node_modules /opt/hermes/plugins/platforms/photon/sidecar/node_modules \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/uvx
 COPY --chmod=0755 --from=review_agent_uv /usr/local/bin/uv /usr/local/bin/uv
-# Keep Hermes' pinned Python environment intact. Only the PostgreSQL driver
-# and connection pool are missing from the base image.
+# Add the PostgreSQL driver and connection pool to the review environment.
 COPY --chown=root:root requirements/requirements-hermes.txt /opt/review-agent-hermes-requirements.txt
 RUN uv pip install --no-config --no-cache --python /opt/hermes/.venv/bin/python \
         --requirement /opt/review-agent-hermes-requirements.txt
@@ -80,6 +79,13 @@ RUN --mount=type=bind,from=review_agent_uv,source=/dist,target=/dist \
     && ln -s /opt/hermes/.venv/bin/review-agent-* /usr/local/bin/ \
     && chmod 0755 /opt/review-agent-bootstrap/install.sh \
     /opt/review-agent-bootstrap/install.py
+
+# PDF skills are disabled for reviews. As in the console image, drop pip
+# and its bundled copy once the runtime is assembled. Release inventories
+# use an isolated installer, never the one from the base image.
+RUN uv pip uninstall --no-config --python /opt/hermes/.venv/bin/python pypdf \
+    && /usr/local/bin/python3 -I -m pip uninstall --yes pip \
+    && rm -rf /opt/hermes/tools/python-*/lib/python3.14/ensurepip
 
 # Hermes runs s6-overlay as PID 1, which must start as root to initialize /run
 # and then drops privileges to the unprivileged hermes user (uid 10000) on its

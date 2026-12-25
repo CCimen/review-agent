@@ -534,7 +534,7 @@ are never split.
 | A review is split when | two or more files together exceed the largest part including listing and diff metadata, subject to the oversized-file rule below |
 | Preferred part | about half the context window, around 372,000 characters at 500,000 tokens, 192,000 at 272,000 |
 | Patch limit per part | based on the compression threshold, around 608,000 patch characters at 500,000 tokens, 321,000 at 272,000 |
-| Parts in one review | at most 12 |
+| Parts in one review | up to 12 at the preferred size, expanding only when needed at the patch limit, with a ceiling of 60 |
 | Jobs of one review that run at once | at most 3, and at most the model connection's concurrency minus one, but never fewer than 1 |
 | Initial report size | divide the response budget by the number of parts plus one, up to the per-result limit. A budget of 160,000 starts each of three parts at 40,000 serialized characters, or each of twelve at 12,307 |
 | Changed file without a GitHub patch | counted as 48 characters per changed line |
@@ -543,6 +543,13 @@ Cost and accounting:
 
 - A split review runs one short registration session, one session per part, and
   one final session. Model usage grows with the diff.
+- The planner estimates how many parts the files need at the patch limit,
+  including listing and diff metadata. Above 12 it adds only that many jobs
+  in total, subject to the report budget. Each extra split must leave at
+  least 2,600 characters for each report and one spare share. At a response
+  budget of 160,000 characters, 60 parts start with 2,622 characters each.
+  At 80,000 the ceiling is 29 parts. Smaller budgets retain the original
+  allowance of up to 12 parts even when each report gets less space.
 - Short reports leave more room for later findings. The reviewer divides
   the remaining response budget among unfinished parts and keeps one share
   in reserve. The reserve also covers the largest report already submitted.
@@ -562,10 +569,10 @@ Cost and accounting:
   batched tool calls, and the JSON-escaped paths in the listing, request
   and response. An edit counts the path seven times, an addition or deletion
   six. A move counts the current path five times and the old path three
-  times, even when it has no patch. If the estimate would require more
-  than twelve parts, the planner allows more metadata per part to keep
+  times, even when it has no patch. If the estimate exceeds the available
+  parts, the planner allows more metadata per part to keep
   the same paths assigned. Context compression can still occur.
-- When the patches alone exceed twelve parts, the planner tries migration
+- When the patches alone exceed the available parts, the planner tries migration
   paths (containing `alembic` or case-insensitive `migration`) and infrastructure
   paths (`.github/`, root `Dockerfile` and `compose.yaml`) first. It preserves
   path order within each group. It switches only if more priority files fit

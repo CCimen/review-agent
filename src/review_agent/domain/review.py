@@ -193,7 +193,8 @@ def group_diff_coverage(
     return tuple(incomplete[:limit])
 
 
-MAX_REVIEW_PARTS = 12
+# Ordinary splits balance toward the preferred part size within this many jobs.
+BASE_REVIEW_PARTS = 12
 # Part sizes follow the session's context window. This initial empirical policy
 # comes from the first split review in production (2026-10-13, reasoning
 # xhigh, 500K-token window): 11 parts of 302K-400K diff
@@ -218,7 +219,7 @@ def part_sizes(*, context_tokens: int, compaction_tokens: int) -> tuple[int, int
     """Preferred total estimate and patch character limit for one session.
 
     The patch limit uses the compaction threshold. The estimated cost including
-    tool calls may exceed it to keep files assigned within MAX_REVIEW_PARTS.
+    tool calls may exceed it to keep files assigned within the part count limit.
     """
 
     def diff_chars(tokens: float) -> int:
@@ -333,7 +334,7 @@ def plan_review_parts(
     *,
     part_target: int,
     part_limit: int,
-    max_parts: int = MAX_REVIEW_PARTS,
+    max_parts: int = BASE_REVIEW_PARTS,
     overhead: Mapping[str, int] | None = None,
     imports: Mapping[str, Sequence[str]] | None = None,
 ) -> ReviewPartPlan:
@@ -390,6 +391,11 @@ def plan_review_parts(
     total = sum(costs.values())
     if total <= part_limit:
         return ReviewPartPlan(parts=(), unassigned=())
+    # Extra jobs are for changes that would overflow ordinary parts. Use
+    # the count needed at the window limit, not the preferred half window.
+    if max_parts > BASE_REVIEW_PARTS and len(readable) > BASE_REVIEW_PARTS:
+        needed = len(_pack_in_order(readable, part_limit, costs=costs, budget=part_limit))
+        max_parts = min(max_parts, max(BASE_REVIEW_PARTS, needed))
     low = max(part_target, -(-total // max_parts))
     high = max(low, max(sum(costs[path] for path in part) for part in parts))
     # The initial patch-only packing is feasible. A larger tool budget never

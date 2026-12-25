@@ -10,6 +10,7 @@ import zlib
 from dataclasses import dataclass
 from typing import cast
 
+from .. import capacity
 from ..github import changed_files, git_changes, git_snapshot
 from ..postgres import coverage, jobs
 from . import (
@@ -20,7 +21,6 @@ from . import (
 from ..domain.diff import ChangedFile
 from ..domain.part_locality import patch_imports
 from ..domain.review import (
-    MAX_REVIEW_PARTS,
     ReviewRunId,
     ReviewPurpose,
     batched_file_overhead,
@@ -249,7 +249,8 @@ def load_changed_files(
         # exceed all parts together. The overflow planner cannot use it.
         if planning_window is not None:
             _, limit = _part_sizes(planning_window)
-            if sum(len(f["patch"] or "") for f in git_files) > MAX_REVIEW_PARTS * limit:
+            max_parts = capacity.for_window(planning_window).review_part_limit
+            if sum(len(f["patch"] or "") for f in git_files) > max_parts * limit:
                 planning_window = None
         # Git parsing and registration already verified the full inventory.
         return [context(entry) for entry in git_files if paths is None or entry["path"] in paths]
@@ -294,6 +295,7 @@ def _split_large_review(
         ),
         part_target=target,
         part_limit=limit,
+        max_parts=capacity.for_window(window).review_part_limit,
         imports={item["path"]: item["imports"] for item in inventory if "imports" in item},
         overhead={
             item["path"]: batched_file_overhead(

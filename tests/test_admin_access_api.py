@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,7 +130,9 @@ class AdminAccessAPITests(unittest.TestCase):
     ) -> None:
         with patch.dict(os.environ, {}, clear=True), patch(
             "review_agent.console.api.access.inspection.list_github_app_installations",
-            return_value=(installation(),),
+            return_value=(
+                installation(), replace(installation(), provider_installation_id=12345679)
+            ),
         ) as list_installations, patch(
             "review_agent.console.api.access.inspection.list_github_app_repositories",
             return_value=(repository(),),
@@ -138,23 +141,25 @@ class AdminAccessAPITests(unittest.TestCase):
             installations = client.get(
                 "/api/access/installations?limit=1&after_id=20"
             )
-            repositories = client.get("/api/access/repositories")
+            repositories = client.get("/api/access/repositories?limit=1")
 
         self.assertEqual(installations.status_code, 200, installations.text)
         self.assertFalse(installations.json()["capability"]["configured"])
+        self.assertEqual(len(installations.json()["items"]), 1)
         self.assertEqual(installations.json()["next_after_id"], 12345678)
+        self.assertIsNone(repositories.json()["next_after_id"])
         self.assertNotIn("private_key", installations.text)
         self.assertEqual(repositories.status_code, 200, repositories.text)
         self.assertEqual(repositories.json()["items"][0]["repository_id"], 76122)
         list_installations.assert_called_once_with(
             ANY,
-            limit=1,
+            limit=2,
             after_provider_installation_id=20,
             access_request=AccessRequest(ADMIN_ID),
         )
         list_repositories.assert_called_once_with(
             ANY,
-            limit=50,
+            limit=2,
             after_provider_repository_id=0,
             access_request=AccessRequest(ADMIN_ID),
         )

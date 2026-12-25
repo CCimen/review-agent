@@ -148,10 +148,17 @@ For what a team controls and how it maps to model accounts, see
 
 ### GitHub App access
 
-Every new installation is locked until an owner or admin approves it. Approve it
-in **Repositories → Access management** (`POST /api/access/installations/{id}/approve`,
-with an activation policy and a reason) or with the CLI; the procedure and the
-choice between automatic and explicit activation are in
+Choose **Connect organization on GitHub** to install the App on an existing
+organization or account. Choose the repositories on GitHub, then return and
+select **Refresh access**. This reloads the current installation and repository
+pages without changing access. If the installation event has not arrived yet,
+refresh again after delivery.
+
+New installations default to explicit activation. An owner or admin can enable
+individual repositories immediately. To allow automatic activation, choose
+**Change activation policy** in **Repositories → Access management** and save
+the policy. API clients use `POST /api/access/installations/{id}/approve` with
+a policy and a reason. For the CLI procedure and policy options, see
 [Set up and share the GitHub App](GITHUB_APP_PILOT.md#4-approve-the-installation).
 
 GitHub's **All repositories / Only select repositories** grant is separate from
@@ -170,7 +177,13 @@ does not prove webhook delivery or that a model request will succeed.
 **Add repository** verifies one exact repository with a metadata-only
 installation token before enabling it, in either GitHub scope mode, without
 scanning or removing other repositories. Selected installations can also sync
-their full repository inventory. **Disable reviews** stops new admission, blocks
+their full repository inventory. **Sync repositories** removes access for
+repositories missing from GitHub’s selection. The result shows counts for
+repositories seen, enabled and removed. An installation with **All repositories**
+discovers repositories individually. If access changes during verification,
+refresh access and check the installation before trying again.
+
+**Disable reviews** stops new admission, blocks
 automatic reactivation and keeps history. To revoke GitHub access as well,
 remove the repository in the installation's GitHub settings; webhooks update the
 stored state. GitHub's removal API does not accept installation tokens, so the

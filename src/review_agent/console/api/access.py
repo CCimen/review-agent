@@ -362,15 +362,15 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
     ) -> InstallationPage:
         items = inspection.list_github_app_installations(
             runtime,
-            limit=limit,
+            limit=limit + 1,
             after_provider_installation_id=after_id,
             access_request=AccessRequest(actor.id),
         )
         return InstallationPage(
             capability=capability,
-            items=[_installation(item) for item in items],
+            items=[_installation(item) for item in items[:limit]],
             next_after_id=(
-                items[-1].provider_installation_id if len(items) == limit else None
+                items[limit - 1].provider_installation_id if len(items) > limit else None
             ),
         )
 
@@ -381,15 +381,15 @@ def create_router(runtime: PostgreSQLRuntime, auth: ConsoleAuth) -> APIRouter:
     ) -> RepositoryAccessPage:
         items = inspection.list_github_app_repositories(
             runtime,
-            limit=limit,
+            limit=limit + 1,
             after_provider_repository_id=after_id,
             access_request=AccessRequest(actor.id),
         )
         return RepositoryAccessPage(
             capability=capability,
-            items=[_repository(item) for item in items],
+            items=[_repository(item) for item in items[:limit]],
             next_after_id=(
-                items[-1].provider_repository_id if len(items) == limit else None
+                items[limit - 1].provider_repository_id if len(items) > limit else None
             ),
         )
 

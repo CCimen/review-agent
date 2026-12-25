@@ -278,6 +278,17 @@ function ConnectionEditor({
       ),
     });
   }
+  const ownerOptions = (teams.data?.items ?? []).map((team) => ({
+    value: String(team.id),
+    label: team.name,
+  }));
+  // Keep the selection visible when the search returns a different page.
+  if (teamId && !ownerOptions.some((option) => option.value === teamId)) {
+    ownerOptions.unshift({
+      value: teamId,
+      label: scope.team && String(scope.team.id) === teamId ? scope.team.name : `Team ${teamId}`,
+    });
+  }
   const canSave =
     !save.isPending &&
     !conflict &&
@@ -349,12 +360,10 @@ function ConnectionEditor({
             isDisabled={save.isPending}
             options={[
               { value: "", label: "Choose a runtime" },
-              runtimes.data
-                ?.filter((key) => key !== "shared")
+              ...(runtimes.data ?? [])
+                .filter((key) => key !== "shared")
                 .map((key) => ({ value: key, label: key })),
-            ]
-              .flat()
-              .filter((option) => option != null)}
+            ]}
             isRequired={true}
             value={runtimeKey}
             onChange={(value) => setRuntimeKey(value)}
@@ -394,24 +403,8 @@ function ConnectionEditor({
             isDisabled={save.isPending}
             options={[
               { value: "", label: "Platform · Shared connection" },
-              teamId &&
-              !teams.data?.items.some((team) => String(team.id) === teamId)
-                ? {
-                    value: teamId,
-                    label: String(
-                      String(scope.team?.id) === teamId
-                        ? scope.team?.name
-                        : `Team ${teamId}`,
-                    ),
-                  }
-                : null,
-              teams.data?.items.map((team) => ({
-                value: String(team.id),
-                label: team.name,
-              })),
-            ]
-              .flat()
-              .filter((option) => option != null)}
+              ...ownerOptions,
+            ]}
             value={teamId}
             onChange={(value) => setTeamId(value)}
           />

@@ -343,13 +343,8 @@ function AuditAccessGate({ teamId }: { teamId?: number }) {
               label={"Purpose"}
               options={[
                 { value: "", label: "Select a purpose", disabled: true },
-                Object.entries(purposes).map(([value, label]) => ({
-                  value: value,
-                  label: label,
-                })),
-              ]
-                .flat()
-                .filter((option) => option != null)}
+                ...Object.entries(purposes).map(([value, label]) => ({ value, label })),
+              ]}
               isRequired={true}
               value={purpose}
               onChange={(value) =>

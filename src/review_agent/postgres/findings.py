@@ -542,7 +542,11 @@ def repeat_history(
     run_id: ReviewRunId,
     limit: int,
 ) -> tuple[RepeatFinding, ...]:
-    """Return the latest prior occurrence per identity for the run's pull request."""
+    """Read the open findings from the PR's current posted review.
+
+    Use the original evidence even when a later review carried it forward as
+    not_checked. Only a PR without a posted review uses earlier observations.
+    """
     _require_transaction(connection)
     if isinstance(limit, bool) or limit < 1 or limit > MAX_FINDINGS_PER_REVIEW:
         raise FindingStoreError(
@@ -579,10 +583,21 @@ def repeat_history(
                   ON previous_run.id = occurrence.review_run_id
                 JOIN review_agent.review_subjects AS subject
                   ON subject.id = previous_run.review_subject_id
+                LEFT JOIN review_agent.publications AS publication
+                  ON publication.pull_request_id = occurrence.pull_request_id
+                 AND publication.purpose = occurrence.purpose
+                 AND publication.status = 'posted'
+                 AND publication.superseded_by_publication_id IS NULL
+                LEFT JOIN review_agent.publication_findings AS item
+                  ON item.publication_id = publication.id
+                 AND item.finding_id = occurrence.finding_id
+                 AND item.source_finding_occurrence_id = occurrence.id
+                 AND item.outcome IN ('current', 'not_checked')
                 WHERE occurrence.pull_request_id = %s
                   AND occurrence.repository_id = %s
                   AND occurrence.purpose = %s
                   AND occurrence.review_run_id <> %s
+                  AND (publication.id IS NULL OR item.finding_id IS NOT NULL)
                   AND NOT EXISTS (
                       SELECT 1 FROM review_agent.pull_request_finding_groups AS member
                       WHERE member.pull_request_id = occurrence.pull_request_id

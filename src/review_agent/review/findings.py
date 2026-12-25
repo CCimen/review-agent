@@ -452,7 +452,6 @@ def load_live_context(
 
         repeats: tuple[RepeatFinding, ...] = ()
         suppressed_repeat_fingerprints = frozenset[str]()
-        active_publication_fingerprints: set[str] | None = None
         if query.pr_number is not None:
             active = connection.execute(
                 """
@@ -484,26 +483,6 @@ def load_live_context(
                         now=moment,
                     )
                 )
-                rows = connection.execute(
-                    """
-                    SELECT identity.fingerprint
-                    FROM review_agent.publications AS publication
-                    JOIN review_agent.publication_findings AS item
-                      ON item.publication_id = publication.id
-                    JOIN review_agent.finding_identities AS identity
-                      ON identity.id = item.finding_id
-                    WHERE publication.pull_request_id = (
-                        SELECT pull_request_id
-                        FROM review_agent.review_runs WHERE id = %s
-                    )
-                      AND publication.status = 'posted' AND publication.purpose = 'code'
-                      AND publication.superseded_by_publication_id IS NULL
-                      AND item.outcome IN ('current', 'not_checked')
-                    """,
-                    (int(active[0]),),
-                ).fetchall()
-                if rows:
-                    active_publication_fingerprints = {str(row[0]) for row in rows}
 
     recent: list[dict[str, object]] = []
     suppressions: list[dict[str, object]] = []
@@ -553,11 +532,6 @@ def load_live_context(
 
     repeat_payloads: list[dict[str, object]] = []
     for item in repeats:
-        if (
-            active_publication_fingerprints is not None
-            and item.fingerprint not in active_publication_fingerprints
-        ):
-            continue
         # The publication planner records the matching prior item as suppressed.
         if item.fingerprint in suppressed_repeat_fingerprints:
             continue

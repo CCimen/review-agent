@@ -3244,10 +3244,10 @@ Open **Version and upgrades** to find upstream releases and the
 Open the guide before stopping services. Keep a fork's own release instructions
 handy if they differ.
 
-Owners can select **Check for updates**. This refreshes the admin API version
-and requests the [upstream stable snapshot](https://ccimen.github.io/review-agent/stable.json)
-from the admin server. It sends no installation details or credentials, needs
-no GitHub token and runs only on request. The timestamp shows when upstream
+Owners can select **Check for updates**. This refreshes the admin API version.
+The admin server reads `https://ccimen.github.io/review-agent/stable.json`.
+It sends no installation details or credentials, needs no GitHub token
+and runs only on request. The timestamp shows when upstream
 checked the release. A failed Pages deployment leaves the previous snapshot
 in place. Confirm the release is still published and check its evidence before
 using the suggested images. Use **GitHub releases** for manual checks when

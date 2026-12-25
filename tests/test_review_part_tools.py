@@ -674,18 +674,22 @@ class ReviewPartToolTests(unittest.TestCase):
 
         self.assertIn("severity must be one of", result["error"])
 
-    def deliver(self, *, part: int, parts: int, unread: tuple[int, ...]) -> tuple[dict[str, Any], Mock, Mock]:
+    def deliver(self, *, part: int, parts: int, unread: tuple[int, ...]) -> tuple[dict[str, Any], Mock]:
+        state = unregistered_state()
+        index = replace(
+            state.file_index, changed_files_registered=3, registration_complete=True,
+            by_diff_state=(("complete", 2), ("unavailable", 1)),
+        )
         with (
             patch.object(deliver_tool, "gateway_source_session", return_value=SOURCE),
             patch.object(deliver_tool, "pull_request_identity", return_value=(REPOSITORY, 1, PULL)),
             patch.object(deliver_tool, "postgres_runtime"),
             patch.object(
                 review_runs, "load_live_run_state",
-                return_value=SimpleNamespace(phase="reviewing", parts=parts),
+                return_value=replace(state, phase="reviewing", parts=parts, file_index=index),
             ),
             patch.object(deliver_tool, "review_run_snapshot", return_value=PULL),
             patch.object(review_parts, "unread_reports", return_value=unread),
-            patch.object(review_runs, "summarize_coverage") as coverage,
             patch.object(deliver_tool.settings.ReviewAgentSettings, "from_environment"),
             patch.object(
                 deliver_tool.publish, "prepare_review_publication",
@@ -698,23 +702,22 @@ class ReviewPartToolTests(unittest.TestCase):
             result = json.loads(
                 deliver_tool.review_deliver.__wrapped__({"run_id": 41}, review_part=part)
             )
-        return result, prepare, coverage
+        return result, prepare
 
     def test_only_the_final_session_delivers_and_only_with_every_part_report(self) -> None:
-        refused, prepare, _ = self.deliver(part=2, parts=3, unread=())
+        refused, prepare = self.deliver(part=2, parts=3, unread=())
         self.assertIn("review_agent_memory_record", refused["error"])
         prepare.assert_not_called()
 
-        waiting, prepare, _ = self.deliver(part=0, parts=3, unread=(2, 3))
+        waiting, prepare = self.deliver(part=0, parts=3, unread=(2, 3))
         self.assertEqual(waiting["stage"], "validation_failed")
         self.assertIn("part(s) 2, 3", waiting["error"])
         prepare.assert_not_called()
 
-        delivered, prepare, coverage = self.deliver(part=0, parts=3, unread=())
+        # Unavailable files cannot be recovered by re-reading the parts.
+        delivered, prepare = self.deliver(part=0, parts=3, unread=())
         self.assertEqual(delivered["stage"], "queued_for_publication")
         prepare.assert_called_once()
-        # Each part read its own files before reporting; no session re-reads them.
-        coverage.assert_not_called()
 
     def test_the_final_session_receives_a_report_and_a_part_session_does_not(self) -> None:
         report = {"findings": [finding()], "notes": ["save() can now return None"]}

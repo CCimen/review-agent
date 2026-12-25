@@ -189,10 +189,24 @@ def enumerate_changed_file_index(
     *,
     reported: int,
     maximum: int = changed_files.GITHUB_PR_FILES_LIMIT,
+    track_pages: bool = False,
 ) -> changed_files.ChangedFileIndex:
     return changed_files.enumerate_changed_files(
-        _page_reader(source), reported=reported, max_files=maximum
+        _page_reader(source), reported=reported, max_files=maximum, track_pages=track_pages
     )
+
+
+def read_matching_pages(
+    source: GatewaySourceSession, pages: tuple[changed_files.PageHint, ...],
+) -> list[ChangedFile] | None:
+    request = _page_reader(source)
+    files: list[ChangedFile] = []
+    for page in pages:
+        entries = changed_files.read_matching_page(request, page)
+        if entries is None:
+            return None
+        files.extend(entries)
+    return files
 
 
 def load_changed_files(

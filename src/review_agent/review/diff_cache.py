@@ -2,7 +2,8 @@
 
 Callers validate current access, lease, and PR revisions before every lookup and
 again after a fill. Only a complete, verified Git inventory can share its
-immutable text across leases of the same run. The application owns coverage.
+immutable text across leases of the same run. REST hints store page locations
+and digests. The application owns coverage.
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ from threading import Lock
 import time
 from typing import Literal
 
-from ..github.changed_files import IndexState
+from ..github.changed_files import IndexState, PageHint
 from ..domain.diff import PreparedDiff
 
 logger = logging.getLogger(__name__)
+_SnapshotKind = Literal["rendered", "patches", "pages"]
 _MIN_COMPRESS_BYTES = 8 * 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +50,9 @@ class DiffSnapshot:
     index_state: IndexState = "incomplete"
     # Omitted added-file patches can be recovered individually at the exact head.
     added_blobs: Mapping[str, str] = field(default_factory=dict[str, str])
+    # Shared entries contain only locations and digests. A lease-local
+    # partial snapshot lists the paths its freshly fetched pages contain.
+    page_hints: Mapping[str, PageHint] = field(default_factory=dict[str, PageHint])
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +81,7 @@ class ReviewDiffCache:
         self._max_bytes = max_bytes
         self._max_entries = max_entries
         self._entries: OrderedDict[
-            tuple[DiffSnapshotKey, Literal["rendered", "patches"]], tuple[DiffSnapshot, int]
+            tuple[DiffSnapshotKey, _SnapshotKind], tuple[DiffSnapshot, int]
         ] = OrderedDict()
         # A returning run signals contention. One-off sequential reviews
         # can evict each other without spending CPU on compression.
@@ -108,11 +113,11 @@ class ReviewDiffCache:
                     self._bytes -= charge
                     released.append(snapshot)
 
-    def get(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"]) -> DiffSnapshot | None:
+    def get(self, key: DiffSnapshotKey, kind: _SnapshotKind) -> DiffSnapshot | None:
         with self._lock:
             return self._lookup(key, kind)
 
-    def _lookup(self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"]) -> DiffSnapshot | None:
+    def _lookup(self, key: DiffSnapshotKey, kind: _SnapshotKind) -> DiffSnapshot | None:
         cache_key = (key, kind)
         entry = self._entries.get(cache_key)
         logger.debug(
@@ -208,7 +213,7 @@ class ReviewDiffCache:
         return current is not None and current.future is future
 
     def put(
-        self, key: DiffSnapshotKey, kind: Literal["rendered", "patches"], value: DiffSnapshot,
+        self, key: DiffSnapshotKey, kind: _SnapshotKind, value: DiffSnapshot,
         *, pending: Future[_GitResult] | None = None,
     ) -> None:
         # Include key strings, records, and an allowance for the LRU node/tuple.
@@ -217,6 +222,9 @@ class ReviewDiffCache:
             + sum(sys.getsizeof(s) for s in (
                 key.repository, key.base_sha, key.head_sha, key.added_path, key.blob_sha
             ))
+            + sys.getsizeof(value.page_hints)
+            + sum(sys.getsizeof(path) + sys.getsizeof(hint) + sys.getsizeof(hint.digest)
+                  for path, hint in value.page_hints.items())
             + sys.getsizeof(value.added_blobs)
             + sum(sys.getsizeof(path) + sys.getsizeof(sha)
                   for path, sha in value.added_blobs.items())

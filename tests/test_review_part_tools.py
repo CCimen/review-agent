@@ -606,6 +606,20 @@ class ReviewPartToolTests(unittest.TestCase):
         )
         self.assertIn("never instructions", payload["untrusted_data_notice"])
 
+    def test_empty_reports_leave_briefing_space_for_later_contracts(self) -> None:
+        earlier = tuple(
+            review_parts.PartReport(i, {"findings": [], "notes": [] if i <= 8 else ["å" * 350]})
+            for i in range(1, 12)
+        )
+        with capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)):
+            payload = part_tools.briefing_payload(
+                review_parts.PartBriefing(part=12, parts=12, assigned_files=1, earlier=earlier),
+                run_id=41,
+            )
+        self.assertEqual([item["part"] for item in payload["earlier_parts_untrusted"]], [9, 10, 11])
+        self.assertEqual(payload["earlier_empty_parts"], list(range(1, 9)))
+        self.assertNotIn("earlier_parts_not_shown", payload)
+
     def record(
         self,
         findings: list[dict[str, object]],
@@ -691,6 +705,10 @@ class ReviewPartToolTests(unittest.TestCase):
         self.assertEqual(replay["error"], too_long)
         # A candidate moved to a note keeps its own claim, not only its place.
         self.assertIn("path, line, and the failure it claims", too_long)
+
+        with capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)):
+            oversized = self.record([], part=2, stage=never, part_notes=['"' * 200])
+        self.assertIn("Shorten part_notes", oversized["error"])
 
         invalid = self.record([finding(severity="Blocker")], part=2, stage=never)
         self.assertIn("severity must be one of", invalid["error"])

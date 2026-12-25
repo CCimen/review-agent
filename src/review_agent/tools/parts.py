@@ -90,15 +90,21 @@ def briefing_payload(briefing: review_parts.PartBriefing, *, run_id: int) -> Jso
     limits = capacity.current()
     budget = limits.batch_result_max_chars - 2  # Array brackets.
     shown: list[JsonObject] = []
+    empty: list[int] = []
     not_shown: list[int] = []
     for report in briefing.earlier:
         digest = _digest(report)
+        if not digest["findings"] and not digest["notes"]:
+            empty.append(report.part)
+            continue
         size = len(output_json(digest)) + bool(shown)  # Comma between digests.
         if size > budget:
             not_shown.append(report.part)
         else:
             budget -= size
             shown.append(digest)
+    # Match the widest part number reserved when staging the report.
+    empty_size = len(output_json(_report_payload(run_id, briefing.parts, briefing.parts, {})))
     payload: JsonObject = {
         "part": briefing.part,
         "parts": briefing.parts,
@@ -111,11 +117,14 @@ def briefing_payload(briefing: review_parts.PartBriefing, *, run_id: int) -> Jso
             "Follow relevant callers beyond this part. Finish with review_agent_memory_record. "
             "Use part_notes for changed contracts across parts and open checks, even "
             "with no findings or when local callers work. "
-            "Keep candidates and notes within report_max_chars. "
+            f"An empty report uses {empty_size} of report_max_chars. "
+            "Count JSON escapes in candidates and notes. "
             "Do not call review_agent_deliver."
         ),
         "earlier_parts_untrusted": shown,
     }
+    if empty:
+        payload["earlier_empty_parts"] = empty
     if shown or not_shown:
         payload["untrusted_data_notice"] = _UNTRUSTED
     if not_shown:
@@ -204,9 +213,11 @@ def stage_part(
             parts, committed=_report_sizes(run_id, parts, earlier)
         )
     if size > limit:
+        reason = f"This part's JSON report takes {size} characters and the limit is {limit}. "
+        if not findings:
+            raise ToolInputError(reason + "Shorten part_notes, counting JSON escapes.")
         raise ToolInputError(
-            f"this part's candidates and notes take {size} characters; the limit "
-            f"is {limit}. Keep every candidate and shorten its evidence, disproof, "
+            reason + "Keep every candidate and shorten its evidence, disproof, "
             "impact, and fix text; the final session reads the source again. Only "
             "if they still do not fit, move the lowest-severity candidates into "
             "part_notes: one note each with its path, line, and the failure it claims."

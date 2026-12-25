@@ -206,9 +206,8 @@ def _json_object(body: bytes) -> dict[str, object] | None:
 def parse_turn_failure(body: bytes) -> tuple[str, str | None] | None:
     """Return (code, redacted detail) when Hermes reports an unfinished turn.
 
-    Hermes marks a failed or truncated agent run in a 200 response with a
-    ``hermes`` block and ``finish_reason`` "error" or "length"; its ``error``
-    text is redacted by Hermes before it leaves the API server.
+    A 200 response may contain partial text. Hermes uses "length" for both
+    output truncation and the iteration limit, distinguished by error_code.
     """
     payload = _json_object(body)
     if payload is None:
@@ -221,22 +220,18 @@ def parse_turn_failure(body: bytes) -> tuple[str, str | None] | None:
         first = cast(list[object], raw_choices)[0]
         if isinstance(first, dict):
             finish_reason = cast(dict[str, object], first).get("finish_reason")
-    unfinished = (
-        hermes.get("failed") is True
-        or hermes.get("completed") is False
-        or finish_reason == "error"
-        or finish_reason == "length"
-    )
-    if not unfinished:
+    if finish_reason == "cancelled":
+        code = "hermes_cancelled"
+    elif finish_reason == "length" and hermes.get("error_code") == "iteration_budget_exhausted":
+        code = "hermes_iteration_budget_exhausted"
+    elif finish_reason == "length" or hermes.get("error_code") == "output_truncated":
+        code = "hermes_output_truncated"
+    elif finish_reason == "error" or hermes.get("failed") is True or hermes.get("completed") is False:
+        code = "hermes_agent_error"
+    else:
         return None
-    truncated = (
-        hermes.get("error_code") == "output_truncated" or finish_reason == "length"
-    )
     detail = hermes.get("error")
-    return (
-        "hermes_output_truncated" if truncated else "hermes_agent_error",
-        detail if isinstance(detail, str) else None,
-    )
+    return code, detail if isinstance(detail, str) else None
 
 
 def parse_error_body(body: bytes) -> tuple[str | None, str | None]:

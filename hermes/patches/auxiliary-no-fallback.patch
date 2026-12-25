@@ -1,25 +1,6 @@
 --- a/agent/auxiliary_client.py
 +++ b/agent/auxiliary_client.py
-@@ -2879,6 +2879,18 @@
-     return normalized
- 
- 
-+def _auxiliary_fallback_allowed(config: Optional[Dict[str, Any]] = None) -> bool:
-+    """Honor an explicit ban on switching auxiliary providers or models."""
-+    from hermes_cli.config import load_config_readonly
-+
-+    if config is None:
-+        config = load_config_readonly()
-+    allowed = config.get("auxiliary", {}).get("allow_fallback", False)
-+    if type(allowed) is not bool:
-+        raise ValueError("auxiliary.allow_fallback must be a boolean")
-+    return allowed
-+
-+
- def _get_provider_chain() -> List[tuple]:
-     """Ordered provider detection chain, built at call time so ``_try_*`` patches are picked up.
- 
-@@ -4208,6 +4220,8 @@
+@@ -4413,6 +4413,8 @@
      routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode)
      if routed is not None:
          return routed
@@ -28,7 +9,7 @@
      if task:
          fb_client, fb_model, fb_label = _try_configured_fallback_chain(
              task, main_provider or "auto", reason="main provider unavailable")
-@@ -5066,6 +5080,8 @@
+@@ -5391,6 +5393,8 @@
          client, default_model = _vision_main_provider_client(main_provider, main_model, runtime, resolved_model, resolved_api_mode)
          if client is not None:
              return _finalize_vision_client(main_provider, client, default_model, resolved_model, async_mode)
@@ -37,22 +18,16 @@
      # Aggregators use their dedicated vision model, not the user's main model.
      for candidate in _VISION_AUTO_PROVIDER_ORDER:
          if candidate == main_provider:
-@@ -5600,10 +5616,13 @@
-             if _entry.get("key") == task:
-                 _defaults = _entry.get("defaults") or {}
-                 if isinstance(_defaults, dict):
--                    return {**_defaults, **task_config}
-+                    task_config = {**_defaults, **task_config}
-                 break
-     except Exception:
-         pass  # plugin discovery failure must not break aux task config reads
-+    # Compression can retry a stalled request directly from this task config.
-+    if task_config.get("fallback_chain") and not _auxiliary_fallback_allowed(config):
-+        return {key: value for key, value in task_config.items() if key != "fallback_chain"}
-     return task_config
- 
- 
-@@ -6515,7 +6534,8 @@
+@@ -5986,7 +5990,7 @@
+
+ # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
+ # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
+-from agent.auxiliary_task_config import _get_auxiliary_task_config
++from agent.auxiliary_task_config import _auxiliary_fallback_allowed, _get_auxiliary_task_config
+
+
+ class CompressionFastLane(NamedTuple):
+@@ -7123,7 +7127,8 @@
              model=resolved_model or model, base_url=resolved_base_url or base_url,
              api_key=resolved_api_key or api_key, async_mode=async_mode, main_runtime=main_runtime,
          )
@@ -62,21 +37,70 @@
              logger.warning("Vision provider %s unavailable, falling back to auto vision backends",
                             resolved_provider)
              effective_provider, client, final_model = resolve_vision_provider_client(
-@@ -6549,7 +6569,7 @@
-                 effective_provider = resolved_provider
-             # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
-             # model=None so each provider uses its own default.
--            if client is None and not resolved_base_url:
-+            if client is None and not resolved_base_url and _auxiliary_fallback_allowed():
-                 logger.info("Auxiliary %s: provider %s unavailable, trying auto-detection chain",
-                             task or "call", resolved_provider)
-                 client, final_model = _get_cached_client(
-@@ -6857,6 +6877,8 @@
+@@ -7137,7 +7142,7 @@
+             api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime,
+             task=task)
+         effective_provider = _effective_provider_for_client(client, resolved_provider)
+-        if client is None:
++        if client is None and _auxiliary_fallback_allowed():
+             # Explicit provider with no credentials: honor the task fallback_chain before
+             # raising (fallback entries may use OAuth / credential-pool auth).
+             _explicit = (resolved_provider or "").strip().lower()
+@@ -7543,6 +7548,9 @@
+             resp, first_err = yield from rate_limit_retry_rungs(first_err, route, kwargs, accept)
+             if first_err is None:
+                 return resp, None
++        # A retry with the same credential is fine. Rotating accounts is a fallback.
++        if not _auxiliary_fallback_allowed():
++            return None, first_err
+         if _recover_failure_pool(route, first_err):
+             logger.info("Auxiliary %s%s: recovered %s via credential-pool rotation after %s",
+                         task or "call", tag, pool_provider, type(first_err.error).__name__)
+@@ -7602,6 +7610,8 @@
          _mark_provider_unhealthy(
-             _recoverable_pool_provider(resolved_provider, route.client, main_runtime=route.main_runtime)
-             or resolved_provider, base_url=route.base_info)
+             failed_provider or _classification_provider(sender, resolved_provider, route.main_runtime),
+             base_url=sender_url or route.base_info)
 +    if not _auxiliary_fallback_allowed():
 +        return None
-     logger.info("Auxiliary %s%s: %s on %s (%s), trying fallback",
-                 task or "call", tag, reason, resolved_provider, first_err)
-     # Skip only the failed model for model-specific failures; 401/402 are provider-wide, so
+     if reason == "request timed out":
+         # WARNING, naming the endpoint, the budget and the knob: the only other trace of a slow
+         # local model is the fallback provider's complaint about a model it never had (#89445).
+--- a/agent/auxiliary_task_config.py
++++ b/agent/auxiliary_task_config.py
+@@ -51,12 +51,15 @@
+     if not task:
+         return {}
+     config = _task_config(str(task), _seen)
++    # A stalled compression can retry directly from this chain outside the client.
++    if config.get("fallback_chain") and not _auxiliary_fallback_allowed():
++        config = {k: v for k, v in config.items() if k != "fallback_chain"}
+     if getattr(task, "route_authoritative", False):
+         return {key: value for key, value in config.items() if key not in _AUX_ROUTE_KEYS}
+     return config
+
+
+-def _task_config(task: str, _seen: frozenset) -> dict[str, Any]:
++def _auxiliary_config() -> dict[str, Any]:
+     aux = _SESSION_AUXILIARY.get()
+     if aux is None:
+         try:
+@@ -65,7 +68,18 @@
+         except ImportError:
+             return {}
+         aux = config.get("auxiliary", {}) if isinstance(config, dict) else {}
+-    task_config = aux.get(task, {}) if isinstance(aux, dict) else {}
++    return aux if isinstance(aux, dict) else {}
++
++
++def _auxiliary_fallback_allowed() -> bool:
++    allowed = _auxiliary_config().get("allow_fallback", False)
++    if type(allowed) is not bool:
++        raise ValueError("auxiliary.allow_fallback must be a boolean")
++    return allowed
++
++
++def _task_config(task: str, _seen: frozenset) -> dict[str, Any]:
++    task_config = _auxiliary_config().get(task, {})
+     if not isinstance(task_config, dict):
+         task_config = {}
+     try:

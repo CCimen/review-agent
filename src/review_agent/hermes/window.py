@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from importlib import import_module
-import os
 from typing import Protocol, cast
 
 from ..domain import model_execution
@@ -19,15 +18,16 @@ class _RuntimeProviderModule(Protocol):
     ) -> dict[str, object]: ...
 
 
-class _ModelMetadataModule(Protocol):
-    def get_model_context_length(
-        self,
-        model: str,
-        base_url: str = "",
-        api_key: str = "",
-        config_context_length: int | None = None,
-        provider: str = "",
-    ) -> int: ...
+class _Compressor(Protocol):
+    context_length: int
+    threshold_tokens: int
+
+
+class _CompressionModule(Protocol):
+    def ContextCompressor(
+        self, *, model: str, provider: str, base_url: str, api_key: str,
+        threshold_percent: float, quiet_mode: bool,
+    ) -> _Compressor: ...
 
 
 class _Budget(Protocol):
@@ -50,18 +50,13 @@ def _positive(value: object) -> int:
 
 
 def _window(context_tokens: int | None) -> tuple[int, int]:
-    budgets = cast(_BudgetConfigModule, import_module("tools.budget_config"))
+    budgets = cast(_BudgetConfigModule, import_module("tools.results"))
     budget = budgets.budget_for_context_window(context_tokens)
     return _positive(budget.default_result_size), _positive(budget.turn_budget)
 
 
 def _compression_threshold() -> float:
-    """The managed compression threshold Hermes applies to review sessions.
-
-    The managed config reserves no output tokens and sets no per-model or
-    absolute compaction caps, so this fraction of the window is where a
-    session starts compacting (Hermes may only raise it).
-    """
+    """The managed profile uses one threshold across providers and models."""
     config = cast(
         _ConfigModule, import_module("hermes_cli.config")
     ).load_config_readonly()
@@ -84,21 +79,6 @@ def _compression_threshold() -> float:
     return float(threshold)
 
 
-def _input_tokens(context_tokens: int) -> int:
-    """The window minus the output Hermes reserves, as Hermes computes it.
-
-    The managed config sets no output reservation, so only HERMES_MAX_TOKENS can
-    reserve one (api_server and context_compressor in the pinned Hermes).
-    """
-    raw = os.environ.get("HERMES_MAX_TOKENS")
-    try:
-        reserved = int(raw) if raw else 0
-    except ValueError:
-        reserved = 0
-    input_tokens = context_tokens - reserved
-    return input_tokens if input_tokens > 0 else context_tokens
-
-
 def default_budget() -> tuple[int, int]:
     """Hermes' per-result and per-turn budgets before a model is known."""
     try:
@@ -119,19 +99,19 @@ def resolve(provider: str, model: str) -> model_execution.ModelWindow:
         runtime = cast(
             _RuntimeProviderModule, import_module("hermes_cli.runtime_provider")
         ).resolve_runtime_provider(requested=provider, target_model=model)
-        metadata = cast(_ModelMetadataModule, import_module("agent.model_metadata"))
-        context_tokens = _positive(
-            metadata.get_model_context_length(
-                model,
-                base_url=str(runtime.get("base_url") or ""),
-                api_key=str(runtime.get("api_key") or ""),
-                provider=str(runtime.get("provider") or provider),
-            )
+        compression = cast(_CompressionModule, import_module("agent.context_compressor"))
+        # Resolve the window once and let Hermes apply its small-window rules.
+        compressor = compression.ContextCompressor(
+            model=model,
+            provider=str(runtime.get("provider") or provider),
+            base_url=str(runtime.get("base_url") or ""),
+            api_key=str(runtime.get("api_key") or ""),
+            threshold_percent=_compression_threshold(),
+            quiet_mode=True,
         )
+        context_tokens = _positive(compressor.context_length)
+        compaction_tokens = _positive(compressor.threshold_tokens)
         result_chars, turn_chars = _window(context_tokens)
-        compaction_tokens = int(
-            _input_tokens(context_tokens) * _compression_threshold()
-        )
     except ModelWindowError:
         raise
     except Exception as exc:  # Hermes has no shared error base for provider resolution.

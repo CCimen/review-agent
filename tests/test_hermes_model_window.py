@@ -25,7 +25,7 @@ class HermesModelWindowTests(unittest.TestCase):
                 return_value=runtime,
             ) as resolve_runtime,
             patch(
-                "agent.model_metadata.get_model_context_length",
+                "agent.context_compressor.get_model_context_length",
                 autospec=True,
                 return_value=context_tokens,
             ) as context_length,
@@ -37,9 +37,10 @@ class HermesModelWindowTests(unittest.TestCase):
         ):
             window = hermes_window.resolve(provider, model)
         resolve_runtime.assert_called_once_with(requested=provider, target_model=model)
-        context_length.assert_called_once_with(
-            model, base_url=runtime["base_url"], api_key="", provider=provider
-        )
+        context_length.assert_called_once()
+        self.assertEqual(context_length.call_args.args[0], model)
+        self.assertEqual(context_length.call_args.kwargs["provider"], provider)
+        self.assertEqual(context_length.call_args.kwargs["base_url"], runtime["base_url"])
         return window
 
     def test_resolves_through_the_functions_hermes_uses_for_its_sessions(self) -> None:
@@ -50,27 +51,15 @@ class HermesModelWindowTests(unittest.TestCase):
         self.assertEqual(window, ModelWindow(500_000, 100_000, 200_000, 400_000))
         self.assertEqual(hermes_window.default_budget(), (100_000, 200_000))
 
-    def test_an_output_reservation_moves_the_compaction_point_as_in_hermes(self) -> None:
-        from agent.context_compressor import ContextCompressor
-
-        # Hermes applies the threshold to the window minus HERMES_MAX_TOKENS and
-        # keeps the whole window when the reservation leaves nothing.
-        for reserved in ("100000", "+100000", "100_000", "500000", "not-a-number"):
-            with self.subTest(reserved=reserved), patch.dict(
-                "os.environ", {"HERMES_MAX_TOKENS": reserved}
-            ):
-                window = self.resolve("openai-codex", "selected-model", 500_000)
-                try:
-                    max_tokens = int(reserved)
-                except ValueError:
-                    max_tokens = None
-                self.assertEqual(
-                    window.compaction_tokens,
-                    ContextCompressor._compute_threshold_tokens(500_000, 0.8, max_tokens),
-                )
+    def test_small_windows_follow_hermes_even_with_a_legacy_output_cap(self) -> None:
+        # The gateway no longer reads HERMES_MAX_TOKENS. The compressor's
+        # minimum threshold is capped at 85% of this small window.
+        with patch.dict("os.environ", {"HERMES_MAX_TOKENS": "8192"}):
+            window = self.resolve("anthropic", "small-model", 32_000)
+        self.assertEqual(window.compaction_tokens, 27_200)
 
     def test_budgets_follow_hermes_for_a_small_window(self) -> None:
-        from tools.budget_config import budget_for_context_window
+        from tools.results import budget_for_context_window
 
         window = self.resolve("openai-codex", "small-model", 128_000)
         budget = budget_for_context_window(128_000)

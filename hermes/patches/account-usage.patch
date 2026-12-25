@@ -2,7 +2,7 @@
 +++ b/agent/account_usage.py
 @@ -2,0 +3 @@
 +import json
-@@ -32,0 +34,12 @@
+@@ -80,0 +82,12 @@
 +    duration_seconds: Optional[int] = None
 +    kind: Optional[str] = None
 +
@@ -15,14 +15,14 @@
 +    allowed: Optional[bool] = None
 +    limit_reached: Optional[bool] = None
 +    windows: tuple[AccountUsageWindow, ...] = ()
-@@ -44,0 +58,6 @@
+@@ -105,0 +119,6 @@
 +    buckets: tuple[AccountUsageBucket, ...] = ()
 +    reset_credits_available: Optional[int] = None
 +    limit_reached_type: Optional[str] = None
 +    spend_control_reached: Optional[bool] = None
 +    account_id: Optional[str] = None
 +    user_id: Optional[str] = None
-@@ -368,0 +388,69 @@
+@@ -486,0 +506,141 @@
 +def _codex_usage_text(value: Any) -> Optional[str]:
 +    if value is None:
 +        return None
@@ -41,22 +41,28 @@
 +    return value
 +
 +
++def _quota_object(payload: dict, key: str) -> dict:
++    value = payload.get(key)
++    if value is None:
++        return {}
++    if not isinstance(value, dict):
++        raise ValueError("Invalid quota object")
++    return value
++
++
++def _valid_quota_number(value: Any) -> bool:
++    return type(value) in (int, float) and math.isfinite(value) and value >= 0
++
++
 +def _codex_usage_bucket(
 +    raw: dict[str, Any],
 +    bucket_id: str,
 +    name: Optional[str] = None,
 +    normal_model_slug: Optional[str] = None,
 +) -> AccountUsageBucket:
-+    rate_limit = raw.get("rate_limit")
-+    if rate_limit is None:
-+        rate_limit = {}
-+    if not isinstance(rate_limit, dict):
-+        raise ValueError("Invalid quota bucket")
++    rate_limit = _quota_object(raw, "rate_limit")
 +    windows: list[AccountUsageWindow] = []
-+    for key, label in (
-+        ("primary_window", "Primary"),
-+        ("secondary_window", "Secondary"),
-+    ):
++    for key, label in _codex_window_labels(rate_limit):
 +        window = rate_limit.get(key)
 +        if window is None:
 +            continue
@@ -65,17 +71,18 @@
 +        used = window.get("used_percent")
 +        duration = window.get("limit_window_seconds")
 +        reset = window.get("reset_at")
-+        if used is not None and (not _is_finite_num(used) or used < 0):
++        if used is not None and not _valid_quota_number(used):
 +            raise ValueError("Invalid quota percentage")
 +        if duration is not None and (
 +            type(duration) is not int or not 0 < duration <= 2147483647
 +        ):
 +            raise ValueError("Invalid quota duration")
-+        if reset is not None and (not _is_finite_num(reset) or reset < 0):
++        if reset is not None and not _valid_quota_number(reset):
 +            raise ValueError("Invalid quota reset")
 +        windows.append(
 +            AccountUsageWindow(
 +                label=label,
++                scope="account" if bucket_id == "codex" else "model",
 +                used_percent=used,
 +                duration_seconds=duration,
 +                reset_at=_parse_dt(reset),
@@ -92,19 +99,14 @@
 +    )
 +
 +
-@@ -370,0 +459 @@
-+    *, account_id: Optional[str] = None, user_id: Optional[str] = None,
-@@ -372,4 +461,44 @@
--    token, resolved_base_url, account_id = _resolve_codex_usage_credentials(base_url, api_key)
--    payload = _get_json(_codex_backend_urls(resolved_base_url)[0], _codex_headers(token, account_id), timeout=15.0)
--    windows = _usage_windows(payload.get("rate_limit") or {}, (("primary_window", "Session"), ("secondary_window", "Weekly")),
--                             "used_percent", "reset_at")
-+    token, resolved_base_url, resolved_account_id = _resolve_codex_usage_credentials(base_url, api_key)
-+    account_id = account_id or resolved_account_id
++def _fetch_bound_codex_usage(
++    base_url: str, token: str, account_id: str, user_id: str,
++) -> AccountUsageSnapshot:
++    """Read only the supplied login. Review Agent owns refresh, retries and caching."""
 +    headers = _codex_headers(token, account_id)
 +    with httpx.Client(timeout=15.0, follow_redirects=False) as client:
 +        with client.stream(
-+            "GET", _codex_backend_urls(resolved_base_url)[0], headers=headers
++            "GET", _codex_backend_urls(base_url)[0], headers=headers
 +        ) as response:
 +            response.raise_for_status()
 +            content = bytearray()
@@ -117,8 +119,8 @@
 +        raise ValueError("Invalid quota response")
 +    actual_account = _codex_usage_text(payload.get("account_id"))
 +    actual_user = _codex_usage_text(payload.get("user_id"))
-+    if (account_id and actual_account and account_id != actual_account) or (
-+        user_id and actual_user and user_id != actual_user
++    if (actual_account and account_id != actual_account) or (
++        actual_user and user_id != actual_user
 +    ):
 +        raise ValueError("Quota response belongs to another account")
 +    buckets = [_codex_usage_bucket(payload, "codex")]
@@ -143,41 +145,36 @@
 +                _codex_usage_text(raw.get("normal_model_slug")),
 +            )
 +        )
-@@ -377,2 +506,4 @@
--    count = _codex_banked_resets(payload)
--    if count > 0:
-+    count = (payload.get("rate_limit_reset_credits") or {}).get("available_count")
++    count = _quota_object(payload, "rate_limit_reset_credits").get("available_count")
 +    if count is not None and (type(count) is not int or not 0 <= count <= 9223372036854775807):
 +        raise ValueError("Invalid reset credit count")
-+    if count:
-@@ -385 +516,14 @@
--    return _snapshot("openai-codex", "usage_api", windows, details, plan=_title_case_slug(payload.get("plan_type")))
 +    return _snapshot(
-+        "openai-codex", "usage_api", list(buckets[0].windows), details,
++        "openai-codex", "usage_api", list(buckets[0].windows), [],
 +        plan=_title_case_slug(_codex_usage_text(payload.get("plan_type"))),
 +        buckets=tuple(buckets),
 +        reset_credits_available=count,
 +        limit_reached_type=_codex_usage_text(
-+            (payload.get("rate_limit_reached_type") or {}).get("type")
++            _quota_object(payload, "rate_limit_reached_type").get("type")
 +        ),
 +        spend_control_reached=_codex_usage_bool(
-+            (payload.get("spend_control") or {}).get("reached")
++            _quota_object(payload, "spend_control").get("reached")
 +        ),
 +        account_id=actual_account,
 +        user_id=actual_user,
 +    )
-@@ -561 +705 @@
--    "openai-codex": _fetch_codex_account_usage, "anthropic": _fetch_anthropic_account_usage,
-+    "anthropic": _fetch_anthropic_account_usage,
-@@ -567,0 +712 @@
++
++
+@@ -899,0 +1060 @@
 +    account_id: Optional[str] = None, user_id: Optional[str] = None,
-@@ -569,2 +714,7 @@
--    fetcher = _USAGE_FETCHERS.get(str(provider or "").strip().lower())
--    try:
-+    normalized = str(provider or "").strip().lower()
-+    try:
-+        if normalized == "openai-codex":
-+            return _fetch_codex_account_usage(
-+                base_url, api_key, account_id=account_id, user_id=user_id
-+            )
-+        fetcher = _USAGE_FETCHERS.get(normalized)
+@@ -908,0 +1070,11 @@
++    if account_id is not None or user_id is not None:
++        if slug != "openai-codex" or not account_id or not user_id:
++            return None
++        if not isinstance(api_key, str) or not api_key.strip():
++            return None
++        try:
++            return _fetch_bound_codex_usage(base_url or "", api_key, account_id, user_id)
++        except (httpx.HTTPError, ValueError, OverflowError, OSError, RecursionError) as exc:
++            if on_error is not None:
++                on_error(exc)
++            return None

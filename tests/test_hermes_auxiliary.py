@@ -91,6 +91,11 @@ class HermesAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
             )
         fallback.assert_not_called()
 
+    def test_stalled_compression_cannot_pin_the_alternate_model(self) -> None:
+        from agent.conversation_compression import resolve_compression_fallback_route
+
+        self.assertIsNone(resolve_compression_fallback_route())
+
     async def test_exhausted_selected_account_never_uses_request_time_fallback(
         self,
     ) -> None:
@@ -100,7 +105,7 @@ class HermesAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                 create.side_effect = RuntimeError("insufficient credits")
                 client = SimpleNamespace(
                     api_key="synthetic-selected-account",
-                    base_url="https://api.openai.com/v1",
+                    base_url="https://chatgpt.com/backend-api/codex",
                     chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
                 )
                 with (
@@ -116,14 +121,9 @@ class HermesAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     patch.object(
                         self.aux, "_recover_provider_pool", return_value=False
-                    ),
+                    ) as rotate,
                     patch.object(
-                        self.aux, "_recoverable_pool_provider", return_value=None
-                    ),
-                    patch.object(
-                        self.aux,
-                        "_try_openrouter",
-                        return_value=(Mock(), "other-model"),
+                        self.aux, "resolve_provider_client", return_value=(None, None)
                     ) as fallback,
                 ):
                     with self.assertRaisesRegex(RuntimeError, "insufficient credits"):
@@ -139,6 +139,7 @@ class HermesAuxiliaryTests(unittest.IsolatedAsyncioTestCase):
                                 main_runtime=self.runtime,
                                 messages=[{"role": "user", "content": "test"}],
                             )
+                rotate.assert_not_called()
                 fallback.assert_not_called()
 
 

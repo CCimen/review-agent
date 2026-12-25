@@ -16,7 +16,7 @@ docker run --rm --entrypoint sh "$image" -c \
      test ! -d /opt/hermes/node_modules'
 
 docker run --rm --entrypoint /opt/hermes/.venv/bin/python "$image" -c '
-from importlib.metadata import version
+from importlib.metadata import requires, version
 from pathlib import Path
 from packaging.requirements import Requirement
 import subprocess
@@ -29,12 +29,17 @@ for package in ("linux-libc-dev", "openssh-client", "libxml2", "librist4", "libm
     assert status.returncode in (0, 1), status.stderr
     assert status.stdout.strip() in ("", "not-installed"), package
 
-for pins in ("/opt/review-agent-requirements.txt", "/opt/review-agent-hermes-requirements.txt"):
-    for line in Path(pins).read_text().splitlines():
-        if line and not line.startswith("#"):
-            requirement = Requirement(line)
-            installed = version(requirement.name)
-            assert installed in requirement.specifier, f"{requirement}: installed {installed}"
+# Check the actual installed wheel against Hermes, including the plugin extra.
+for spec in requires("review-agent") or ():
+    dependency = Requirement(spec)
+    if dependency.marker is None or dependency.marker.evaluate({"extra": "hermes"}):
+        installed = version(dependency.name)
+        assert installed in dependency.specifier, f"{dependency}: installed {installed}"
+
+for line in Path("/opt/review-agent-hermes-requirements.txt").read_text().splitlines():
+    if line and not line.startswith("#"):
+        dependency = Requirement(line)
+        assert version(dependency.name) in dependency.specifier, line
 '
 
 # Exercise the installed Git transport with the gateway's limits. The extra
@@ -108,7 +113,7 @@ do
         "$image" "/tmp/$check" -q
 done
 
-docker run --rm --user 12345:0 \
+docker run --rm --network none --user 12345:0 \
     --tmpfs /opt/data:rw,mode=0770,uid=12345,gid=0 \
     --env HOME=/opt/data \
     --env HERMES_HOME=/opt/data \
@@ -145,7 +150,7 @@ else:
 PY
     '
 
-docker run --rm --user 12345:0 \
+docker run --rm --network none --user 12345:0 \
     --tmpfs /opt/data:rw,mode=0770,uid=12345,gid=0 \
     --env HOME=/opt/data \
     --env HERMES_HOME=/opt/data \
@@ -155,7 +160,7 @@ docker run --rm --user 12345:0 \
 # Hermes must discover the installed plugin and register its tools: installing
 # files proves nothing about loading. The second install is an upgrade over an
 # existing profile home.
-docker run --rm --user 12345:0 \
+docker run --rm --network none --user 12345:0 \
     --tmpfs /opt/data:rw,mode=0770,uid=12345,gid=0 \
     --env HOME=/opt/data \
     --env HERMES_HOME=/opt/data \
@@ -171,7 +176,10 @@ from pathlib import Path
 import sys
 
 import yaml
+from hermes_cli.config import load_config_readonly
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
+from tools.schemas import get_tool_definitions
+from tools.toolsets import _get_platform_tools
 
 home = Path("/opt/data")
 discover_plugins(force=True)
@@ -185,6 +193,17 @@ plugin = Path(loaded.module.__file__).parent
 assert plugin.is_relative_to(home / "plugins"), plugin
 declared = yaml.safe_load((plugin / "plugin.yaml").read_text())["provides_tools"]
 assert sorted(loaded.tools_registered) == sorted(declared), loaded.tools_registered
+
+# Registered plugin tools can still be hidden behind the tool search bridge.
+config = load_config_readonly()
+assert config["compression"]["in_place"] is True
+for platform in ("api_server", "cli"):
+    definitions = get_tool_definitions(
+        enabled_toolsets=sorted(_get_platform_tools(config, platform)),
+        disabled_toolsets=config["agent"]["disabled_toolsets"], quiet_mode=True,
+    )
+    visible = sorted(tool["function"]["name"] for tool in definitions)
+    assert visible == sorted(declared), (platform, visible)
 
 factories = manager.get_platform_handler_factories("api_server")
 assert [owner for _, owner in factories] == ["review-agent-tools"], factories

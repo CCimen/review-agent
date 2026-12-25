@@ -41,7 +41,7 @@ def _check_compression() -> None:
         patch.object(context, "call_llm", return_value=response) as full,
         patch("agent.auxiliary_client.call_llm", return_value=response) as micro,
     ):
-        compressor._call_summary_llm("test", time.monotonic())
+        compressor._call_summary_llm([{"role": "user", "content": "test"}], time.monotonic())
         compressor._micro_summarize_one("test")
     for mode, call in (("full", full), ("micro", micro)):
         call.assert_called_once()
@@ -50,19 +50,21 @@ def _check_compression() -> None:
 
 
 def _check_dispatch() -> None:
-    model_tools = import_module("model_tools")
+    calls = import_module("tools.calls")
     registry = import_module("tools.registry").ToolRegistry()
     handler = Mock(return_value='{"ok":true}')
     name = "review_agent_contract_probe"
     registry.register(name, "review", {"name": name}, handler)
-    with patch.object(model_tools, "registry", registry):
-        model_tools.handle_function_call(
-            name, {}, task_id="job", session_id="session", user_task="task",
+    with patch.object(calls, "registry", registry):
+        calls.handle_function_call(
+            name, {}, task_id="job", session_id="session", conversation_id="root", user_task="task",
             skip_pre_tool_call_hook=True,
             skip_tool_request_middleware=True,
             skip_tool_execution_middleware=True,
         )
-    handler.assert_called_once_with({}, task_id="job", session_id="session", user_task="task")
+    handler.assert_called_once_with(
+        {}, task_id="job", session_id="session", conversation_id="root", user_task="task"
+    )
 
 
 def main() -> int:

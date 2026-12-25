@@ -326,6 +326,8 @@ Review run attempts (`failure_code`):
 | Code | Meaning |
 | --- | --- |
 | `hermes_agent_error` | Hermes ended the turn early, for example after its model-call retries ran out during a provider overload. |
+| `hermes_iteration_budget_exhausted` | Hermes used its available turns before the review finished. Check the last completed part and whether the same tool call repeats. |
+| `hermes_cancelled` | Hermes reported an interrupted turn. Check the gateway and the current PR revision before requesting another review. |
 | `hermes_output_truncated` | The model's output was cut off. |
 | `review_not_terminal` | The turn ended before the review recorded a terminal state. |
 | `hermes_http_<status>` | Hermes answered with that HTTP status. |
@@ -482,10 +484,14 @@ An INFO log from `hermes_plugins.review_agent_tools.tools.source` reports
 companion is delivered. It confirms delivery to the model, not that every check
 was applied.
 
-The managed configuration does not set `agent.max_turns` or
-`context_file_max_chars`; Hermes runs turns to completion and derives the
-context-file allowance from the model's window. See the upstream
-[Hermes configuration](https://hermes-agent.nousresearch.com/docs/user-guide/configuration).
+The managed profile exposes the review tools directly. It disables
+[Hermes tool search](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/apps/docs/content/en/user-guide/features/tool-search.md)
+so that the model sees the same tool names as the review instructions.
+Hermes compresses long sessions in place, keeping the worker's session ID.
+Part planning uses the selected model's context window and the trigger
+calculated by [Hermes](https://github.com/NousResearch/hermes-agent/blob/v1.1.1/apps/docs/content/en/user-guide/configuration.mdx#context-compression).
+The profile targets 80% of the window. Hermes can raise that threshold
+for small windows. The gateway no longer reads `HERMES_MAX_TOKENS`.
 
 ### Temporary Git comparisons
 
@@ -946,7 +952,7 @@ Services read these values at startup.
 | Variable | Default | Used by | Meaning |
 | --- | --- | --- | --- |
 | **Images and platform** | | | |
-| `HERMES_IMAGE` | `nousresearch/hermes-agent:v2026.9.7` with the digest pinned in `compose.yaml` | Build argument of the main image | Hermes base image, pinned by tag and digest. |
+| `HERMES_IMAGE` | `nousresearch/hermes-agent:v1.1.1` with the digest pinned in `compose.yaml` | Build argument of the main image | Hermes base image, pinned by tag and digest. |
 | `REVIEW_AGENT_IMAGE` | `review-agent:local` | Every service except `review-postgres` and `review-admin` | Main image. In production, the manifest reference from `IMAGE-DIGESTS.txt`. |
 | `REVIEW_AGENT_ADMIN_IMAGE` | `review-agent-admin:local` | `review-admin` | Console image. |
 | `POSTGRES_IMAGE` | `postgres:17-alpine` | `review-postgres` | Bundled database image; pin its digest in production. |

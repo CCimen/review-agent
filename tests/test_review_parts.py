@@ -14,13 +14,13 @@ from review_agent.domain import review as review_domain
 
 class ReviewPartPlanTests(unittest.TestCase):
     def test_the_managed_config_compacts_at_its_threshold_of_the_window(self) -> None:
-        # Part sizing assumes Hermes compacts at window x threshold: no output
-        # reservation, per-model threshold, or absolute cap moves that point.
+        # The planner passes the same global threshold to the Hermes compressor.
+        # Per-model overrides or absolute caps would also have to be passed.
         config = yaml.safe_load(
             (PACKAGE_ROOT.parent / "hermes" / "config.yaml").read_text(encoding="utf-8")
         )
         self.assertEqual(set(config["compression"]), {"threshold", "codex_gpt55_autoraise"})
-        self.assertNotIn("max_tokens", config["model"])
+        self.assertFalse(config["compression"]["codex_gpt55_autoraise"])
         self.assertNotIn("context_length", config["model"])
 
     def test_part_sizes_follow_the_session_window(self) -> None:

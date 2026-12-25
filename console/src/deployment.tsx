@@ -1,3 +1,5 @@
+import { Button } from "@astryxdesign/core/Button";
+import { Code } from "@astryxdesign/core/CodeBlock";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
@@ -15,7 +17,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { read } from "./api";
 import type { components } from "./api.generated";
-import { Freshness, time } from "./ui";
+import { Copy, ExternalLink, Freshness, time, useBuildInfo } from "./ui";
 
 type Deployment = components["schemas"]["DeploymentStatus"];
 type Providers = components["schemas"]["ProviderPage"];
@@ -26,18 +28,103 @@ function useDeployment() {
     refetchInterval: 30000,
   });
 }
-export function DeploymentLink() {
+export function DeploymentLink({ environment = false }: { environment?: boolean }) {
   const deployment = useDeployment();
-  return deployment.data?.dashboard_url ? (
-    <AstryxLink
-      href={deployment.data.dashboard_url}
-      target="_blank"
-      rel="noreferrer"
-    >
-      Open Dokploy<VisuallyHidden> (opens in a new tab)</VisuallyHidden>
-    </AstryxLink>
+  const target = environment && deployment.isSuccess && deployment.data.environment_url;
+  const url = target || deployment.data?.dashboard_url;
+  return url ? (
+    <ExternalLink href={url}>
+      {target ? "Open Dokploy Environment" : "Open Dokploy"}
+    </ExternalLink>
   ) : null;
 }
+
+export function StableUpdate() {
+  const build = useBuildInfo();
+  const release = useQuery({
+    queryKey: ["stable-release"],
+    queryFn: ({ signal }) =>
+      read<components["schemas"]["StableRelease"]>("/api/deployment/stable", signal),
+    enabled: false,
+    refetchInterval: false,
+    retry: false,
+    gcTime: 0,
+    networkMode: "always",
+  });
+  const checking = release.isFetching || (release.isSuccess && build.isFetching);
+  const stable = release.isSuccess && !checking ? release.data : null;
+  const installed = build.isSuccess && build.fetchStatus === "idle" ? build.data : null;
+  const version = installed?.version;
+  let summary = "Check the project’s public release information. Nothing is installed.";
+  let imageLines: string[] = [];
+  if (checking) {
+    summary = "Checking versions…";
+  } else if (release.isError) {
+    summary = "Update check unavailable. Try again or check GitHub releases.";
+  } else if (stable) {
+    if (!installed?.revision || !version || !/^v\d+\.\d+\.\d+$/.test(version)) {
+      summary = `Upstream stable release ${stable.version}. Compare manually.`;
+    } else if (version === stable.version) {
+      summary = installed.revision === stable.revision
+        ? `Admin API matches upstream ${version}.`
+        : `Same version ${version}, different source revision.`;
+    } else if (stable.version.localeCompare(version, "en", { numeric: true }) > 0) {
+      summary = `Newer upstream release ${stable.version} · Installed ${version}`;
+      imageLines = [
+        `REVIEW_AGENT_IMAGE=${stable.runtime_image}`,
+        `REVIEW_AGENT_ADMIN_IMAGE=${stable.admin_image}`,
+      ];
+    } else {
+      summary = `The installed version is newer than ${stable.version}.`;
+    }
+  }
+  return (
+    <VStack gap={3}>
+      <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
+        <Heading level={2}>Stable release</Heading>
+        <Button
+          label="Check for updates"
+          variant="primary"
+          isLoading={checking}
+          onClick={() => {
+            void build.refetch();
+            void release.refetch();
+          }}
+        />
+      </HStack>
+      <VStack gap={1} role="status">
+        <Text weight={stable ? "semibold" : "normal"}>{summary}</Text>
+        {stable && <Text color="secondary">Upstream checked {time(stable.checked_at)}</Text>}
+      </VStack>
+      {stable && (
+        <HStack gap={4} wrap="wrap">
+          <ExternalLink href={`https://github.com/CCimen/review-agent/releases/tag/${stable.version}`}>
+            Release notes
+          </ExternalLink>
+          <ExternalLink href={`https://github.com/CCimen/review-agent/tree/${stable.revision}`}>
+            Compose source at {stable.revision.slice(0, 8)}
+          </ExternalLink>
+        </HStack>
+      )}
+      {stable && imageLines.length > 0 && (
+        <VStack gap={3}>
+          <Text as="p">
+            Check both images against IMAGE-DIGESTS.txt and use the matching Compose files.
+            Replace only these two lines in Environment. Keep PostgreSQL and all other settings.
+          </Text>
+          <VStack gap={2}>
+            <Copy label="both image lines" value={imageLines.join("\n")}>
+              <Text as="span" weight="semibold">Compose · {stable.version}</Text>
+            </Copy>
+            {imageLines.map(line => <Code key={line}>{line}</Code>)}
+          </VStack>
+          <DeploymentLink environment />
+        </VStack>
+      )}
+    </VStack>
+  );
+}
+
 export function EngineServices({ level = 2 }: { level?: 2 | 3 } = {}) {
   const deployment = useDeployment();
   return (

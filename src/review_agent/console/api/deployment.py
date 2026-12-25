@@ -1,14 +1,15 @@
-"""Read container state for one server-configured Dokploy Compose application."""
+"""Read deployment state and upstream stable release information for owners."""
 
 import json
 import os
 import re
 from datetime import datetime, timezone
+from http.client import HTTPException as HTTPClientError
 from typing import cast
 from urllib import error, parse, request
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from ..auth import ConsoleAuth
 
@@ -24,6 +25,7 @@ class DeploymentStatus(BaseModel):
     configured: bool
     application: str | None = None
     dashboard_url: str | None = None
+    environment_url: str | None = None
     containers: list[DeploymentContainer]
     observed_at: datetime
 
@@ -35,6 +37,37 @@ class DokployError(ValueError):
 class _NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args: object, **kwargs: object) -> None:
         return None
+
+
+class StableRelease(BaseModel):
+    # Older consoles must tolerate new metadata without passing it to the browser.
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    version: str = Field(
+        pattern=r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
+    )
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_image: str = Field(
+        pattern=r"^ghcr\.io/ccimen/review-agent@sha256:[0-9a-f]{64}$"
+    )
+    admin_image: str = Field(
+        pattern=r"^ghcr\.io/ccimen/review-agent-admin@sha256:[0-9a-f]{64}$"
+    )
+    checked_at: AwareDatetime
+
+
+def stable_release() -> StableRelease:
+    """Read the upstream Pages snapshot without sending deployment credentials."""
+    url = "https://ccimen.github.io/review-agent/stable.json"
+    max_bytes = 4096
+    try:
+        with request.build_opener(_NoRedirect()).open(url, timeout=5) as response:
+            payload = response.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise ValueError("Oversized release snapshot")
+        return StableRelease.model_validate_json(payload)
+    except (OSError, HTTPClientError, ValueError) as exc:
+        raise HTTPException(502, "Stable release information is unavailable.") from exc
 
 
 def _text(value: object, maximum: int = 200) -> str:
@@ -83,6 +116,25 @@ class DokployDeployment:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise DokployError("Invalid deployment response") from exc
 
+    def _environment_url(self, compose: dict[str, object]) -> str | None:
+        environment = compose.get("environment")
+        if (
+            compose.get("composeType") != "docker-compose"
+            or compose.get("composeId") != self._compose_id
+            or not isinstance(environment, dict)
+        ):
+            return None
+        project = cast(dict[str, object], environment).get("projectId")
+        env = compose.get("environmentId")
+        for part in (project, env, self._compose_id):
+            if not isinstance(part, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", part):
+                return None
+        # Dokploy 0.32 redirects this 0.31 service URL to the project panel.
+        return (
+            f"{self.origin}/dashboard/project/{project}/environment/{env}"
+            f"/services/compose/{self._compose_id}?tab=environment"
+        )
+
     def status(self) -> DeploymentStatus:
         raw = self._read("compose.one", {"composeId": self._compose_id})
         if not isinstance(raw, dict):
@@ -122,6 +174,7 @@ class DokployDeployment:
             )
         return DeploymentStatus(
             configured=True,
+            environment_url=self._environment_url(compose),
             application=app_name,
             dashboard_url=self.origin + "/dashboard",
             containers=containers,
@@ -154,4 +207,5 @@ def create_router(auth: ConsoleAuth) -> APIRouter:
             ) from exc
 
     router.add_api_route("/api/deployment", status, methods=["GET"])
+    router.add_api_route("/api/deployment/stable", stable_release, methods=["GET"])
     return router

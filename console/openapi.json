@@ -4768,6 +4768,30 @@
         ]
       }
     },
+    "/api/deployment/stable": {
+      "get": {
+        "summary": "Stable Release",
+        "description": "Read the upstream Pages snapshot without sending deployment credentials.",
+        "operationId": "stable_release_api_deployment_stable_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StableRelease"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ]
+      }
+    },
     "/api/access/connection": {
       "get": {
         "tags": [
@@ -10260,6 +10284,17 @@
               }
             ],
             "title": "Dashboard Url"
+          },
+          "environment_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Url"
           },
           "containers": {
             "items": {
@@ -16255,6 +16290,44 @@
           "denominator_name"
         ],
         "title": "SignalCount"
+      },
+      "StableRelease": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+            "title": "Version"
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Revision"
+          },
+          "runtime_image": {
+            "type": "string",
+            "pattern": "^ghcr\\.io/ccimen/review-agent@sha256:[0-9a-f]{64}$",
+            "title": "Runtime Image"
+          },
+          "admin_image": {
+            "type": "string",
+            "pattern": "^ghcr\\.io/ccimen/review-agent-admin@sha256:[0-9a-f]{64}$",
+            "title": "Admin Image"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "revision",
+          "runtime_image",
+          "admin_image",
+          "checked_at"
+        ],
+        "title": "StableRelease"
       },
       "Team": {
         "properties": {

@@ -506,10 +506,21 @@ job limit with the values recorded before the upgrade.
 
 ### Upgrade with Dokploy
 
+From **Health > Version and upgrades**, owners can **Check for updates**.
+If a newer stable release is listed, confirm both manifest rows against
+`IMAGE-DIGESTS.txt` and prepare its Compose source. With the optional
+[Dokploy connection](./ADMIN_PANEL.md#dokploy-container-state), **Open Dokploy
+Environment** opens the configured Compose service when Dokploy reports its
+project and environment. Otherwise open that service from the dashboard.
+Check the project, environment and service before editing. The console only
+reads deployment state. Keep this guide open when the console stops.
+
 1. Pause **AutoDeploy** for the maintenance window and take the database backup.
 2. Set `REVIEW_AGENT_IMAGE` and `POSTGRES_IMAGE` to exact digest references in
    **Environment**, and `REVIEW_AGENT_ADMIN_IMAGE` to the same release's admin
-   digest when the admin panel is installed.
+   digest when the admin panel is installed. If copying from Health, replace
+   only the two Review Agent image lines. Preserve all remaining variables
+   and the existing PostgreSQL digest.
 3. In **Advanced > Run Command**, keep the project name, Compose path, and
    `--remove-orphans`, but replace `--build` with
    `--no-build --pull always`. Save the pull-only command.

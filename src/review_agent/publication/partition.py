@@ -51,18 +51,20 @@ def publication_body_size(body: str) -> int:
 
 def _pack_blocks(blocks: list[str], max_bytes: int) -> list[str]:
     chunks: list[str] = []
-    current = ""
+    current: list[str] = []
+    used = 0
     for block in blocks:
-        if publication_body_size(block) > max_bytes:
+        size = publication_body_size(block)
+        if size > max_bytes:
             raise PublicationDomainError("body_too_large")
-        candidate = current + block
-        if current and publication_body_size(candidate) > max_bytes:
-            chunks.append(current)
-            current = block
-        else:
-            current = candidate
-    if current:
-        chunks.append(current)
+        if used + size > max_bytes:
+            chunks.append("".join(current))
+            current.clear()
+            used = 0
+        current.append(block)
+        used += size
+    if used:
+        chunks.append("".join(current))
     return chunks
 
 
@@ -245,31 +247,37 @@ def _fit_historical_chunks(
 ) -> list[str]:
     if max_parts < 1:
         raise PublicationDomainError("superseded_comment_missing")
-    if publication_body_size(_HISTORICAL_TRUNCATION_NOTICE) > content_budget:
+    notice = _HISTORICAL_TRUNCATION_NOTICE
+    notice_size = publication_body_size(notice)
+    if notice_size > content_budget:
         raise PublicationDomainError("superseded_body_too_large")
 
-    retained = list(content_blocks)
+    retained: list[str] = []
     truncated = False
-    while retained:
-        candidate: list[str] = []
-        block_truncated = False
-        for block in retained:
-            clipped, was_truncated = _truncate_block_to_budget(block, content_budget)
-            if clipped:
-                candidate.append(clipped)
-            block_truncated = block_truncated or was_truncated
-        if truncated or block_truncated:
-            candidate.append(_HISTORICAL_TRUNCATION_NOTICE)
-        try:
-            chunks = _pack_blocks(candidate, content_budget)
-        except PublicationDomainError:
-            chunks = []
-        if chunks and len(chunks) <= max_parts:
-            return chunks
-        retained.pop()
-        truncated = True
+    for block in content_blocks:
+        clipped, shortened = _truncate_block_to_budget(block, content_budget)
+        if clipped:
+            retained.append(clipped)
+        truncated = truncated or shortened
+    if truncated or not retained:
+        retained.append(notice)
+    chunks = _pack_blocks(retained, content_budget)
+    if len(chunks) <= max_parts:
+        return chunks
 
-    return [_HISTORICAL_TRUNCATION_NOTICE]
+    # Earlier comments keep their greedy boundaries. Reserve space for the
+    # notice in the last one and keep only a prefix of whole blocks.
+    remaining = content_budget - notice_size + sum(
+        publication_body_size(chunk) for chunk in chunks[: max_parts - 1]
+    )
+    prefix: list[str] = []
+    for block in retained:
+        remaining -= publication_body_size(block)
+        if remaining < 0:
+            break
+        prefix.append(block)
+    prefix.append(notice)
+    return _pack_blocks(prefix, content_budget)
 
 
 def historical_bodies(

@@ -1,29 +1,18 @@
 from __future__ import annotations
 
-import importlib.util
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-def _candidate_gate():
-    spec = importlib.util.spec_from_file_location(
-        "review_agent_candidate_gate_test",
-        ROOT / "scripts/check_app_only_candidate.py",
-    )
-    if spec is None or spec.loader is None:
-        raise AssertionError("could not load App-only candidate gate")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from scripts import check_app_only_candidate as gate
 
 
 class AppOnlyCandidateTests(unittest.TestCase):
     def test_residual_scanner_reports_path_line_and_signature(self) -> None:
-        gate = _candidate_gate()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # Assembled here so this file holds no key marker of its own.
@@ -39,7 +28,6 @@ class AppOnlyCandidateTests(unittest.TestCase):
         self.assertEqual(findings[0].rule, "embedded credential")
 
     def test_topology_rejects_list_form_key_outside_gateway(self) -> None:
-        gate = _candidate_gate()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "compose.yaml").write_text(
@@ -62,7 +50,6 @@ class AppOnlyCandidateTests(unittest.TestCase):
         )
 
     def test_topology_rejects_a_public_gateway(self) -> None:
-        gate = _candidate_gate()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "compose.yaml").write_text(
@@ -81,7 +68,6 @@ class AppOnlyCandidateTests(unittest.TestCase):
         self.assertIn("GitHub gateway is public", rules)
 
     def test_topology_rejects_a_gateway_router(self) -> None:
-        gate = _candidate_gate()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "compose.yaml").write_text(
@@ -100,7 +86,6 @@ class AppOnlyCandidateTests(unittest.TestCase):
         self.assertIn("GitHub gateway is public", rules)
 
     def test_topology_rejects_a_token_on_admission(self) -> None:
-        gate = _candidate_gate()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "compose.yaml").write_text(
@@ -120,7 +105,6 @@ class AppOnlyCandidateTests(unittest.TestCase):
         self.assertIn("GitHub credential exposed to review-admission", rules)
 
     def test_missing_compose_is_a_readable_finding(self) -> None:
-        gate = _candidate_gate()
         with tempfile.TemporaryDirectory() as directory:
             findings = gate.check_candidate(Path(directory))
 

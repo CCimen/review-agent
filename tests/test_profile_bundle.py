@@ -47,6 +47,31 @@ class ProfileBundleTests(unittest.TestCase):
     def setUp(self) -> None:
         self.install = load_installer()
 
+    def test_installer_replaces_managed_trees_and_ignores_bytecode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            target = root / "target"
+            (source / "__pycache__").mkdir(parents=True)
+            (source / "operator_application.py").write_text(
+                "OWNER = 'postgresql'\n", encoding="utf-8"
+            )
+            (source / "__pycache__" / "operator_application.cpython-313.pyc").write_bytes(
+                b"stale"
+            )
+            (target / "__pycache__").mkdir(parents=True)
+            (target / "old_module.py").write_text("OWNER = 'retired'\n", encoding="utf-8")
+            (target / "__pycache__" / "old_module.cpython-313.pyc").write_bytes(b"old")
+
+            self.install.copy_managed_tree(source, target)
+
+            self.assertEqual(
+                "OWNER = 'postgresql'\n",
+                (target / "operator_application.py").read_text(encoding="utf-8"),
+            )
+            self.assertFalse((target / "old_module.py").exists())
+            self.assertFalse((target / "__pycache__").exists())
+
     def test_managed_config_uses_only_the_explicit_environment(self) -> None:
         supplied = {
             "REVIEW_AGENT_MODEL_PROVIDER": "anthropic",

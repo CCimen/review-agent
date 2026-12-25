@@ -17,9 +17,9 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from review_agent.postgres import coverage, parts
-from review_agent.review import diff_cache  # noqa: E402
-from review_agent.tools import source as tools  # noqa: E402
-from review_agent.github.gateway import (  # noqa: E402
+from review_agent.review import diff_cache
+from review_agent.tools import source as tools
+from review_agent.github.gateway import (
     GitHubGatewayRejected,
     GitHubGatewayRetryable,
 )

@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from review_agent.domain.access import Role  # noqa: E402
+from review_agent.domain.access import Role
 
 
 class PlatformRoleTests(unittest.TestCase):

@@ -23,11 +23,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.domain.review import RepositoryId  # noqa: E402
-from review_agent.github import client as github_client  # noqa: E402
-from review_agent.github import app_auth  # noqa: E402
-from review_agent.postgres import github_app  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
+from review_agent.domain.review import RepositoryId
+from review_agent.github import client as github_client
+from review_agent.github import app_auth
+from review_agent.postgres import github_app
+from review_agent.postgres.runtime import PostgreSQLRuntime
 
 
 NOW = datetime(2026, 8, 26, 8, tzinfo=timezone.utc)

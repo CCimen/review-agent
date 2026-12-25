@@ -13,25 +13,25 @@ from unittest.mock import Mock, patch
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent import capacity  # noqa: E402
-from review_agent.review import (  # noqa: E402
+from review_agent import capacity
+from review_agent.review import (
     contract as review_contract,
     parts as review_parts,
     runs as review_runs,
     source_initialization as review_source_initialization,
     tool_runtime as review_tool_runtime,
 )
-from review_agent.tools import (  # noqa: E402
+from review_agent.tools import (
     deliver as deliver_tool,
     findings as finding_tools,
     parts as part_tools,
     source as source_tools,
 )
-from review_agent.domain.model_execution import ModelWindow  # noqa: E402
-from review_agent.domain.review import resolve_review_subject  # noqa: E402
+from review_agent.domain.model_execution import ModelWindow
+from review_agent.domain.review import resolve_review_subject
 from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
-from review_agent.github.source import ReviewSourceBytes  # noqa: E402
-from review_agent.postgres.coverage import FileIndexSummary  # noqa: E402
+from review_agent.github.source import ReviewSourceBytes
+from review_agent.postgres.coverage import FileIndexSummary
 
 TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
     profile="default-standard",

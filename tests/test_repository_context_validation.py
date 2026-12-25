@@ -9,12 +9,12 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import repository_guidance_context  # noqa: E402
-from review_agent.repository_context import (  # noqa: E402
+from review_agent.domain import repository_guidance_context
+from review_agent.repository_context import (
     validation as repository_context_validation,
     guidance as repository_guidance_loader,
 )
-from review_agent.domain import repository_decisions  # noqa: E402
+from review_agent.domain import repository_decisions
 
 
 class RepositoryContextValidationTests(unittest.TestCase):

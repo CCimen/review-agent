@@ -17,8 +17,8 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.console.api.providers import create_router  # noqa: E402
-from review_agent.hermes.control import (  # noqa: E402
+from review_agent.console.api.providers import create_router
+from review_agent.hermes.control import (
     HermesControlClient,
     HermesRuntimeClient,
     HermesControlConfigurationError,

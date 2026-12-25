@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain.review import (  # noqa: E402
+from review_agent.domain.review import (
     JsonObject,
     ReviewDomainError,
     ReviewPhase,
@@ -23,15 +23,15 @@ from review_agent.domain.review import (  # noqa: E402
     ReviewStatus,
     resolve_review_subject,
 )
-from review_agent.postgres import registry  # noqa: E402
-from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.review import (  # noqa: E402
+from review_agent.postgres import registry
+from review_agent.postgres import review_runs as postgres_review_runs
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.postgres.migrations import runner
+from review_agent.review import (
     runs as review_runs,
 )
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from tests import support  # noqa: E402
+from review_agent.settings import PostgresDatabaseUrl
+from tests import support
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

@@ -20,16 +20,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.review import (  # noqa: E402
+from review_agent.review import (
     findings as review_findings,
     runs as review_runs,
 )
-from review_agent.publication import publish as publication_publish  # noqa: E402
-from review_agent.domain.finding import (  # noqa: E402
+from review_agent.publication import publish as publication_publish
+from review_agent.domain.finding import (
     MAX_FINDINGS_PER_REVIEW,
     FindingInput,
 )
-from review_agent.domain.publication import (  # noqa: E402
+from review_agent.domain.publication import (
     CheckRunDelivery,
     IssueCommentDelivery,
     PublicationDomainError,
@@ -40,13 +40,13 @@ from review_agent.domain.publication import (  # noqa: E402
     PublicationPlan,
     resolve_publication_plan,
 )
-from review_agent.domain.review import (  # noqa: E402
+from review_agent.domain.review import (
     DiffState,
     ReviewPhase,
     ReviewPurpose,
     ReviewStatus,
 )
-from review_agent.github.publication import (  # noqa: E402
+from review_agent.github.publication import (
     CheckRun,
     CheckRunScan,
     PUBLICATION_REQUEST_MAX_PAGES,
@@ -57,27 +57,27 @@ from review_agent.github.publication import (  # noqa: E402
     PullRequestReviewComment,
     PullRequestState,
 )
-from review_agent.github.gateway import GitHubGatewayRejected  # noqa: E402
-from review_agent.github.publication_gateway import (  # noqa: E402
+from review_agent.github.gateway import GitHubGatewayRejected
+from review_agent.github.publication_gateway import (
     PublicationGatewayRequest,
     ReviewPublicationGateway,
 )
-from review_agent.postgres import feedback, publications, quality_report, reporting  # noqa: E402
-from review_agent.postgres import findings as finding_store  # noqa: E402
-from review_agent.postgres import github_app  # noqa: E402
-from review_agent.postgres import jobs, parts as postgres_parts  # noqa: E402
-from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
-from review_agent.postgres.runtime import (  # noqa: E402
+from review_agent.postgres import feedback, publications, quality_report, reporting
+from review_agent.postgres import findings as finding_store
+from review_agent.postgres import github_app
+from review_agent.postgres import jobs, parts as postgres_parts
+from review_agent.postgres import review_runs as postgres_review_runs
+from review_agent.postgres.runtime import (
     PostgreSQLRuntime,
     PostgreSQLUnavailable,
 )
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.cli.publisher import (  # noqa: E402
+from review_agent.postgres.migrations import runner
+from review_agent.cli.publisher import (
     PublicationWorker,
     PublisherPolicy,
 )
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from tests import support  # noqa: E402
+from review_agent.settings import PostgresDatabaseUrl
+from tests import support
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

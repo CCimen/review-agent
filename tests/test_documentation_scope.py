@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.documentation import scope as documentation_scope  # noqa: E402
-from review_agent.domain.documentation_scope import ChangedPath  # noqa: E402
-from review_agent.domain import documentation_policy  # noqa: E402
+from review_agent.documentation import scope as documentation_scope
+from review_agent.domain.documentation_scope import ChangedPath
+from review_agent.domain import documentation_policy
 
 
 POLICY = """version = 1

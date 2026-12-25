@@ -19,27 +19,27 @@ from psycopg.types.json import Jsonb
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.github import webhook as github_webhook  # noqa: E402
-from review_agent.review import (  # noqa: E402
+from review_agent.github import webhook as github_webhook
+from review_agent.review import (
     contract as review_contract,
     runs as review_runs,
 )
-from review_agent.github import app_auth, app_processor  # noqa: E402
-from review_agent.github.app_auth import (  # noqa: E402
+from review_agent.github import app_auth, app_processor
+from review_agent.github.app_auth import (
     InstallationToken,
     GitHubAppTokenService,
 )
-from review_agent.github.gateway import (  # noqa: E402
+from review_agent.github.gateway import (
     GitHubGatewayProtocolError,
     GitHubGatewayRejected,
     GitHubGatewayRetryable,
     ReviewGitHubGateway,
 )
-from review_agent.github.gateway_client import (  # noqa: E402
+from review_agent.github.gateway_client import (
     ReviewGitHubGatewayClient,
 )
-from review_agent.github.publication import GitHubIssueCommentGateway  # noqa: E402
-from review_agent.postgres import (  # noqa: E402
+from review_agent.github.publication import GitHubIssueCommentGateway
+from review_agent.postgres import (
     feedback as postgres_feedback,
     github_app,
     deployment_settings,
@@ -49,11 +49,11 @@ from review_agent.postgres import (  # noqa: E402
     review_requesters,
     webhook_deliveries,
 )
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.deployment_settings import DeploymentSettings  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from review_agent.github.client import (  # noqa: E402
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.postgres.migrations import runner
+from review_agent.deployment_settings import DeploymentSettings
+from review_agent.settings import PostgresDatabaseUrl
+from review_agent.github.client import (
     GitHubReadClient,
     GitHubReadError,
 )

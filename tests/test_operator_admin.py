@@ -20,24 +20,24 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_PARENT = ROOT / "src"
 sys.path.insert(0, str(PLUGIN_PARENT))
 
-from review_agent.cli import admin as admin_cli  # noqa: E402
-from review_agent.operations import inspection, readiness as operations_readiness  # noqa: E402
-from review_agent.github import app_auth  # noqa: E402
-from review_agent.github.gateway import (  # noqa: E402
+from review_agent.cli import admin as admin_cli
+from review_agent.operations import inspection, readiness as operations_readiness
+from review_agent.github import app_auth
+from review_agent.github.gateway import (
     GitHubGatewayRejected,
     GitHubGatewayRetryable,
     OperatorAppStatus,
     OperatorSmokeResult,
 )
-from review_agent.postgres import (  # noqa: E402
+from review_agent.postgres import (
     github_app,
     jobs,
     publications,
     retention,
 )
-from review_agent.postgres.runtime import PostgreSQLUnavailable  # noqa: E402
-from review_agent.domain.review import RepositoryId  # noqa: E402
-from review_agent.settings import ReviewAgentSettings  # noqa: E402
+from review_agent.postgres.runtime import PostgreSQLUnavailable
+from review_agent.domain.review import RepositoryId
+from review_agent.settings import ReviewAgentSettings
 
 
 PINNED_HERMES_IMAGE = (

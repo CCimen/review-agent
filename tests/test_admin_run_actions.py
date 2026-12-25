@@ -16,17 +16,17 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.review import (  # noqa: E402
+from review_agent.review import (
     contract as review_contract,
     runs as review_runs,
 )
-from review_agent.console.api.runs import create_router  # noqa: E402
-from review_agent.domain.review import JsonObject, resolve_review_subject  # noqa: E402
-from review_agent.console import run_actions as console_run_actions  # noqa: E402
-from review_agent.postgres import jobs, registry  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
+from review_agent.console.api.runs import create_router
+from review_agent.domain.review import JsonObject, resolve_review_subject
+from review_agent.console import run_actions as console_run_actions
+from review_agent.postgres import jobs, registry
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.postgres.migrations import runner
+from review_agent.settings import PostgresDatabaseUrl
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

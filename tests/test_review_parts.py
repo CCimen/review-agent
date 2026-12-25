@@ -9,7 +9,7 @@ import yaml
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import review as review_domain  # noqa: E402
+from review_agent.domain import review as review_domain
 
 
 class ReviewPartPlanTests(unittest.TestCase):

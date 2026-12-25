@@ -15,14 +15,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from review_agent.domain.model_connections import ModelProvider  # noqa: E402
-from review_agent.review import contract as review_contract  # noqa: E402
-from review_agent.console.api.settings import create_router  # noqa: E402
-from review_agent.deployment_settings import DeploymentSettings  # noqa: E402
-from review_agent.postgres import deployment_settings as store  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
+from review_agent.domain.model_connections import ModelProvider
+from review_agent.review import contract as review_contract
+from review_agent.console.api.settings import create_router
+from review_agent.deployment_settings import DeploymentSettings
+from review_agent.postgres import deployment_settings as store
+from review_agent.postgres.migrations import runner
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.settings import PostgresDatabaseUrl
 
 
 class DeploymentSettingsTests(unittest.TestCase):

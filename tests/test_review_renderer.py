@@ -7,9 +7,9 @@ from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from review_agent.domain import review_validation  # noqa: E402
-from review_agent.publication import renderer as publication_renderer  # noqa: E402
-from review_agent.domain import review as review_domain  # noqa: E402
+from review_agent.domain import review_validation
+from review_agent.publication import renderer as publication_renderer
+from review_agent.domain import review as review_domain
 
 
 class ReviewRendererTests(unittest.TestCase):

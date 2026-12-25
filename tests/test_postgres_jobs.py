@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import failure_codes  # noqa: E402
-from review_agent.operations import inspection  # noqa: E402
-from review_agent.review import (  # noqa: E402
+from review_agent.domain import failure_codes
+from review_agent.operations import inspection
+from review_agent.review import (
     contract as review_contract,
     diff_cache,
     parts as review_parts,
@@ -30,11 +30,11 @@ from review_agent.review import (  # noqa: E402
     source_initialization as review_source_initialization,
     tool_runtime,
 )
-from review_agent.github.source import ReviewSourceBytes  # noqa: E402
-from review_agent.domain.model_execution import ModelWindow  # noqa: E402
-from review_agent.tools import parts as part_tools, source as source_tools  # noqa: E402
-from review_agent.review.tool_runtime import GatewaySourceSession  # noqa: E402
-from review_agent.domain.review import (  # noqa: E402
+from review_agent.github.source import ReviewSourceBytes
+from review_agent.domain.model_execution import ModelWindow
+from review_agent.tools import parts as part_tools, source as source_tools
+from review_agent.review.tool_runtime import GatewaySourceSession
+from review_agent.domain.review import (
     ReviewPartPlan,
     ReviewPhase,
     ReviewPurpose,
@@ -42,26 +42,26 @@ from review_agent.domain.review import (  # noqa: E402
     ReviewStatus,
     resolve_review_subject,
 )
-from review_agent.postgres import (  # noqa: E402
+from review_agent.postgres import (
     github_app,
     jobs,
     registry,
     reporting,
     review_runs as postgres_review_runs,
 )
-from review_agent.postgres.runtime import (  # noqa: E402
+from review_agent.postgres.runtime import (
     PostgreSQLRuntime,
     PostgreSQLRuntimeRole,
 )
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from review_agent.hermes.chat import HermesChatClient  # noqa: E402
-from review_agent.review.turn import ReviewTurnError  # noqa: E402
-from review_agent.cli.worker import (  # noqa: E402
+from review_agent.postgres.migrations import runner
+from review_agent.settings import PostgresDatabaseUrl
+from review_agent.hermes.chat import HermesChatClient
+from review_agent.review.turn import ReviewTurnError
+from review_agent.cli.worker import (
     ReviewWorker,
     WorkerPolicy,
 )
-from tests import support  # noqa: E402
+from tests import support
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

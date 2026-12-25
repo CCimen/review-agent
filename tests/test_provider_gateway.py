@@ -10,12 +10,12 @@ from unittest.mock import Mock
 from urllib import error, request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from review_agent.domain.model_connections import (  # noqa: E402
+from review_agent.domain.model_connections import (
     AccountAvailability,
     ModelProvider,
     RuntimeAccount,
 )
-from review_agent.hermes.control import (  # noqa: E402
+from review_agent.hermes.control import (
     HermesControlClient,
     LoginSession,
     ManagedRuntimeStatus,
@@ -25,9 +25,9 @@ from review_agent.hermes.control import (  # noqa: E402
     HermesRuntimeStatus,
     RuntimeCheck,
 )
-from review_agent.hermes.provider_gateway import ProviderGateway  # noqa: E402
-from review_agent.review import contract as review_contract  # noqa: E402
-from review_agent.hermes.quota import (  # noqa: E402
+from review_agent.hermes.provider_gateway import ProviderGateway
+from review_agent.review import contract as review_contract
+from review_agent.hermes.quota import (
     AccountQuota,
     ManagedQuota,
     ObservedQuota,

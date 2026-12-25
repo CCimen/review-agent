@@ -15,14 +15,14 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.operations import inspection  # noqa: E402
-from review_agent.github import app_auth, app_inventory  # noqa: E402
-from review_agent.postgres import github_app  # noqa: E402
-from review_agent.postgres.runtime import (  # noqa: E402
+from review_agent.operations import inspection
+from review_agent.github import app_auth, app_inventory
+from review_agent.postgres import github_app
+from review_agent.postgres.runtime import (
     PostgreSQLRuntime,
     PostgreSQLUnavailable,
 )
-from review_agent.cli import admin as admin_cli  # noqa: E402
+from review_agent.cli import admin as admin_cli
 
 
 NOW = datetime(2026, 8, 26, 9, tzinfo=timezone.utc)

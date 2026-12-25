@@ -11,9 +11,9 @@ from unittest.mock import Mock, patch
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.github import source  # noqa: E402
-from review_agent.domain.review import ReviewPurpose  # noqa: E402
-from review_agent.postgres.review_runs import ReviewRunScope  # noqa: E402
+from review_agent.github import source
+from review_agent.domain.review import ReviewPurpose
+from review_agent.postgres.review_runs import ReviewRunScope
 
 
 class ReviewSourceFilePageTests(unittest.TestCase):

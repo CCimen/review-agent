@@ -17,10 +17,10 @@ from unittest.mock import MagicMock, Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.cli import admission  # noqa: E402
-from review_agent.review import contract as review_contract  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLUnavailable  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl, SettingsError  # noqa: E402
+from review_agent.cli import admission
+from review_agent.review import contract as review_contract
+from review_agent.postgres.runtime import PostgreSQLUnavailable
+from review_agent.settings import PostgresDatabaseUrl, SettingsError
 
 
 class AdmissionTests(unittest.TestCase):

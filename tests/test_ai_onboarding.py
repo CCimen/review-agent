@@ -17,7 +17,7 @@ from scripts.validate_release_tag import is_release_tag
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.cli import admin as admin_cli  # noqa: E402
+from review_agent.cli import admin as admin_cli
 
 
 class AiOnboardingContractTests(unittest.TestCase):

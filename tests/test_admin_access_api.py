@@ -16,11 +16,11 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.console.api.access import create_router  # noqa: E402
-from review_agent.domain.review import RepositoryId  # noqa: E402
-from review_agent.github import app_auth, app_inventory  # noqa: E402
-from review_agent.postgres import github_app  # noqa: E402
-from review_agent.postgres.team_access import AccessRequest  # noqa: E402
+from review_agent.console.api.access import create_router
+from review_agent.domain.review import RepositoryId
+from review_agent.github import app_auth, app_inventory
+from review_agent.postgres import github_app
+from review_agent.postgres.team_access import AccessRequest
 
 
 NOW = datetime(2026, 9, 8, 10, 30, tzinfo=timezone.utc)

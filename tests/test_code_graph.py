@@ -16,21 +16,21 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from review_agent.code_graph.contract import (  # noqa: E402
+from review_agent.code_graph.contract import (
     EMBEDDING_DIMENSIONS,
     GraphError,
     GraphIdentity,
     GraphPolicy,
     GraphSubject,
 )
-from review_agent.code_graph.cache import extract_snapshot  # noqa: E402
-from review_agent.code_graph.embeddings import (  # noqa: E402
+from review_agent.code_graph.cache import extract_snapshot
+from review_agent.code_graph.embeddings import (
     embedding_inputs,
     openai_embeddings,
 )
-from review_agent.code_graph.service import CodeGraphService  # noqa: E402
-from review_agent.github.gateway import GitHubGatewayRejected  # noqa: E402
-from review_agent.code_graph import indexer as code_graph_indexer  # noqa: E402
+from review_agent.code_graph.service import CodeGraphService
+from review_agent.github.gateway import GitHubGatewayRejected
+from review_agent.code_graph import indexer as code_graph_indexer
 
 
 _RUNNER = '''import json, pathlib, sqlite3, sys

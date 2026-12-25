@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.github import client as github_client  # noqa: E402
+from review_agent.github import client as github_client
 
 
 class _FakeResponse:

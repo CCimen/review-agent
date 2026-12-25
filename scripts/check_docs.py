@@ -25,20 +25,20 @@ SECRET_MARKERS = (
 )
 
 
-def front_matter(text: str, relative_path: str) -> dict[str, str]:
+def split_document(text: str, relative_path: str) -> tuple[dict[str, str], str]:
     if not text.startswith("---\n"):
         raise ValueError(f"{relative_path}: missing YAML front matter")
-    parts = text.split("---\n", 2)
-    if len(parts) != 3:
+    header, separator, body = text[4:].partition("\n---\n")
+    if not separator:
         raise ValueError(f"{relative_path}: incomplete YAML front matter")
 
     values: dict[str, str] = {}
-    for line in parts[1].splitlines():
+    for line in header.splitlines():
         if not line or line.startswith((" ", "#")) or ":" not in line:
             continue
         key, value = line.split(":", 1)
         values[key.strip()] = value.strip().strip("\"'")
-    return values
+    return values, body
 
 
 def validate_document(relative_path: str) -> list[str]:
@@ -54,7 +54,7 @@ def validate_document(relative_path: str) -> list[str]:
 
     text = path.read_text(encoding="utf-8")
     try:
-        metadata = front_matter(text, relative_path)
+        metadata, _ = split_document(text, relative_path)
     except ValueError as exc:
         return [str(exc)]
 
@@ -78,7 +78,8 @@ def validate_document(relative_path: str) -> list[str]:
 
 def document_route(relative_path: str) -> str:
     text = (ROOT / relative_path).read_text(encoding="utf-8")
-    slug = front_matter(text, relative_path).get("slug", "")
+    metadata, _ = split_document(text, relative_path)
+    slug = metadata.get("slug", "")
     if not slug.startswith("/") or slug == "/":
         raise ValueError(f"{relative_path}: slug must be an absolute non-root path")
     return f"{DOCS_ROUTE_BASE}{slug.rstrip('/')}"

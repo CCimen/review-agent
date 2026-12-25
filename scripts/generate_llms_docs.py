@@ -5,20 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
-import re
+import tomllib
 
+from check_docs import MANIFEST, ROOT, split_document
 from validate_release_tag import is_release_tag
 
 
-ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "website" / "public-documents.json"
 STATIC = ROOT / "website" / "static"
 BASE_URL = "https://ccimen.github.io/review-agent"
-REVISION = "v0.5.0-rc.2"
-FRONTMATTER = re.compile(r"\A---\n(?P<header>.*?)\n---\n", re.DOTALL)
-TAB_ITEM = re.compile(r'^<TabItem\b[^>]*\blabel="(?P<label>[^"]+)"[^>]*>$')
-DIRECTIVE = re.compile(r"^(?P<indent>\s*):::(?P<kind>[a-z]+)\[(?P<title>[^]]+)]$")
 
 
 class GenerationError(RuntimeError):
@@ -30,63 +24,20 @@ def _metadata(relative_path: str) -> tuple[dict[str, str], str]:
     if not path.is_relative_to(ROOT) or not path.is_file():
         raise GenerationError(f"invalid public document: {relative_path}")
     text = path.read_text(encoding="utf-8")
-    match = FRONTMATTER.match(text)
-    if match is None:
-        raise GenerationError(f"missing frontmatter: {relative_path}")
-    values: dict[str, str] = {}
-    for line in match.group("header").splitlines():
-        if not line or line.startswith((" ", "#")) or ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        values[key.strip()] = value.strip().strip("\"'")
+    values, body = split_document(text, relative_path)
     for required in ("title", "slug", "status", "last_verified"):
         if not values.get(required):
             raise GenerationError(f"{relative_path}: missing {required}")
-    return values, text[match.end() :].strip()
+    return values, body.strip()
 
 
 def _url(metadata: dict[str, str]) -> str:
     return f"{BASE_URL}/docs/{metadata['slug'].strip('/')}"
 
 
-def _plain_text(body: str) -> str:
-    lines: list[str] = []
-    fence: str | None = None
-    for line in body.splitlines():
-        stripped = line.strip()
-        marker = stripped[:3]
-        if marker in {"```", "~~~"}:
-            if fence is None:
-                fence = marker
-            elif fence == marker:
-                fence = None
-            lines.append(line)
-            continue
-        if fence is not None:
-            lines.append(line)
-            continue
-        if stripped.startswith("import ") or stripped in {"</Tabs>", "</TabItem>"}:
-            continue
-        if stripped == "<Tabs>" or stripped.startswith("<Tabs "):
-            continue
-        tab_item = TAB_ITEM.fullmatch(stripped)
-        if tab_item is not None:
-            lines.append(f"### {tab_item.group('label')}")
-            continue
-        directive = DIRECTIVE.fullmatch(line)
-        if directive is not None:
-            kind = directive.group("kind").replace("-", " ").title()
-            lines.append(
-                f"{directive.group('indent')}**{kind}: {directive.group('title')}**"
-            )
-            continue
-        if stripped == ":::":
-            continue
-        lines.append(line)
-    return "\n".join(lines).strip()
-
-
-def generate(*, revision: str = REVISION) -> tuple[str, str]:
+def generate() -> tuple[str, str]:
+    with (ROOT / "pyproject.toml").open("rb") as project:
+        revision = "v" + tomllib.load(project)["project"]["version"]
     if not is_release_tag(revision):
         raise GenerationError(f"invalid runtime release tag: {revision}")
     raw = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -162,7 +113,7 @@ def generate(*, revision: str = REVISION) -> tuple[str, str]:
                 f"Status: {metadata['status']}",
                 f"Last verified: {metadata['last_verified']}",
                 "",
-                _plain_text(body),
+                body,
                 "",
             ]
         )

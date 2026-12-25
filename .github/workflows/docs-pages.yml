@@ -10,6 +10,7 @@ on:
       - '.claude/skills/install-review-agent/**'
       - 'examples/comments/**'
       - 'install/**'
+      - 'pyproject.toml'
       - 'scripts/check_docs.py'
       - 'scripts/qualified_release.py'
       - 'scripts/validate_release_tag.py'

@@ -757,6 +757,8 @@ class PythonBundleWorkflowTests(unittest.TestCase):
             "v1.2.03",
             "v0.1.0-01",
             "v0.1.0-rc.01",
+            "v0.1.0-.rc",
+            "v0.1.0-rc..1",
             "v0.1",
             "v0.1.0+build",
         ):

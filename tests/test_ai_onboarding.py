@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,23 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from review_agent.cli import admin as admin_cli  # noqa: E402
-
-
-def _llms_generator_module():
-    scripts_path = str(ROOT / "scripts")
-    sys.path.insert(0, scripts_path)
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "review_agent_llms_generator_test",
-            ROOT / "scripts/generate_llms_docs.py",
-        )
-        if spec is None or spec.loader is None:
-            raise AssertionError("could not load LLM documentation generator")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        sys.path.remove(scripts_path)
 
 
 class AiOnboardingContractTests(unittest.TestCase):
@@ -61,32 +43,15 @@ class AiOnboardingContractTests(unittest.TestCase):
         release_tag = release_lines[0].removeprefix("Release state: ")
         self.assertTrue(is_release_tag(release_tag))
 
-        generator = _llms_generator_module()
-        repository_context = (ROOT / "docs/REPOSITORY_CONTEXT.md").read_text(
-            encoding="utf-8"
-        )
-        public_image_tags = set(
-            re.findall(
-                r"ghcr\.io/ccimen/review-agent:(v[0-9A-Za-z.-]+)",
-                repository_context,
-            )
-        )
-        self.assertEqual(public_image_tags, {generator.REVISION})
-        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(
-            f"v{project['project']['version']}",
-            generator.REVISION,
-            "bump version in pyproject.toml with REVISION in scripts/generate_llms_docs.py",
-        )
-        for invalid_tag in (
-            "v01.2.3",
-            "v1.2.3-01",
-            "v1.2.3-.rc",
-            "v1.2.3-rc..1",
-        ):
-            with self.subTest(invalid_tag=invalid_tag):
-                with self.assertRaises(generator.GenerationError):
-                    generator.generate(revision=invalid_tag)
+        with (ROOT / "pyproject.toml").open("rb") as project:
+            self.assertEqual(release_tag, "v" + tomllib.load(project)["project"]["version"])
+        for example in ("docs/REPOSITORY_CONTEXT.md", "examples/workflows/review-agent-context.yml"):
+            with self.subTest(example=example):
+                tags = re.findall(
+                    r"ghcr\.io/ccimen/review-agent:(v[0-9A-Za-z.-]+)",
+                    (ROOT / example).read_text(encoding="utf-8"),
+                )
+                self.assertEqual(set(tags), {release_tag})
 
     def test_installation_plan_is_non_secret_and_has_no_scale_ceiling(self) -> None:
         plan = yaml.safe_load(

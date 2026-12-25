@@ -264,7 +264,13 @@ class WebhookDeliveryProcessor:
                 webhook_deliveries.TerminalStatus.REJECTED,
                 "repository_name_conflict",
             )
-        except github_app.GitHubAppStateError:
+        except github_app.GitHubAppStateError as exc:
+            # Revocations can precede installation.created. Never replay a
+            # grant or restoration over a newer removal.
+            if isinstance(exc, github_app.GitHubAppInstallationNotFound) and (
+                delivery.action in {"removed", "suspend", "deleted"}
+            ):
+                return self._retry(delivery, lease_owner, actor, "installation_not_ready")
             return self._finish(
                 delivery,
                 lease_owner,
@@ -376,9 +382,12 @@ class WebhookDeliveryProcessor:
         installation = github_app.get_installation_by_provider_id(
             db, installation_provider_id, for_update=True
         )
+        selection = github_app.RepositorySelection(raw_selection)
+        if selection is not installation.repository_selection:
+            github_app.record_repository_selection(db, installation.id, selection)
         repositories = _repositories(payload)
         if delivery.action == "added":
-            if raw_selection == "all":
+            if selection is github_app.RepositorySelection.ALL:
                 return
             for repository_id, full_name in repositories:
                 github_app.grant_repository_access(

@@ -259,7 +259,7 @@ class GitHubAppInventoryTests(unittest.TestCase):
                         now=NOW,
                     )
 
-    def test_operator_fetches_provider_inventory_before_database_transaction(
+    def test_operator_fetches_inventory_between_database_transactions(
         self,
     ) -> None:
         events: list[str] = []
@@ -310,6 +310,7 @@ class GitHubAppInventoryTests(unittest.TestCase):
                 "read_installation_inventory",
                 side_effect=read_inventory,
             ),
+            patch.object(github_app, "observe_installation"),
             patch.object(
                 github_app, "reconcile_selected_installation", return_value=expected
             ) as reconcile,
@@ -324,7 +325,7 @@ class GitHubAppInventoryTests(unittest.TestCase):
             )
 
         self.assertIs(result, expected)
-        self.assertEqual(events, ["provider", "database"])
+        self.assertEqual(events, ["database", "provider", "database"])
         repositories = reconcile.call_args.kwargs["repositories"]
         self.assertEqual(
             repositories,
@@ -367,7 +368,7 @@ class GitHubAppInventoryTests(unittest.TestCase):
             events.append("provider")
             return inventory
 
-        observation = github_app.RepositoryAccessObservation(None, None, None)
+        observation = github_app.RepositoryAccessObservation(None, None, None, {})
         installed = Mock(id=7)
         enabled = Mock(repository_id=11)
         with (

@@ -888,6 +888,56 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.assertEqual(delivery.status, "rejected")
         self.assertEqual(installation_count, (0,))
 
+    def test_removal_before_installation_defers_and_blocks_stale_onboarding(self) -> None:
+        name = "CCimen/new"
+        with self.runtime.transaction() as connection:
+            before = github_app.observe_repository_access(connection, repository=name)
+        self.register("installation_repositories", {
+            "action": "added",
+            "installation": {"id": 7001},
+            "repository_selection": "selected",
+            "repositories_added": [{"id": 9002, "full_name": name}],
+        })
+        early = self.processor().process_next(lease_owner="worker-add")
+        self.assertEqual(early.status if early else None, "rejected")
+        self.register("installation_repositories", {
+            "action": "removed",
+            "installation": {"id": 7001},
+            "repository_selection": "selected",
+            "repositories_removed": [{"id": 9002, "full_name": name}],
+        })
+        for expected in ("received", "received", "failed"):
+            result = self.processor().process_next(lease_owner="worker-remove")
+            self.assertEqual(result.status if result else None, expected)
+        with self.assertRaises(github_app.RepositoryAccessChanged), self.runtime.transaction() as db:
+            github_app.accept_verified_repository(
+                db, observation=before, status=github_app.InstallationStatus.ACTIVE,
+                definition=github_app.InstallationDefinition(
+                    7001, 8001, "CCimen", github_app.AccountType.USER,
+                    github_app.RepositorySelection.SELECTED, github_app.PermissionLevel.READ,
+                    github_app.PermissionLevel.WRITE, github_app.PermissionLevel.WRITE,
+                ),
+                repository=github_app.InstallationRepositoryDefinition(9002, name),
+                profile="standard", actor="admin", reason="onboard",
+            )
+        with self.runtime.transaction() as db:
+            self.assertEqual(github_app.list_installations(db, limit=1), ())
+
+    def test_scope_change_records_all_without_granting_new_repositories(self) -> None:
+        self.enable_repository()
+        self.register("installation_repositories", {
+            "action": "added",
+            "installation": {"id": 7001},
+            "repository_selection": "all",
+            "repositories_added": [{"id": 9002, "full_name": "CCimen/new"}],
+        })
+        self.processor().process_next(lease_owner="worker-add")
+        with self.runtime.transaction() as connection:
+            installation = github_app.get_installation_by_provider_id(connection, 7001)
+            grants = github_app.list_repository_access(connection, limit=2)
+        self.assertEqual(installation.repository_selection, "all")
+        self.assertEqual([(r.provider_repository_id, r.enabled) for r in grants], [(9001, True)])
+
     def test_repository_changes_follow_current_installation_and_fence_stale_removal(
         self,
     ) -> None:

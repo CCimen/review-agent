@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import NewType
 
 import psycopg
@@ -343,8 +343,59 @@ def _access(row: _RepositoryAccessRow) -> RepositoryAccessState:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class InstallationObservation:
+    version: str | None
+    grants: tuple[tuple[int, str], ...] = ()
+    delivery_cursor: int = 0
+
+
+def _delivery_cursor(connection: psycopg.Connection[TupleRow]) -> int:
+    row = connection.execute(
+        "SELECT coalesce(max(id), 0) FROM review_agent.github_webhook_deliveries"
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _grant_versions(
+    connection: psycopg.Connection[TupleRow], installation_id: GitHubAppInstallationId
+) -> tuple[tuple[int, str], ...]:
+    # Only a full inventory can retire other grants. Keep single-repo reads local.
+    rows = connection.execute(
+        """SELECT repository_id, xmin::text
+        FROM review_agent.github_app_repository_access
+        WHERE installation_id = %s AND access_state IN ('available', 'installation_suspended')
+        ORDER BY repository_id""",
+        (installation_id,),
+    ).fetchall()
+    return tuple(rows)
+
+
+def observe_installation(
+    connection: psycopg.Connection[TupleRow],
+    provider_installation_id: int,
+    *,
+    inventory: bool = False,
+) -> InstallationObservation:
+    """Observe the installation before a bounded GitHub read, including absence."""
+    row = connection.execute(
+        """SELECT id, xmin::text FROM review_agent.github_app_installations
+        WHERE provider_installation_id = %s""",
+        (provider_installation_id,),
+    ).fetchone()
+    if row is None:
+        return InstallationObservation(None, delivery_cursor=_delivery_cursor(connection))
+    return InstallationObservation(
+        row[1], _grant_versions(connection, row[0]) if inventory else ()
+    )
+
+
 def sync_installation(
-    connection: psycopg.Connection[TupleRow], definition: InstallationDefinition
+    connection: psycopg.Connection[TupleRow],
+    definition: InstallationDefinition,
+    *,
+    observation: InstallationObservation | None = None,
 ) -> GitHubAppInstallation:
     """Create or refresh one active installation by GitHub installation ID."""
     _require_transaction(connection)
@@ -376,6 +427,7 @@ def sync_installation(
                 checks_permission = EXCLUDED.checks_permission,
                 updated_at = CURRENT_TIMESTAMP
             WHERE review_agent.github_app_installations.status <> 'deleted'
+              AND (%s OR review_agent.github_app_installations.xmin::text = %s)
             RETURNING {_INSTALLATION_COLUMNS}
             """,
             (
@@ -388,10 +440,29 @@ def sync_installation(
                 definition.issues_permission.value,
                 definition.pull_requests_permission.value,
                 definition.checks_permission.value,
+                observation is None,
+                observation.version if observation else None,
             ),
         ).fetchone()
     if row is None:
+        if observation is not None:
+            raise RepositoryAccessChanged(
+                "Installation changed during verification. Check GitHub access and try again"
+            )
         raise GitHubAppStateError("a deleted installation cannot be synchronized")
+    if observation is not None and observation.version is None:
+        # Before installation.created there was no row to version. Check
+        # pending changes and newer deliveries even if their retries ran out.
+        pending = connection.execute(
+            """SELECT 1 FROM review_agent.github_webhook_deliveries
+            WHERE provider_installation_id = %s
+              AND command_category IN ('installation', 'repository_access')
+              AND (status = 'received' OR status = 'processing' OR id > %s)
+            LIMIT 1""",
+            (provider_installation_id, observation.delivery_cursor),
+        ).fetchone()
+        if pending is not None:
+            raise RepositoryAccessChanged("GitHub installation updates are pending")
     return _installation(row)
 
 
@@ -967,6 +1038,14 @@ def grant_repository_access(
     return state
 
 
+def _has_review_permissions(installation: InstallationDefinition | GitHubAppInstallation) -> bool:
+    return (
+        installation.contents_permission is PermissionLevel.READ
+        and installation.issues_permission is PermissionLevel.WRITE
+        and installation.pull_requests_permission is PermissionLevel.WRITE
+    )
+
+
 def enable_repository(
     connection: psycopg.Connection[TupleRow],
     *,
@@ -992,6 +1071,8 @@ def enable_repository(
         or installation.status is not InstallationStatus.ACTIVE
     ):
         raise GitHubAppStateError("repository access is not available")
+    if not _has_review_permissions(installation):
+        raise GitHubAppStateError("GitHub App installation is missing required permissions")
     updated_by = _text(actor, "actor", 120)
     update_reason = _text(reason, "reason", 500)
     normalized_profile = _profile(profile_key)
@@ -1089,9 +1170,7 @@ def set_repository_activation_policy(
         raise GitHubAppStateError("a deleted installation cannot be approved")
     if policy is RepositoryActivationPolicy.AUTOMATIC and (
         installation.status is not InstallationStatus.ACTIVE
-        or installation.contents_permission is not PermissionLevel.READ
-        or installation.issues_permission is not PermissionLevel.WRITE
-        or installation.pull_requests_permission is not PermissionLevel.WRITE
+        or not _has_review_permissions(installation)
     ):
         raise GitHubAppStateError(
             "automatic repository activation requires an active review-capable installation"
@@ -1185,14 +1264,13 @@ def enable_automatic_repository(
         FOR UPDATE OF access""",
         (provider_repository_id,),
     ).fetchone()
-    installation_version = connection.execute(
-        "SELECT xmin::text FROM review_agent.github_app_installations WHERE id = %s",
-        (installation.id,),
-    ).fetchone()
     if (
-        installation_version[0] if installation_version else None,
+        observe_installation(connection, provider_installation_id).version,
         access_version[0] if access_version else None,
-    ) != (observation.installation_version, observation.version):
+    ) != (
+        observation.installation_versions.get(provider_installation_id),
+        observation.version,
+    ):
         raise RepositoryAccessChanged("repository access changed during verification")
     access = grant_repository_access(
         connection,
@@ -1257,6 +1335,21 @@ def remove_repository_access(
     if changed is not None:
         _record_event(connection, state, AccessEvent.REMOVED)
     return state
+
+
+def record_repository_selection(
+    connection: psycopg.Connection[TupleRow],
+    installation_id: GitHubAppInstallationId,
+    selection: RepositorySelection,
+) -> None:
+    """Record the reported scope only. Sync still requires a live selected grant."""
+    _require_transaction(connection)
+    connection.execute(
+        """UPDATE review_agent.github_app_installations
+        SET repository_selection = %s, updated_at = GREATEST(updated_at, statement_timestamp())
+        WHERE id = %s AND status <> 'deleted'""",
+        (selection.value, installation_id),
+    )
 
 
 def remove_repository_access_for_installation(
@@ -1362,6 +1455,7 @@ def reconcile_selected_installation(
     definition: InstallationDefinition,
     status: InstallationStatus,
     repositories: Sequence[InstallationRepositoryDefinition],
+    observation: InstallationObservation,
     actor: str,
     reason: str,
 ) -> InstallationReconciliationResult:
@@ -1397,7 +1491,11 @@ def reconcile_selected_installation(
             )
         )
 
-    installation = sync_installation(connection, definition)
+    installation = sync_installation(connection, definition, observation=observation)
+    # The upsert now owns the installation lock. A new manual or automatic grant
+    # does not change its version and must not be retired by an older inventory.
+    if _grant_versions(connection, installation.id) != observation.grants:
+        raise RepositoryAccessChanged("Repository inventory changed during sync")
     if installation.status is not status:
         installation = set_installation_status(
             connection,
@@ -1560,13 +1658,21 @@ class RepositoryAccessObservation:
     provider_repository_id: int | None
     version: str | None
     repository_version: str | None
-    installation_version: str | None = None
+    installation_versions: Mapping[int, str]
+    delivery_cursor: int = 0
 
 
 def observe_repository_access(
     connection: psycopg.Connection[TupleRow], *, repository: str
 ) -> RepositoryAccessObservation:
     """Capture the committed local grant before a network verification starts."""
+    # GitHub identifies the installation only after this read. Owner names
+    # can change, so keep just IDs and versions for this manual operation.
+    cursor = _delivery_cursor(connection)
+    versions = dict(connection.execute(
+        """SELECT provider_installation_id, xmin::text
+        FROM review_agent.github_app_installations WHERE status <> 'deleted'"""
+    ))
     row = connection.execute(
         """SELECT repository.provider_repository_id, access.xmin::text, repository.xmin::text
         FROM review_agent.repositories repository
@@ -1575,9 +1681,9 @@ def observe_repository_access(
         (repository,),
     ).fetchone()
     return (
-        RepositoryAccessObservation(row[0], row[1], row[2])
+        RepositoryAccessObservation(row[0], row[1], row[2], versions, cursor)
         if row
-        else RepositoryAccessObservation(None, None, None)
+        else RepositoryAccessObservation(None, None, None, versions, cursor)
     )
 
 
@@ -1602,7 +1708,7 @@ def observe_automatic_activation(
         provider_repository_id,
         row[1] if row else None,
         None,
-        installation_version=row[0] if row else None,
+        installation_versions={provider_installation_id: row[0]} if row else {},
     )
 
 
@@ -1620,29 +1726,29 @@ def accept_verified_repository(
     """Apply a verified grant without overwriting concurrent local revocation."""
     if status is not InstallationStatus.ACTIVE:
         raise GitHubAppStateError("GitHub App installation is not active")
-    if (
-        definition.contents_permission is not PermissionLevel.READ
-        or definition.issues_permission is not PermissionLevel.WRITE
-        or definition.pull_requests_permission is not PermissionLevel.WRITE
-    ):
+    if not _has_review_permissions(definition):
         raise GitHubAppStateError(
             "GitHub App installation is missing required permissions"
         )
-    try:
-        installation = get_installation_by_provider_id(
-            connection, definition.provider_installation_id, for_update=True
+    installation_id = definition.provider_installation_id
+    expected = observation.installation_versions.get(installation_id)
+    if expected is None:
+        # Only a genuinely new installation may be inserted.
+        installation = sync_installation(
+            connection, definition,
+            observation=InstallationObservation(None, delivery_cursor=observation.delivery_cursor),
         )
-    except GitHubAppInstallationNotFound:
-        installation = sync_installation(connection, definition)
+    else:
+        installation = get_installation_by_provider_id(
+            connection, installation_id, for_update=True
+        )
+        if observe_installation(connection, installation_id).version != expected:
+            raise RepositoryAccessChanged("Installation changed during verification")
     if installation.status is not InstallationStatus.ACTIVE:
         raise GitHubAppStateError(
             "Synchronize the unavailable GitHub App installation before approving"
         )
-    if (
-        installation.contents_permission is not PermissionLevel.READ
-        or installation.issues_permission is not PermissionLevel.WRITE
-        or installation.pull_requests_permission is not PermissionLevel.WRITE
-    ):
+    if not _has_review_permissions(installation):
         raise GitHubAppStateError("Synchronize GitHub App permissions before approving")
     catalog = connection.execute(
         "SELECT id, xmin::text FROM review_agent.repositories WHERE provider = 'github' AND provider_repository_id = %s FOR UPDATE",
@@ -1676,8 +1782,11 @@ def accept_verified_repository(
         raise GitHubAppStateError(
             "Repository access changed during verification. Refresh and try again"
         )
-    if row is not None and (
-        row[1] != RepositoryAccess.AVAILABLE.value or row[2] != installation.id
+    # A deleted installation cannot return. Its replacement may use "all",
+    # which has no selected-inventory sync to reassign this exact grant.
+    if row is not None and not (
+        (row[1] == RepositoryAccess.AVAILABLE.value and row[2] == installation.id)
+        or (row[1] == RepositoryAccess.INSTALLATION_DELETED.value and row[2] < installation.id)
     ):
         raise GitHubAppStateError(
             "Synchronize the unavailable repository grant before approving"

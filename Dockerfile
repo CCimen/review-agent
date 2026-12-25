@@ -1,4 +1,4 @@
-ARG HERMES_IMAGE=nousresearch/hermes-agent:v2026.8.31@sha256:64923faeae267792bf9bf87fe3b4c4869e35004e360c7df01730ad801b74d524
+ARG HERMES_IMAGE=nousresearch/hermes-agent:v2026.9.7@sha256:63bfb6d732f49a55d453e801057273785cc61e0f6ee43db3fa2f2a79846301b7
 ARG REVIEW_AGENT_UV_IMAGE=ghcr.io/astral-sh/uv:0.12.7-python3.13-trixie@sha256:767ae9f0bb33c54c8b6d1fc7e1ec842f85b18146936d7d0b9f16a357cec4f3fe
 FROM ${REVIEW_AGENT_UV_IMAGE} AS review_agent_uv
 # The package's wheel is built here, so the build backend that pyproject.toml
@@ -16,13 +16,13 @@ USER root
 # published after that image was built still need to be applied to the release
 # candidate. The configured review gateway uses Python; Hermes' frontend builds
 # and npm-based tools are disabled. Remove their unused dependency trees.
-# SSH, XML processing, and native compilation are outside the managed review
-# path; graph parsers use prebuilt wheels. Purge their inherited OS packages.
+# The managed reviewer uses HTTPS, text and prebuilt graph parsers. Remove
+# unused SSH, XML, compiler and media packages, including the RIST libraries.
 RUN apt-get -o Acquire::Retries=3 update \
     && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 upgrade \
         -y --no-install-recommends \
     && DEBIAN_FRONTEND=noninteractive apt-get purge \
-        -y linux-libc-dev openssh-client libxml2 \
+        -y linux-libc-dev openssh-client libxml2 librist4 libmbedcrypto16 \
     && rm -rf /var/lib/apt/lists/* \
         /usr/local/lib/node_modules/npm /opt/hermes/node_modules \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/uvx
@@ -55,8 +55,8 @@ LABEL org.opencontainers.image.version=$REVIEW_AGENT_VERSION \
 # Keep inference and quota reads bound to the selected account. Check upstream
 # source before applying the pinned changes to its existing owners.
 RUN printf '%s\n' \
-        'de28c68a86491988e8098f9fd021e99c95e866f3782ba48893f561d33f4f24a3  /opt/hermes/agent/auxiliary_client.py' \
-        'fa9c24dc37a90261be038909c19d6715c0d6a843e001a71a4d9053d7b63ec88d  /opt/hermes/agent/account_usage.py' \
+        '1fae4b096f75878de687c8f1f6554b2458321a437a2febae45e317e58e3bb0b1  /opt/hermes/agent/auxiliary_client.py' \
+        '57baab45e75e871b8dc150a1c0511a3f5ac2d3450faccfb5580a64e039a0f46a  /opt/hermes/agent/account_usage.py' \
         | sha256sum -c - \
     && git -C /opt/hermes apply --check /opt/review-agent-bootstrap/hermes/auxiliary-no-fallback.patch \
     && git -C /opt/hermes apply /opt/review-agent-bootstrap/hermes/auxiliary-no-fallback.patch \

@@ -21,7 +21,7 @@ from pathlib import Path
 from packaging.requirements import Requirement
 import subprocess
 
-for package in ("linux-libc-dev", "openssh-client", "libxml2"):
+for package in ("linux-libc-dev", "openssh-client", "libxml2", "librist4", "libmbedcrypto16"):
     status = subprocess.run(
         ["dpkg-query", "-W", "-f=${db:Status-Status}", package],
         capture_output=True, text=True,
@@ -97,7 +97,7 @@ do
 done
 
 docker run --rm \
-    --entrypoint /usr/local/bin/review-agent-hermes-contract \
+    --network none --entrypoint /usr/local/bin/review-agent-hermes-contract \
     "$image"
 
 for check in test_hermes_auxiliary.py test_hermes_account_usage.py test_hermes_model_window.py

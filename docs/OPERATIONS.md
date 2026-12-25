@@ -946,7 +946,7 @@ Services read these values at startup.
 | Variable | Default | Used by | Meaning |
 | --- | --- | --- | --- |
 | **Images and platform** | | | |
-| `HERMES_IMAGE` | `nousresearch/hermes-agent:v2026.8.31` with the digest pinned in `compose.yaml` | Build argument of the main image | Hermes base image, pinned by tag and digest. |
+| `HERMES_IMAGE` | `nousresearch/hermes-agent:v2026.9.7` with the digest pinned in `compose.yaml` | Build argument of the main image | Hermes base image, pinned by tag and digest. |
 | `REVIEW_AGENT_IMAGE` | `review-agent:local` | Every service except `review-postgres` and `review-admin` | Main image. In production, the manifest reference from `IMAGE-DIGESTS.txt`. |
 | `REVIEW_AGENT_ADMIN_IMAGE` | `review-agent-admin:local` | `review-admin` | Console image. |
 | `POSTGRES_IMAGE` | `postgres:17-alpine` | `review-postgres` | Bundled database image; pin its digest in production. |

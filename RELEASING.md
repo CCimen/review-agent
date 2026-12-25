@@ -206,7 +206,7 @@ the resolved dependencies before removing or changing an override.
 
 ## Runtime dependency pins
 
-`HERMES_IMAGE` is pinned to the Hermes v2026.8.31 release tag and its immutable
+`HERMES_IMAGE` is pinned to the Hermes v2026.9.7 release tag and its immutable
 multi-platform digest in `.env.example`, `compose.yaml`, and `Dockerfile`.
 Update the tag and digest together through a reviewed dependency bump; never
 use the moving `latest` or `main` tag. Hermes owns the supported provider
@@ -238,9 +238,9 @@ installs it, into the Hermes environment; the admin lock includes
 Pillow and certifi versions and uses Pillow for image processing, which the
 managed review profile disables.
 
-The runtime image removes the inherited SSH client, C headers, and system
-libxml2 with their dependent build, browser, and media packages; the managed
-review uses HTTPS and text, and graph parsers use prebuilt wheels. The image
+The runtime image removes the inherited SSH client, C headers, system
+libxml2 and the unused RIST media library with its libmbedcrypto16 dependency.
+The managed reviewer uses HTTPS, text and prebuilt graph parsers. The image
 applies security updates from the pinned base's Debian release at build time and
 replaces its `uv` binary from a second digest-pinned upstream image. Reassess
 these pins when updating the Hermes base, using the built image's dependency

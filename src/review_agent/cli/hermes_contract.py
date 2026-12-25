@@ -1,8 +1,12 @@
-"""Verify the pinned Hermes adapter contracts used by the review worker."""
+"""Verify the pinned Hermes adapter contracts in an offline image check."""
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 HERMES_ROOT = Path("/opt/hermes")
@@ -21,38 +25,58 @@ def _require(source: str, fragment: str, contract: str) -> None:
         raise SystemExit(f"Pinned Hermes contract changed: {contract}")
 
 
+def _check_compression() -> None:
+    runtime = {
+        "model": "image-check",
+        "provider": "openai-codex",
+        "base_url": "https://example.invalid",
+        "api_key": "synthetic-image-check",
+        "api_mode": "codex_responses",
+    }
+    context = import_module("agent.context_compressor")
+    compressor = context.ContextCompressor(**runtime, config_context_length=128_000)
+    choice = SimpleNamespace(message=SimpleNamespace(content="summary"), finish_reason="stop")
+    response = SimpleNamespace(choices=[choice])
+    with (
+        patch.object(context, "call_llm", return_value=response) as full,
+        patch("agent.auxiliary_client.call_llm", return_value=response) as micro,
+    ):
+        compressor._call_summary_llm("test", time.monotonic())
+        compressor._micro_summarize_one("test")
+    for mode, call in (("full", full), ("micro", micro)):
+        call.assert_called_once()
+        if call.call_args.kwargs.get("main_runtime") != runtime:
+            raise SystemExit(f"Hermes {mode} compression lost the selected runtime")
+
+
+def _check_dispatch() -> None:
+    model_tools = import_module("model_tools")
+    registry = import_module("tools.registry").ToolRegistry()
+    handler = Mock(return_value='{"ok":true}')
+    name = "review_agent_contract_probe"
+    registry.register(name, "review", {"name": name}, handler)
+    with patch.object(model_tools, "registry", registry):
+        model_tools.handle_function_call(
+            name, {}, task_id="job", session_id="session", user_task="task",
+            skip_pre_tool_call_hook=True,
+            skip_tool_request_middleware=True,
+            skip_tool_execution_middleware=True,
+        )
+    handler.assert_called_once_with({}, task_id="job", session_id="session", user_task="task")
+
+
 def main() -> int:
+    routes = _source("gateway/platforms/api_server_openai_routes.py")
     api_server = _source("gateway/platforms/api_server.py")
     tool_executor = _source("agent/tool_executor.py")
-    model_tools = _source("model_tools.py")
-    registry = _source("tools/registry.py")
     system_prompt = _source("agent/system_prompt.py")
-    compressor = _source("agent/context_compressor.py")
 
     _require(
-        compressor,
-        '"main_runtime": {\n'
-        '                    "model": self.model,\n'
-        '                    "provider": self.provider,\n'
-        '                    "base_url": self.base_url,\n'
-        '                    "api_key": self.api_key,',
-        "compression must pass its selected model, provider, endpoint, and key to auxiliary inference",
-    )
-    _require(
-        compressor,
-        'call_kwargs.setdefault("main_runtime", {\n'
-        '                "model": self.model,\n'
-        '                "provider": self.provider or "",\n'
-        '                "base_url": self.base_url or "",\n'
-        '                "api_key": self.api_key or "",',
-        "micro-summarization must preserve the selected account and model",
-    )
-
-    _require(
-        api_server,
-        'request.headers.get("X-Hermes-Session-Id", "").strip()',
+        routes,
+        'provided_session_id = request.headers.get("X-Hermes-Session-Id", "").strip()',
         "chat requests must read the trusted session header",
     )
+    _require(routes, "session_id = provided_session_id", "chat must use the supplied session")
     _require(
         api_server,
         '"session_id": session_id,',
@@ -64,41 +88,17 @@ def main() -> int:
         "tool execution must forward the agent session id",
     )
     _require(
-        model_tools,
-        "return registry.dispatch(\n"
-        "                        function_name, next_args,\n"
-        "                        task_id=task_id,\n"
-        "                        session_id=session_id,\n"
-        "                        user_task=user_task,",
-        "model tool dispatch must forward the session id",
-    )
-    _require(
-        registry,
-        "def dispatch(\n"
-        "        self,\n"
-        "        name: str,\n"
-        "        args: dict,\n"
-        "        *,\n"
-        "        scope: Optional[str] = None,\n"
-        "        **kwargs,\n"
-        "    ) -> str | dict:",
-        "the registry must receive forwarded tool context as kwargs",
-    )
-    _require(
-        registry,
-        "result = entry.handler(args, **kwargs)",
-        "the registry must pass trusted context to custom handlers",
-    )
-    _require(
         system_prompt,
-        "if agent.load_soul_identity or not agent.skip_context_files:",
+        "wants_soul = agent.load_soul_identity or not agent.skip_context_files",
         "the API agent must retain native SOUL loading",
     )
     _require(
         system_prompt,
-        "context_files_prompt = _r.build_context_files_prompt(",
+        "_pb.build_context_files_prompt(",
         "the API agent must retain native AGENTS context loading",
     )
+    _check_compression()
+    _check_dispatch()
     print("Pinned Hermes worker contracts verified")
     return 0
 

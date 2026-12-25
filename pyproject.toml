@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "review-agent"
-version = "0.5.0-rc.3"
+version = "0.5.0-rc.4"
 description = "Self-hosted, advisory AI code review for GitHub pull requests"
 requires-python = ">=3.11"
 license = "EUPL-1.2"

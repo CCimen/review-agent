@@ -558,23 +558,29 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Upgrading to 0.5.0-rc.3
+#### Upgrading to 0.5.0-rc.4
 
 This is a prerelease. **Check for updates** lists stable releases only.
-Select rc.3 manually using the source revision and image digests from the
-[rc.3 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0-rc.3)
-after **Publish container image** succeeds.
+Select rc.4 manually using the source revision and image digests from the
+[rc.4 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0-rc.4)
+after **Publish container image** succeeds. Skip rc.3. Its runtime image
+failed the release checks and its version tags were never promoted.
 
-- **From 0.5.0-rc.2**, follow the steps below. Keep your existing Compose
-  files and environment settings. Check the
+- **From 0.5.0-rc.2**, replace the runtime and admin image references.
+  Keep the other settings. If you build from source, use the rc.4 Compose
+  files and update any `HERMES_IMAGE` override to match the pinned version
+  in `.env.example`. Check the
   [managed model connections](#managed-model-connections) before restarting.
 - **From 0.4.14**, also follow the 0.4.14 notes below, especially the
   replacement provider and code graph overlays and migration 039.
-  You can upgrade directly using the rc.3 files.
+  You can upgrade directly using the rc.4 files.
 - **From 0.5.0-rc.1**, also check the activation changes below.
 
+If you built rc.3 from source and already applied migrations 040–042,
+the schema is unchanged in rc.4. Replace the application images together.
+
 Pause new requests and let reviews and publications finish. The reviewer
-changed in rc.3. Request any review that fails with
+changed in rc.4. Request any review that fails with
 `review_contract_changed` again after the upgrade.
 
 Use the [Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy)

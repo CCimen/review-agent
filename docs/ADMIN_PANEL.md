@@ -827,6 +827,18 @@ Report parameters:
 The Health page combines worker presence, queues, engine checks and, when
 configured, container state.
 
+Open **Version and upgrades** to find upstream releases and the
+[upgrade and rollback guide](./DEPLOYMENT.md#upgrade-and-roll-back-production).
+Open the guide before stopping services. Keep a fork's own release instructions
+handy if they differ. The console never polls GitHub for updates.
+
+After deployment, select **Refresh version**. Compare the console version with
+the release tag and paste the full revision from that release's
+`SOURCE-SHA.txt` into **Compare release revision**. The comparison runs in
+the browser. It checks only the admin API's reported source revision. Verify
+the running images against `IMAGE-DIGESTS.txt`, check migrations and confirm
+worker readiness separately. Reload open console tabs to load the new frontend.
+
 - Workers send a heartbeat every 30 seconds, including while idle, and show as
   `unresponsive` after 90 seconds without one; that does not prove the container
   stopped. A graceful shutdown reports `draining`, then `stopped`. Lists show at

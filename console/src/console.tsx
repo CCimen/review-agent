@@ -44,7 +44,7 @@ import {
 import type { ReactNode, RefObject } from "react";
 import { createContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { Account, BuildInfo, RepositoryPage } from "./api";
+import type { Account, RepositoryPage } from "./api";
 import { read } from "./api";
 import {
   ScopeSelector,
@@ -54,7 +54,7 @@ import {
   roleLabels,
   useScope,
 } from "./scope";
-import { number } from "./ui";
+import { number, useBuildInfo } from "./ui";
 import { useOverview } from "./activityQueries";
 
 // Sign out bypasses the router. A dirty editor can confirm this explicit
@@ -170,12 +170,7 @@ export function ConsoleLayout({
   const isNarrow = useMediaQuery("(max-width: 768px)");
   const signOutGuard = useRef<ConfirmSignOut | null>(null);
   const scope = useScope();
-  const build = useQuery({
-    queryKey: ["build-info"],
-    queryFn: ({ signal }) => read<BuildInfo>("/api/version", signal),
-    staleTime: 60_000,
-    refetchInterval: false,
-  });
+  const build = useBuildInfo();
   const { pathname, search: routeSearch } = useLocation();
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
@@ -428,7 +423,7 @@ export function ConsoleLayout({
         >
           <HStack as="footer" gap={4} wrap="wrap" align="center">
             <Text type="supporting">
-              {build.data ? (
+              {build.data && !build.isError ? (
                 <>
                   {build.data.version === "development"
                     ? "Development build"

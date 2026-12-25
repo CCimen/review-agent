@@ -1603,6 +1603,37 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(count, (1000,))
 
+    def test_unpublished_occurrences_cannot_replace_or_crowd_out_posted_evidence(self) -> None:
+        prior = self.start(pr_number=60, request_suffix="prior")
+        batch = self.record_finding(
+            prior, findings=(self.finding(), self.finding(anchor="other default")),
+        )
+        self.publish_run(prior, batch, key_character="a")
+
+        paths = ("src/flags.py", *(f"src/unrelated_{i}.py" for i in range(199)))
+        abandoned = self.start(
+            pr_number=60, request_suffix="abandoned", head_sha="d" * 40, paths=paths,
+        )
+        self.record_finding(
+            abandoned, head_sha="d" * 40,
+            findings=tuple(self.finding(path=p, evidence="Unpublished change.") for p in paths),
+        )
+        retry = self.start(pr_number=60, request_suffix="retry", head_sha="e" * 40)
+        query = review_findings.FindingContextQuery(
+            repository=self.repository, paths=("src/other.py",), pr_number=60,
+        )
+        repeats = review_findings.load_live_context(self.runtime, query)["repeat_review_findings"]
+        self.assertEqual(
+            {item["local_reference"]: item["previous_run_id"] for item in repeats},
+            {item.local_reference: prior.run.id for item in batch.items},
+        )
+
+        # A posted review with no open items must not revive older observations.
+        empty = self.record_finding(retry, findings=(), head_sha="e" * 40)
+        self.publish_run(retry, empty, key_character="b")
+        self.start(pr_number=60, request_suffix="after-empty", head_sha="f" * 40)
+        self.assertEqual(review_findings.load_live_context(self.runtime, query)["repeat_review_findings"], [])
+
     def test_live_context_filters_before_limit_and_resolves_repeat_suppression(
         self,
     ) -> None:

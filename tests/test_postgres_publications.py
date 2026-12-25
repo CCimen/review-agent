@@ -4299,6 +4299,7 @@ class PostgreSQLPublicationTests(unittest.TestCase):
             self.finding(
                 rule_id=f"correctness.prior-outcome-{index}",
                 anchor=f"prior outcome {index}",
+                evidence=f"Prior occurrence {index} is still visible.",
                 line=10 + index,
             )
             for index in range(4)
@@ -4433,6 +4434,22 @@ class PostgreSQLPublicationTests(unittest.TestCase):
              PublicationFindingOutcome.INVALIDATED, PublicationFindingOutcome.SUPPRESSED,
              PublicationFindingOutcome.NOT_CHECKED},
         )
+
+        github = FakePostgresPublicationGitHub(self.runtime)
+        github.head_sha = "e" * 40
+        publication_publish.publish_publication(
+            self.runtime, publication_id=int(prepared.id), github=github, max_comment_bytes=60_000,
+        )
+        self.start_recorded_run(request_key="github:issue-comment:outcomes-3", findings=())
+        history = review_findings.load_live_context(
+            self.runtime,
+            review_findings.FindingContextQuery(repository="team/service", paths=(), pr_number=41),
+        )
+        repeats = {item["local_reference"]: item for item in history["repeat_review_findings"]}
+        carried = first_batch.items[-1].local_reference
+        self.assertEqual(set(repeats), {current.local_reference, carried})
+        self.assertEqual(repeats[carried]["previous_run_id"], first_run)
+        self.assertEqual(repeats[carried]["prior_claim"], prior_inputs[-1].evidence)
 
 
 if __name__ == "__main__":

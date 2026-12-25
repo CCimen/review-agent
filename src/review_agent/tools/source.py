@@ -449,6 +449,11 @@ def review_begin(args: dict[str, Any], **context: Any) -> str:
         if len(rendered) > capacity.current().result_max_chars:
             return error_output("review overview exceeded the configured result_max_chars")
 
+        # The sample spans the whole PR and may belong entirely to another
+        # part. Part sessions get their assigned paths from review_agent_pr_files.
+        if part:
+            return rendered
+
         # Examples are optional. Keep the counts and instructions even when
         # long names would push the serialized overview over the result limit.
         remaining = capacity.current().result_max_chars - len(rendered)

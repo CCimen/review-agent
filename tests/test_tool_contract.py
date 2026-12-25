@@ -772,7 +772,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(client.get_review_file_page.call_count, 4)
         self.assertEqual(len(stored), 1)
 
-    def test_small_final_overview_preserves_gap_counts_when_decisions_and_paths_do_not_fit(self) -> None:
+    def test_split_overviews_keep_gap_counts_but_only_the_final_shows_global_examples(self) -> None:
         pull = {
             "state": "open",
             "title": "Continue",
@@ -829,7 +829,13 @@ class ToolContractTests(unittest.TestCase):
         with (
             patch.object(review_tool_runtime, "postgres_runtime", return_value=runtime),
             patch.object(source_tools, "postgres_runtime", return_value=runtime),
-            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease"),
+            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease") as lease,
+            patch.object(
+                source_tools.review_parts, "begin_part",
+                return_value=source_tools.review_parts.PartBriefing(
+                    part=2, parts=2, assigned_files=60, earlier=(),
+                ),
+            ),
             patch.object(
                 source_tools, "gateway_source_session", return_value=source
             ),
@@ -876,11 +882,18 @@ class ToolContractTests(unittest.TestCase):
                 clear=True,
             ),
         ):
+            lease.return_value.part = 2
+            part = json.loads(source_tools.review_begin(
+                {"existing_run_id": 41}, session_id=self.session_id,
+            ))
+            lease.return_value.part = 0
             payload = source_tools.review_begin(
                 {"existing_run_id": 41}, session_id=self.session_id,
             )
         self.assertLessEqual(len(payload), 7_000)
         result = json.loads(payload)
+        self.assertEqual(part["review_part"]["changed_files"], 60)
+        self.assertEqual(part["file_index"], dict(result["file_index"], sample_paths=[]))
         self.assertEqual(result["review_parts"]["count"], 2)
         self.assertEqual(result["file_index"]["by_diff_state"], {"complete": 70, "unseen": 50})
         sample = result["file_index"]["sample_paths"]

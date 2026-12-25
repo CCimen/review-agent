@@ -71,6 +71,22 @@ class ReviewPartPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan.unassigned, ())
 
+    def test_import_moves_keep_local_links_and_respect_part_budgets(self) -> None:
+        sizes = {"pkg/a.py": 2, "pkg/b.py": 7, "pkg/c.py": 5, "pkg/d.py": 3}
+        hints = {path: () for path in sizes}
+
+        def plan(*, local: bool = False, overhead: int = 0) -> tuple[tuple[str, ...], ...]:
+            return review_domain.plan_review_parts(
+                reversed(sizes.items()), part_target=10, part_limit=12,
+                imports={**hints, "pkg/c.py": (".a",), "pkg/b.py": (".a",) if local else ()},
+                overhead={"pkg/d.py": overhead},
+            ).parts
+
+        original = (("pkg/a.py", "pkg/b.py"), ("pkg/c.py", "pkg/d.py"))
+        self.assertEqual(plan(), (("pkg/b.py",), ("pkg/a.py", "pkg/c.py", "pkg/d.py")))
+        self.assertEqual(plan(local=True), original)
+        self.assertEqual(plan(overhead=1), original)
+
     def test_files_beyond_the_part_cap_stay_unassigned(self) -> None:
         paths = [f"src/file{index:03}.py" for index in range(100)]
 

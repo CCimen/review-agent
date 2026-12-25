@@ -1236,17 +1236,17 @@ def recover_expired_leases(
                 failure_codes.JOB_LEASE_EXPIRED,
             ),
         ).fetchall()
-    # A recovered part has consumed a turn just like a worker-reported
-    # failure. Keep that time even when the next claim clears failure_code.
-    expired_parts = [row.id for row in rows if row.part and row.status == ReviewJobStatus.QUEUED]
-    if expired_parts:
+    # A retry clears the job's failure code. Preserve each expired attempt
+    # at recovery time, whether it was requeued or exhausted its retries.
+    expired = [row.id for row in rows if row.failure_code == failure_codes.JOB_LEASE_EXPIRED]
+    if expired:
         connection.execute(
             """INSERT INTO review_agent.review_attempt_failures
                    (job_id, lease_generation, failure_code, recorded_at)
-               SELECT id, lease_generation, failure_code, available_at
+               SELECT id, lease_generation, failure_code, COALESCE(completed_at, available_at)
                FROM review_agent.review_jobs WHERE id = ANY(%s)
                ON CONFLICT (job_id, lease_generation) DO NOTHING""",
-            (expired_parts,),
+            (expired,),
         )
     jobs = tuple(
         sorted(

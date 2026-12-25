@@ -318,6 +318,7 @@ def recover_expired_jobs_in_transaction(
         connection,
         run_ids=recovered.run_ids_to_fail,
         failure_code=failure_codes.JOB_RETRY_EXHAUSTED,
+        failure_detail=failure_codes.JOB_LEASE_EXPIRED,
     )
     postgres_jobs.reconcile_run_jobs(
         connection, run_ids=recovered.run_ids_to_fail, status=ReviewStatus.FAILED

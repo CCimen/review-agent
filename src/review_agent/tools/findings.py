@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from typing import Any, cast
 
 from .. import capacity
@@ -36,6 +37,67 @@ from ..review.tool_runtime import (
 )
 
 
+def _history_page(
+    history: review_findings.FindingHistoryContext, *, run_id: int, cursor: object
+) -> str:
+    """Keep whole findings and reject continuation across changes to the evidence."""
+    limits = capacity.current()
+    limit = min(limits.result_max_chars, limits.response_max_chars)
+    raw = output_json(history)
+    if cursor is None and len(raw) <= limit:
+        return raw
+
+    # Decisions or prior publications may have changed between tool calls.
+    stamp = sha256(f"{run_id}:{raw}".encode())
+
+    def continuation(position: int) -> str:
+        key = stamp.copy()
+        key.update(f":{position}".encode())
+        return f"{key.hexdigest()}:{position}"
+
+    sections = ("repeat_review_findings", "recent_findings", "historical_suppressions")
+    items = [(key, item) for key in sections for item in history[key]]
+    start = 0
+    if cursor is not None:
+        offset = cursor.partition(":")[2] if isinstance(cursor, str) else ""
+        if len(offset) <= len(str(len(items))) and offset.isdecimal():
+            start = int(offset)
+        if not 0 < start < len(items) or cursor != continuation(start):
+            raise ToolInputError("invalid cursor or changed history; restart without cursor")
+
+    # Reserve the actual cursor size, without re-encoding growing pages.
+    page: JsonObject = dict(history)
+    for key in sections:
+        page[key] = []
+    page["next_cursor"] = None
+    room = limit - len(output_json(page))
+    if room < 0:
+        raise ToolInputError("history paths exceed the result limit; request fewer paths")
+    for pos in range(start, len(items)):
+        key, item = items[pos]
+        room -= len(output_json(item)) + bool(page[key])
+        following = continuation(pos + 1) if pos + 1 < len(items) else None
+        if room >= len(output_json(following)) - len("null"):
+            page[key].append(item)
+            continue
+        if pos > start:
+            page["next_cursor"] = continuation(pos)
+            break
+        # A single escaped entry can exceed even an otherwise empty page.
+        # Keep its identity separate from the evidence and advance past it.
+        page["oversized_entry"] = {
+            "section": key,
+            "fingerprint": item["fingerprint"],
+            "local_reference": item.get("local_reference"),
+            "warning": "Evidence exceeds this page. Leave unverified findings not_checked.",
+        }
+        page["next_cursor"] = following
+        if len(output_json(page)) > limit:
+            raise ToolInputError("history paths exceed the result limit; request fewer paths")
+        break
+    return output_json(page)
+
+
 @worker_lease_fence()
 def finding_history(args: dict[str, Any], **context: Any) -> str:
     try:
@@ -49,17 +111,24 @@ def finding_history(args: dict[str, Any], **context: Any) -> str:
             raise ToolInputError(
                 f"paths exceeds {capacity.CHANGED_FILE_PAGE_MAX_ITEMS} entries"
             )
-        paths = [parse_path(item) for item in raw_paths]
-        return output_json(
-            review_findings.load_live_context(
-                postgres_runtime(),
-                review_findings.FindingContextQuery(
-                    repository=repository,
-                    paths=tuple(paths),
-                    pr_number=pr_number,
-                )
-            )
+        scope = args.get("scope")
+        if scope not in (None, "prior", "paths"):
+            raise ToolInputError("scope must be prior or paths")
+        part = session_part(context)
+        if scope == "paths" and not raw_paths:
+            raise ToolInputError("scope paths requires at least one changed path")
+        if scope == "prior" and (part or raw_paths):
+            raise ToolInputError("prior history requires the main session and an empty paths array")
+        history = review_findings.load_live_context(
+            postgres_runtime(),
+            review_findings.FindingContextQuery(
+                repository=repository,
+                paths=tuple(parse_path(item) for item in raw_paths),
+                pr_number=None if part or scope == "paths" else pr_number,
+                include_recent=scope != "prior",
+            ),
         )
+        return _history_page(history, run_id=source.run_id, cursor=args.get("cursor"))
     except (
         ToolInputError,
         review_findings.ReviewFindingError,

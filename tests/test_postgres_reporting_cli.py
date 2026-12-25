@@ -1634,6 +1634,118 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         self.start(pr_number=60, request_suffix="after-empty", head_sha="f" * 40)
         self.assertEqual(review_findings.load_live_context(self.runtime, query)["repeat_review_findings"], [])
 
+    def test_review_parts_keep_local_history_and_final_pages_each_prior_finding_once(self) -> None:
+        from unittest.mock import patch
+
+        from review_agent import capacity
+        from review_agent.tools import findings as tools
+
+        paths = tuple(f"src/rate_{i}.py" for i in range(20))
+        prior = self.start(pr_number=60, request_suffix="prior", paths=paths)
+        batch = self.record_finding(prior, findings=tuple(self.finding(path=p) for p in paths))
+        self.publish_run(prior, batch, key_character="a")
+        current = self.start(pr_number=60, request_suffix="next", head_sha="d" * 40, paths=paths)
+
+        def read(*, part=0, **args):
+            raw = tools.finding_history.__wrapped__(
+                dict(run_id=current.run.id, **args), review_part=part,
+            )
+            self.assertLessEqual(len(raw), capacity.current().result_max_chars)
+            return json.loads(raw)
+
+        with (
+            patch.object(tools, "postgres_runtime", return_value=self.runtime),
+            patch.object(tools, "gateway_source_session") as session,
+            patch.object(tools, "pull_request_identity", return_value=(self.repository, 60, {})),
+            capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)),
+        ):
+            session.return_value.run_id = current.run.id
+            local = read(part=1, paths=[paths[0]])
+            self.assertEqual(local["repeat_review_findings"], [])
+            self.assertEqual([x["path"] for x in local["recent_findings"]], [paths[0]])
+            self.assertIn("error", read(part=1, paths=[], scope="prior"))
+            self.assertIn("error", read(part=1, paths=[], scope="paths"))
+
+            page = read(paths=[], scope="prior")
+            self.assertEqual(page["recent_findings"], [])
+            cursor = page["next_cursor"]
+            self.assertTrue(cursor)
+            self.assertIn("error", read(paths=[paths[0]], scope="paths", cursor=cursor))
+            # A copied cursor with a different position must never skip a record.
+            forged = cursor.rpartition(":")[0] + ":1"
+            self.assertIn("error", read(paths=[], scope="prior", cursor=forged))
+            first_cursor = cursor
+            received = list(page["repeat_review_findings"])
+            while cursor:
+                self.assertLess(len(received), len(paths))
+                page = read(paths=[], scope="prior", cursor=cursor)
+                self.assertTrue(page["repeat_review_findings"])
+                received.extend(page["repeat_review_findings"])
+                cursor = page["next_cursor"]
+            self.assertCountEqual(
+                [item["local_reference"] for item in received],
+                [item.local_reference for item in batch.items],
+            )
+
+            review_decisions.decide_finding(
+                self.runtime,
+                review_decisions.DecisionRequest(
+                    repository=self.repository,
+                    fingerprint=batch.items[0].fingerprint,
+                    decision="false_positive",
+                    reason="Reassessed while the reviewer was paging.",
+                    actor="operator@example.org",
+                    occurrence_id=int(batch.items[0].occurrence_id),
+                    expires_days=45,
+                ),
+                now=datetime.now(timezone.utc),
+            )
+            self.assertIn("error", read(paths=[], scope="prior", cursor=first_cursor))
+
+    def test_oversized_history_entry_does_not_hide_later_findings_or_path_history(self) -> None:
+        from review_agent import capacity
+        from review_agent.domain.finding import TEXT_LIMITS
+        from review_agent.tools.findings import _history_page
+
+        paths = ("a.py", "b.py", "c.py")
+        prior = self.start(pr_number=60, request_suffix="escaped", paths=paths)
+        # Valid field lengths can still exceed the minimum window after JSON escaping.
+        escaped = {key: '"' * length for key, length in TEXT_LIMITS.items()}
+        batch = self.record_finding(prior, findings=(
+            self.finding(path=paths[0]),
+            self.finding(path=paths[1], symbol="x" * 200, anchor="a" * 240, **escaped),
+            self.finding(path=paths[2]),
+        ))
+        self.publish_run(prior, batch, key_character="a")
+        current = self.start(pr_number=60, request_suffix="recheck", head_sha="d" * 40, paths=paths)
+        history = review_findings.load_live_context(
+            self.runtime, review_findings.FindingContextQuery(self.repository, paths, 60),
+        )
+        with capacity.execution(capacity.CapacityLimits(7_000, 1_000, 7_000)):
+            cursor = None
+            pages = []
+            while True:
+                raw = _history_page(history, run_id=current.run.id, cursor=cursor)
+                self.assertLessEqual(len(raw), 7_000)
+                pages.append(json.loads(raw))
+                cursor = pages[-1].get("next_cursor")
+                if not cursor:
+                    break
+                self.assertLess(len(pages), 6)
+
+        for section in ("repeat_review_findings", "recent_findings"):
+            self.assertEqual(
+                [item for page in pages for item in page[section]],
+                [item for item in history[section] if item["path"] != paths[1]],
+            )
+        markers = [page["oversized_entry"] for page in pages if "oversized_entry" in page]
+        self.assertEqual([m["section"] for m in markers], ["repeat_review_findings", "recent_findings"])
+        self.assertEqual(markers[0]["local_reference"], batch.items[1].local_reference)
+        self.assertEqual(markers[0]["fingerprint"], batch.items[1].fingerprint)
+        with capacity.execution(capacity.CapacityLimits(100_000, 10_000, 100_000)):
+            raw = _history_page(history, run_id=current.run.id, cursor=None)
+            self.assertEqual(json.loads(raw), history)
+
     def test_live_context_filters_before_limit_and_resolves_repeat_suppression(
         self,
     ) -> None:

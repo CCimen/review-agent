@@ -1,7 +1,7 @@
 # Review Agent: full public documentation
 
 Generated from the live documentation sources listed in `website/public-documents.json`. Internal review notes are excluded.
-Runtime release selected by `llms.txt`: v0.5.0-rc.4
+Runtime release selected by `llms.txt`: v0.5.0
 
 ---
 
@@ -677,44 +677,37 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
-#### Source builds after 0.5.0-rc.4
+#### Upgrading to 0.5.0
 
-The runtime now uses Hermes v1.1.1. Remove an old `HERMES_IMAGE` override
-or match the exact reference in this checkout's `.env.example`. Drain
-reviews before rebuilding and rerun the profile installer for every model
-connection. Restart the gateway and workers together. The managed profile
-changes, so request any review reporting `review_contract_changed` again.
-The published rc.4 images retain their original Hermes version.
+**Breaking upgrade from 0.4.14.** Schedule downtime. After migration 040,
+returning to 0.4.14 requires restoring the matching pre-upgrade backup.
+Read the [rollback boundary](#rollback-boundary) before you start.
 
-#### Upgrading to 0.5.0-rc.4
+Use the source revision and both image digests from the
+[0.5.0 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0)
+once **Publish container image** succeeds. Keep the existing PostgreSQL
+image, settings, secrets and volumes. You can upgrade directly.
 
-This is a prerelease. **Check for updates** lists stable releases only.
-Select rc.4 manually using the source revision and image digests from the
-[rc.4 release](https://github.com/CCimen/review-agent/releases/tag/v0.5.0-rc.4)
-after **Publish container image** succeeds. Skip rc.3. Its runtime image
-failed the release checks and its version tags were never promoted.
+- **From 0.4.14**, replace the provider and code graph overlays if installed.
+  Check the [path and integration changes](#changes-since-0414) below.
+  The migration job applies 039–042. Recheck previously enabled repositories.
+- **From 0.5.0-rc.1 or rc.2**, apply 040–042. If you ran rc.1 with automatic
+  activation, [check repository access](#050-rc1-to-050-rc2).
+- **From 0.5.0-rc.4**, the database stays at schema 42. The same applies
+  if you built rc.3 from source and already applied 040–042. Skip the
+  unqualified rc.3 images.
 
-- **From 0.5.0-rc.2**, replace the runtime and admin image references.
-  Keep the other settings. If you build from source, use the rc.4 Compose
-  files and update any `HERMES_IMAGE` override to match the pinned version
-  in `.env.example`. Check the
-  [managed model connections](#managed-model-connections) before restarting.
-- **From 0.4.14**, also follow the 0.4.14 notes below, especially the
-  replacement provider and code graph overlays and migration 039.
-  You can upgrade directly using the rc.4 files.
-- **From 0.5.0-rc.1**, also check the activation changes below.
-
-If you built rc.3 from source and already applied migrations 040–042,
-the schema is unchanged in rc.4. Replace the application images together.
-
-Pause new requests and let reviews and publications finish. The reviewer
-changed in rc.4. Request any review that fails with
-`review_contract_changed` again after the upgrade.
-
-Use the [Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy)
+For every path, pause new requests and let reviews and publications finish.
+Follow the [Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy)
 procedure above. Stop all application writers, including separate workers,
-before running the migration job. It applies migrations 040–042 in order
-on an rc.2 database. Start all services on the same revision.
+before running the migration job.
+
+The runtime now uses Hermes v1.1.1. For source builds, remove any old
+`HERMES_IMAGE` override or match the exact reference in `.env.example`.
+Check [managed model connections](#managed-model-connections), rerun the
+profile installer for each connection and restart the gateway and workers
+together on the same revision. Request any review reporting
+`review_contract_changed` again after the upgrade.
 
 Migration 040 links each retained run to its original request and recovers
 unambiguous promotions of automatic documentation reviews. Older shared
@@ -740,7 +733,7 @@ still run one at a time.
   [disable](./GITHUB_APP_PILOT.md#change-or-revoke-access) any you did not
   intend.
 
-#### 0.4.14 to 0.5.0-rc.2
+#### Changes since 0.4.14
 
 **Before you switch**
 
@@ -1805,7 +1798,7 @@ docker run --rm --read-only \
   --network none \
   --entrypoint review-agent-admin \
   --mount type=bind,source="$PWD",target=/repo,readonly \
-  ghcr.io/ccimen/review-agent:v0.5.0-rc.4 \
+  ghcr.io/ccimen/review-agent:v0.5.0 \
   repository-context validate /repo
 ```
 

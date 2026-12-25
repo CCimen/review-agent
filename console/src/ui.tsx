@@ -12,7 +12,7 @@ import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Check, Copy as CopyIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -21,7 +21,16 @@ import {
   type NavigateOptions,
   type SetURLSearchParams,
 } from "react-router-dom";
-import { APIError } from "./api";
+import { APIError, read, type BuildInfo } from "./api";
+
+export function useBuildInfo() {
+  return useQuery({
+    queryKey: ["build-info"],
+    queryFn: ({ signal }) => read<BuildInfo>("/api/version", signal),
+    staleTime: 60_000,
+    refetchInterval: false,
+  });
+}
 
 export function dateTimeValue(date: Date): ISODateTimeString {
   return date.toISOString().slice(0, 16) as ISODateTimeString;

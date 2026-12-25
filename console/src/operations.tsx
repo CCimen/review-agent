@@ -19,6 +19,7 @@ import {
 } from "@astryxdesign/core/Table";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Heading, Text } from "@astryxdesign/core/Text";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -36,7 +37,9 @@ import { useScope } from "./scope";
 import {
   Copy,
   Empty,
+  ExternalLink,
   Freshness,
+  useBuildInfo,
   Section,
   Stat,
   number,
@@ -413,6 +416,100 @@ function Events({ workerId, clear }: { workerId: string; clear: () => void }) {
   );
 }
 
+function UpgradeCheck() {
+  const build = useBuildInfo();
+  const [target, setTarget] = useState("");
+  const expected = target.trim().toLowerCase();
+  const valid = /^[0-9a-f]{40}$/.test(expected);
+  const revision = build.data?.revision;
+  return (
+    <Collapsible trigger="Version and upgrades" defaultIsOpen={false}>
+      <VStack paddingBlock={4}>
+        <Grid columns={{ minWidth: 380, max: 2, repeat: "fit" }} gap={6}>
+          <VStack gap={3}>
+            <Heading level={2}>Prepare an upgrade</Heading>
+            <Text as="p">
+              Choose an upstream release and check that its image workflow
+              succeeded. If you run a fork, use its releases and instructions.
+            </Text>
+            <HStack gap={4} wrap="wrap">
+              <ExternalLink href="https://github.com/CCimen/review-agent/releases/latest">
+                Latest stable release
+              </ExternalLink>
+              <ExternalLink href="https://github.com/CCimen/review-agent/releases">
+                All releases
+              </ExternalLink>
+            </HStack>
+            <Text as="p">
+              Open the guide before stopping services. Back up the database,
+              drain jobs and deploy both images from the same release through
+              your deployment platform.
+            </Text>
+            <ExternalLink href="https://ccimen.github.io/review-agent/docs/deployment#upgrade-and-roll-back-production">
+              Upgrade and rollback guide
+            </ExternalLink>
+          </VStack>
+          <VStack gap={3}>
+            <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
+              <Heading level={2}>Verify the console</Heading>
+              <Button
+                label="Refresh version"
+                variant="secondary"
+                isLoading={build.isFetching}
+                onClick={() => void build.refetch()}
+              />
+            </HStack>
+            <VStack gap={1} role="status">
+              {build.fetchStatus === "paused" ? (
+                <Text>Refresh paused. Check your connection and return to this tab.</Text>
+              ) : build.isError ? (
+                <Text>Version unavailable. Refresh to try again.</Text>
+              ) : build.data ? (
+                <>
+                  <Text weight="semibold" wordBreak="break-word">
+                    {build.data.version === "development"
+                      ? "Development build"
+                      : build.data.version}
+                  </Text>
+                  {revision ? (
+                    <Copy key={revision} label="console revision" value={revision}>
+                      <Text type="code" wordBreak="break-all" maxLines={3}>{revision}</Text>
+                    </Copy>
+                  ) : (
+                    <Text>This build does not report a source revision.</Text>
+                  )}
+                </>
+              ) : (
+                <Text>Loading version…</Text>
+              )}
+              <Text color="secondary">Worker versions are not verified here.</Text>
+            </VStack>
+            <TextInput
+              label="Compare release revision"
+              description="Reload open tabs after upgrading. Refresh the version and paste the contents of SOURCE-SHA.txt from your release."
+              autoComplete="off"
+              value={target}
+              onChange={setTarget}
+              status={expected && !valid
+                ? { type: "error", message: "Enter the full 40-character hexadecimal revision." }
+                : undefined}
+            />
+            <Text role="status">
+              {valid && build.fetchStatus === "idle" && (
+                build.isError || !revision
+                  ? "Comparison unavailable without an admin API revision."
+                  : expected === revision
+                    ? "The displayed admin API revision matches this release."
+                    : "The displayed admin API revision differs from this release."
+              )}
+            </Text>
+          </VStack>
+        </Grid>
+      </VStack>
+    </Collapsible>
+  );
+}
+
 export function OperationsPage() {
   const { current } = useScope();
   const [workerId, setWorkerId] = useState("");
@@ -447,6 +544,7 @@ export function OperationsPage() {
           </Text>
         </VStack>
       </HStack>
+      <UpgradeCheck />
       <Freshness query={query} />
       {data && (
         <>

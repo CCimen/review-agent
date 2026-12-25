@@ -157,6 +157,10 @@ async function verify(browser, width) {
       "/api/teams/1/repositories": { items: [], next_after_id: null },
       "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
       "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
+      "/api/operations": { queues: [], workers: [] }, "/api/operations/events": { items: [], next_cursor: null },
+      "/api/providers/runtime": { capability: { configured: false } },
+      "/api/providers": { capability: { configured: false }, items: [] },
+      "/api/access/connection": { status: "connected", issues: [] },
     };
     return route.fulfill({ json: data[api] || {} });
   });
@@ -174,6 +178,30 @@ async function verify(browser, width) {
     }
     await option.waitFor({ state: "hidden" });
   }
+
+  // An upgrade can replace the admin service while the tab stays open.
+  const source = "b".repeat(40);
+  const served = revision => route => route.fulfill({ json: { version: "v1.0.0", revision } });
+  await page.route("**/api/version", served("a".repeat(40)), { times: 1 });
+  await page.goto("/operations");
+  await click(btn("Version and upgrades"));
+  await page.getByRole("textbox", { name: "Compare release revision" }).fill(source);
+  await page.getByText(/differs from this release/).waitFor();
+  await page.route("**/api/version", served(source), { times: 1 });
+  await click(btn("Refresh version"));
+  const match = page.getByText(/matches this release/);
+  await match.waitFor();
+  await page.context().setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  await click(btn("Refresh version"));
+  await page.getByText(/Refresh paused/).waitFor();
+  assert.equal(await match.count(), 0);
+  await page.context().setOffline(false);
+  await page.getByText(/does not report a source revision/).waitFor();
+  await page.route("**/api/version", route => route.fulfill({ status: 503, json: {} }), { times: 2 });
+  await click(btn("Refresh version"));
+  await page.getByText(/Version unavailable\. Refresh/).waitFor();
+  assert.equal(await match.count(), 0);
 
   const pause = btn("Pause connection");
   await page.goto("/model-connections/1?team_id=1");

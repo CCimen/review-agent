@@ -383,7 +383,9 @@ async function verify(browser, width) {
   await page.getByText(/Could not load installations/).waitFor();
   const disable = btn("Disable reviews");
   await click(disable);
-  assert(await disable.nth(1).isEnabled());
+  // Installation and repository refreshes finish independently.
+  const confirmDisable = disable.nth(1).and(page.locator(":enabled"));
+  await confirmDisable.waitFor();
   await click(disable.first());
   await click(btn("Retry"));
   await btn("Retry").waitFor({ state: "hidden" });
@@ -395,7 +397,7 @@ async function verify(browser, width) {
     await disableRefresh.promise;
     await route.fallback();
   }, { times: 1 });
-  await click(disable.nth(1));
+  await click(confirmDisable);
   await stalled;
   if (touch) {
     await btn("Saving…").waitFor();
@@ -411,7 +413,7 @@ async function verify(browser, width) {
   await click(disable);
   assert(await disable.nth(1).isDisabled());
   disableRefresh.resolve();
-  await click(disable.nth(1).and(page.locator(":enabled")));
+  await click(confirmDisable);
   await btn("Enable reviews").waitFor();
   assert(await btn("Refresh repositories").isEnabled());
   assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "a".repeat(64) }]);

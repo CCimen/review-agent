@@ -94,15 +94,12 @@ const render = (markdown) =>
     }),
   );
 
+const testClient = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+
 const renderConsolePage = (component, cache, entry = "/", role = "owner") => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
-  for (const [key, value] of cache)
-    client.setQueryData(
-      key[0] === "quality" ? scopedKey(key, "owner") : key,
-      value,
-    );
+  const client = testClient();
+  for (const [key, value] of cache) client.setQueryData(key, value);
   const html = renderRoute(client, component, entry, role);
   client.clear();
   return html;
@@ -704,7 +701,7 @@ test("quality shows feedback denominators and an empty report state without impl
     createElement(QualityPage, { current: { role: "viewer" } }),
     [
       [
-        ["quality", "report", "days=30&purpose=code"],
+        scopedKey(["quality", "report", "days=30&purpose=code"], "owner"),
         {
           published_findings: 12,
           false_positive_signals: { count: 0, denominator: 12 },
@@ -716,7 +713,7 @@ test("quality shows feedback denominators and an empty report state without impl
         },
       ],
       [
-        ["quality", "feedback", "limit=50&offset=0&purpose=code"],
+        scopedKey(["quality", "feedback", "limit=50&offset=0&purpose=code"], "owner"),
         { items: [], total: 0, pending: 0, next_offset: null, offset: 0 },
       ],
     ],
@@ -867,9 +864,7 @@ const renderReader = async (client, role = "viewer", revision = 0, entry = reade
 };
 
 test("a paused connection takes priority over quota and retry times", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
+  const client = testClient();
   const queued = {
     ...request,
     state: "queued",
@@ -954,9 +949,7 @@ test("review progress distinguishes delayed delivery, expired leases and actual 
     [{ state: "publishing", phase: "publishing", next_attempt_at: "2026-09-10T12:00:00Z", publication_failure_code: "github_rate_limited" }, /Publication retry scheduled/],
     [{ state: "stalled", phase: "reviewing" }, /Worker lease expired/],
   ]) {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
+    const client = testClient();
     const item = { ...request, posted_at: null, completed_at: null, ...changes };
     client.setQueryData(scopedKey(["review", "24", null]), {
       ...review, item, markdown: null, requests: [item],
@@ -976,9 +969,7 @@ test("review progress distinguishes delayed delivery, expired leases and actual 
 });
 
 test("superseded requests distinguish a later request of the same purpose from a changed PR alone", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
+  const client = testClient();
   const item = {
     ...request, state: "superseded", posted_at: null,
     failure_code: "snapshot_superseded", is_latest: false,
@@ -1029,9 +1020,7 @@ test("superseded requests distinguish a later request of the same purpose from a
 });
 
 test("review destination leads with publication and coverage, preserves filters and exposes diagnostics separately", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
+  const client = testClient();
   client.setQueryData(scopedKey(["review", "24", null]), review);
   const html = await renderReader(client);
   assert.match(
@@ -1064,9 +1053,7 @@ test("review destination leads with publication and coverage, preserves filters 
 });
 
 test("a request removed by retention does not continue displaying its cached publication", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
+  const client = testClient();
   const queryKey = scopedKey(["review", "24", null]);
   client.setQueryData(queryKey, review);
   await assert.rejects(
@@ -1084,9 +1071,7 @@ test("a request removed by retention does not continue displaying its cached pub
 });
 
 test("queued reviews expose contextual admin actions without premature coverage or duplicate waiting content", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
+  const client = testClient();
   const queued = {
     ...request,
     state: "queued",
@@ -1161,30 +1146,11 @@ test("queued reviews expose contextual admin actions without premature coverage 
 });
 
 test("user management has Settings navigation and retains account totals and creation", () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
-  client.setQueryData(["users", 0], {
-    items: [],
-    total: 12,
-    admin_count: 3,
-    disabled_count: 2,
-    has_more: false,
-  });
-  const html = renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(
-        MemoryRouter,
-        { initialEntries: ["/users"] },
-        createElement(
-          ScopeProvider,
-          { current: account() },
-          createElement(Users, { current: account() }),
-        ),
-      ),
-    ),
+  const users = { items: [], total: 12, admin_count: 3, disabled_count: 2, has_more: false };
+  const html = renderConsolePage(
+    createElement(Users, { current: account() }),
+    [[["users", 0], users]],
+    "/users",
   );
   assert.match(html, /aria-label="Settings views"/);
   assert.match(html, /href="\/settings"/);
@@ -1196,7 +1162,6 @@ test("user management has Settings navigation and retains account totals and cre
   assert.match(html, /Accounts/);
   assert.match(html, />12</);
   assert.doesNotMatch(html, /Neither role changes reviews or jobs/);
-  client.clear();
 });
 
 test("navigation keeps team and reporting period while leaving page filters local", () => {
@@ -1272,9 +1237,7 @@ test("daily statistics label UTC publication days and exclude the ending midnigh
 });
 
 test("a membership revision cannot reuse the previous scope's cached review", async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
+  const client = testClient();
   client.setQueryData(scopedKey(["review", "24", null]), review);
   const before = await renderReader(client);
   assert.match(before, /F1: Handle cancellation/);
@@ -1286,32 +1249,13 @@ test("a membership revision cannot reuse the previous scope's cached review", as
 test("members with one team need no selector; multiple teams and platform admins can switch", async () => {
   const { ScopeSelector } = await server.ssrLoadModule("/src/scope.tsx");
   const renderSelector = (role, teams) => {
-    const current = account(role);
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-    });
-    client.setQueryData(["teams", "selector", `test-account:${role}:0`], {
-      total: teams.length,
-      items: teams,
-      next_after_id: null,
-    });
-    const html = renderToStaticMarkup(
-      createElement(
-        QueryClientProvider,
-        { client },
-        createElement(
-          MemoryRouter,
-          { initialEntries: ["/teams"] },
-          createElement(
-            ScopeProvider,
-            { current },
-            createElement(ScopeSelector),
-          ),
-        ),
-      ),
+    const page = { total: teams.length, items: teams, next_after_id: null };
+    return renderConsolePage(
+      createElement(ScopeSelector),
+      [[["teams", "selector", `test-account:${role}:0`], page]],
+      "/teams",
+      role,
     );
-    client.clear();
-    return html;
   };
   const teams = [
     { id: 10, name: "Payments", repository_count: 3, role: "viewer" },
@@ -1824,7 +1768,7 @@ test("documentation policies distinguish deployment stop, inheritance, overrides
 });
 
 test("documentation reader distinguishes incomplete assessment and links the recorded GitHub Check", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  const client = testClient();
   const item = { ...request, purpose: "documentation", findings_count: 0 };
   client.setQueryData(scopedKey(["review", "24", null]), {
     ...review, item, requests: [item], markdown: "Documentation review could not cover every selected claim.",

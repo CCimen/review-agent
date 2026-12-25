@@ -433,6 +433,14 @@ export function Login() {
   );
 }
 
+function roleOptions(current: Account["role"], existing?: Account["role"]) {
+  return Object.entries(roleLabels)
+    .filter(([value]) =>
+      current === "owner" || value === "member" || value === "viewer" || value === existing
+    )
+    .map(([value, label]) => ({ value, label }));
+}
+
 export function Users({ current }: { current: Account }) {
   const client = useQueryClient();
   const [offset, setOffset] = useState(0);
@@ -586,21 +594,7 @@ export function Users({ current }: { current: Account }) {
               </VStack>
               <Selector
                 label={"Role"}
-                options={[
-                  Object.entries(roleLabels)
-                    .filter(
-                      ([value]) =>
-                        current.role === "owner" ||
-                        value === "member" ||
-                        value === "viewer",
-                    )
-                    .map(([value, label]) => ({
-                      value: value,
-                      label: label,
-                    })),
-                ]
-                  .flat()
-                  .filter((option) => option != null)}
+                options={roleOptions(current.role)}
                 value={role}
                 onChange={(value) => setRole(value as Account["role"])}
                 isDisabled={create.isPending}
@@ -842,29 +836,10 @@ function UserRow({
               >
                 <Selector
                   label={"Role"}
-                  options={[
-                    Object.entries(roleLabels)
-                      .filter(
-                        ([value]) =>
-                          current.role === "owner" ||
-                          value === "member" ||
-                          value === "viewer" ||
-                          value === account.role,
-                      )
-                      .map(([value, label]) => ({
-                        value: value,
-                        label: label,
-                      })),
-                  ]
-                    .flat()
-                    .filter((option) => option != null)}
+                  options={roleOptions(current.role, account.role)}
                   value={role}
                   onChange={(value) => setRole(value as Account["role"])}
-                  isDisabled={
-                    mutation.isPending ||
-                    protectedAccount ||
-                    mutation.isPending
-                  }
+                  isDisabled={protectedAccount || mutation.isPending}
                 />
                 <Selector
                   label={"Access"}
@@ -874,11 +849,7 @@ function UserRow({
                   ]}
                   value={String(active)}
                   onChange={(value) => setActive(value === "true")}
-                  isDisabled={
-                    mutation.isPending ||
-                    protectedAccount ||
-                    mutation.isPending
-                  }
+                  isDisabled={protectedAccount || mutation.isPending}
                 />
 
                 <TextInput

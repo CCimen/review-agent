@@ -602,38 +602,14 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                 />
                 <Selector
                   label={"Selected request"}
-                  options={[
-                    !data.requests.some((request) => request.id === item.id)
-                      ? {
-                          value: String(item.id),
-                          label:
-                            "#" +
-                            String(item.id) +
-                            " · " +
-                            reviewPurposeLabel(item.purpose) +
-                            " · " +
-                            time(item.started_at) +
-                            " · " +
-                            " " +
-                            reviewStateLabel(item),
-                        }
-                      : null,
-                    data.requests.map((request) => ({
-                      value: String(request.id),
-                      label:
-                        "#" +
-                        String(request.id) +
-                        " · " +
-                        reviewPurposeLabel(request.purpose) +
-                        " · " +
-                        time(request.started_at) +
-                        " · " +
-                        " " +
-                        reviewStateLabel(request),
-                    })),
-                  ]
-                    .flat()
-                    .filter((option) => option != null)}
+                  options={(
+                    data.requests.some((request) => request.id === item.id)
+                      ? data.requests
+                      : [item, ...data.requests]
+                  ).map((request) => ({
+                    value: String(request.id),
+                    label: `#${request.id} · ${reviewPurposeLabel(request.purpose)} · ${time(request.started_at)} ·  ${reviewStateLabel(request)}`,
+                  }))}
                   value={String(item.id)}
                   onChange={(value) => navigate(selectedURL(Number(value)))}
                 />

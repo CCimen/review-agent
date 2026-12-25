@@ -1407,15 +1407,10 @@ function TeamRepositories({
                   isDisabled={transferring}
                   options={[
                     { value: "", label: "Choose a team" },
-                    destinations.data?.items
+                    ...(destinations.data?.items ?? [])
                       .filter((item) => item.id !== team.id)
-                      .map((item) => ({
-                        value: String(item.id),
-                        label: item.name,
-                      })),
-                  ]
-                    .flat()
-                    .filter((option) => option != null)}
+                      .map((item) => ({ value: String(item.id), label: item.name })),
+                  ]}
                   value={destination}
                   onChange={(value) => setDestination(value)}
                 />

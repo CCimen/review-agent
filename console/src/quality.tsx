@@ -184,22 +184,13 @@ function FeedbackRow({
                     <Selector
                       label={"Owner"}
                       options={[
-                        (
-                          [
-                            "source_tool",
-                            "coverage",
-                            "review_rule",
-                            "profile",
-                            "repository_decision",
-                            "documentation",
-                          ] as const
-                        ).map((value) => ({
-                          value: String(value),
-                          label: value.replaceAll("_", " "),
-                        })),
-                      ]
-                        .flat()
-                        .filter((option) => option != null)}
+                        "source_tool",
+                        "coverage",
+                        "review_rule",
+                        "profile",
+                        "repository_decision",
+                        "documentation",
+                      ].map((value) => ({ value, label: value.replaceAll("_", " ") }))}
                       value={owner}
                       onChange={(value) => setOwner(value as typeof owner)}
                     />

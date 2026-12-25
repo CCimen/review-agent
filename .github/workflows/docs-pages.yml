@@ -11,6 +11,8 @@ on:
       - 'examples/comments/**'
       - 'install/**'
       - 'scripts/check_docs.py'
+      - 'scripts/qualified_release.py'
+      - 'scripts/validate_release_tag.py'
       - 'scripts/generate_llms_docs.py'
       - 'scripts/sync_install_skill.py'
       - 'skills/install-review-agent/**'
@@ -76,18 +78,7 @@ jobs:
           test -n "$release_tag"
           gh release view "$release_tag" --json assets --jq '.assets[].name' \
             | grep -Fx 'IMAGE-DIGESTS.txt'
-          # The newest release run for the tag must have succeeded, including
-          # its version-tag promotion job, for the commit the tag names now.
-          release_sha="$(gh api "repos/${GH_REPO}/commits/${release_tag}" --jq .sha)"
-          release_run="$(gh api --method GET \
-            "repos/${GH_REPO}/actions/workflows/release-image.yml/runs" \
-            -f event=release -f branch="$release_tag" -f per_page=1 \
-            --jq '.workflow_runs[0] | "\(.id) \(.head_sha) \(.status) \(.conclusion)"')"
-          read -r run_id run_state <<<"$release_run"
-          test "$run_state" = "$release_sha completed success"
-          promotion="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/jobs" \
-            --jq '[.jobs[] | select(.name == "Publish qualified version tags") | .conclusion] | join(" ")')"
-          test "$promotion" = success
+          python3 scripts/qualified_release.py "$release_tag"
 
       - name: Type-check the site
         run: npm --prefix website run typecheck
@@ -97,6 +88,18 @@ jobs:
 
       - name: Verify published routes
         run: python3 scripts/check_docs.py --build-dir website/build
+
+      # A stable release may still be publishing while the docs describe an RC.
+      # Never substitute the docs tag or publish a partial snapshot.
+      - name: Publish stable update information
+        if: github.repository == 'CCimen/review-agent'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/qualified_release.py --stable > "$RUNNER_TEMP/stable.json"
+          mv "$RUNNER_TEMP/stable.json" website/build/stable.json
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b

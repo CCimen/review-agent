@@ -16,9 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.cli import github_app_worker as app_worker  # noqa: E402
-from review_agent.github.app_processor import WebhookDeliveryProcessor  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
+from review_agent.cli import github_app_worker as app_worker
+from review_agent.github.app_processor import WebhookDeliveryProcessor
+from review_agent.postgres.runtime import PostgreSQLRuntime
 
 
 class _Runtime:

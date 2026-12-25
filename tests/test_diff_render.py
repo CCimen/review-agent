@@ -7,7 +7,7 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import diff as domain_diff  # noqa: E402
+from review_agent.domain import diff as domain_diff
 
 
 def _cf(**over: object) -> dict[str, object]:

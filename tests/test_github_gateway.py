@@ -25,13 +25,13 @@ from unittest.mock import Mock, call, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.domain.review import ReviewPurpose  # noqa: E402
-from review_agent.github import gateway as gateway_module  # noqa: E402
-from review_agent.github import (  # noqa: E402
+from review_agent.domain.review import ReviewPurpose
+from review_agent.github import gateway as gateway_module
+from review_agent.github import (
     publication as publication_module,
     publication_gateway as publication_gateway_module,
 )
-from review_agent.github.gateway import (  # noqa: E402
+from review_agent.github.gateway import (
     FeedbackAcknowledgementRequest,
     GitHubGatewayProtocolError,
     GitHubGatewayRejected,
@@ -40,22 +40,22 @@ from review_agent.github.gateway import (  # noqa: E402
     ReviewGitHubGateway,
     ReviewSourceRequest,
 )
-from review_agent.github.gateway_client import (  # noqa: E402
+from review_agent.github.gateway_client import (
     AuthorizedPublicationGateway,
     ReviewGitHubGatewayClient,
     _error_details,
 )
-from review_agent.github.publication import (  # noqa: E402
+from review_agent.github.publication import (
     GitHubPublicationAuthorityLost,
     GitHubPublicationError,
     GitHubIssueCommentGateway,
     IssueComment,
 )
-from review_agent.github.publication_gateway import (  # noqa: E402
+from review_agent.github.publication_gateway import (
     PublicationGatewayRequest,
     ReviewPublicationGateway,
 )
-from review_agent.github.source import (  # noqa: E402
+from review_agent.github.source import (
     GitHubSourceError,
     ReviewComparison,
     ReviewFilePatch,
@@ -63,17 +63,17 @@ from review_agent.github.source import (  # noqa: E402
     read_review_comparison,
     read_review_pull,
 )
-from review_agent.postgres.review_runs import ReviewRunScope  # noqa: E402
-from review_agent.code_graph.contract import (  # noqa: E402
+from review_agent.postgres.review_runs import ReviewRunScope
+from review_agent.code_graph.contract import (
     GraphIdentity,
     GraphPolicy,
 )
-from review_agent.github.client import (  # noqa: E402
+from review_agent.github.client import (
     GitHubReadClient,
     GitHubReadError,
     PullSnapshot,
 )
-from review_agent.https import SameOriginHttpsRedirectHandler  # noqa: E402
+from review_agent.https import SameOriginHttpsRedirectHandler
 
 
 class _Response:

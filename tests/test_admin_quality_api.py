@@ -16,19 +16,19 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.review import decisions as review_decisions  # noqa: E402
-from review_agent.postgres.team_access import AccessRequest  # noqa: E402
-from review_agent.console.api.quality import create_router  # noqa: E402
-from review_agent.domain.finding import (  # noqa: E402
+from review_agent.review import decisions as review_decisions
+from review_agent.postgres.team_access import AccessRequest
+from review_agent.console.api.quality import create_router
+from review_agent.domain.finding import (
     DecisionKind,
     FindingDecisionId,
     FindingOccurrenceId,
 )
-from review_agent.postgres import quality_feedback  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from tests import test_postgres_reporting_cli  # noqa: E402
+from review_agent.postgres import quality_feedback
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.postgres.migrations import runner
+from review_agent.settings import PostgresDatabaseUrl
+from tests import test_postgres_reporting_cli
 
 
 ADMIN_ID = UUID("11111111-1111-1111-1111-111111111111")

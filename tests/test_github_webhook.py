@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.github import webhook as github_webhook  # noqa: E402
+from review_agent.github import webhook as github_webhook
 
 
 class GitHubWebhookTests(unittest.TestCase):

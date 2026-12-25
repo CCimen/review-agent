@@ -12,16 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import repository_decision_context  # noqa: E402
-from review_agent.domain import repository_decisions as decision_domain  # noqa: E402
-from review_agent.postgres import repository_decisions  # noqa: E402
-from review_agent.postgres.review_runs import ReviewRunId  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.review import (  # noqa: E402
+from review_agent.domain import repository_decision_context
+from review_agent.domain import repository_decisions as decision_domain
+from review_agent.postgres import repository_decisions
+from review_agent.postgres.review_runs import ReviewRunId
+from review_agent.settings import PostgresDatabaseUrl
+from review_agent.postgres.migrations import runner
+from review_agent.review import (
     runs as review_runs,
 )
-from tests import support  # noqa: E402
+from tests import support
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

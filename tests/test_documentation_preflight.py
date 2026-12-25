@@ -7,13 +7,13 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from review_agent.documentation.preflight import (  # noqa: E402
+from review_agent.documentation.preflight import (
     deterministic_outcome,
     policy_scope,
 )
-from review_agent.domain.documentation_scope import ChangedPath  # noqa: E402
-from review_agent.domain.documentation_review import DocumentationOutcome  # noqa: E402
-from review_agent.github.source import ReviewPolicySource  # noqa: E402
+from review_agent.domain.documentation_scope import ChangedPath
+from review_agent.domain.documentation_review import DocumentationOutcome
+from review_agent.github.source import ReviewPolicySource
 
 
 POLICY = '''version = 1

@@ -8,8 +8,8 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain import repository_decisions  # noqa: E402
-from review_agent.domain import repository_paths  # noqa: E402
+from review_agent.domain import repository_decisions
+from review_agent.domain import repository_paths
 
 
 class RepositoryDecisionContractTests(unittest.TestCase):

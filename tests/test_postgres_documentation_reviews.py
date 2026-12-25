@@ -11,31 +11,31 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.review import (  # noqa: E402
+from review_agent.review import (
     runs as review_runs,
 )
-from review_agent.domain.documentation_scope import (  # noqa: E402
+from review_agent.domain.documentation_scope import (
     ChangedPath,
     DocumentationScope,
     ScopeExclusion,
     SelectedArea,
 )
-from review_agent.domain.documentation_review import (  # noqa: E402
+from review_agent.domain.documentation_review import (
     DocumentationOutcome,
     DocumentationReviewError,
     EvidenceRead,
     EvidenceRole,
     decode_scope,
 )
-from review_agent.domain.review import ReviewPurpose, ReviewRunId  # noqa: E402
-from review_agent.postgres import (  # noqa: E402
+from review_agent.domain.review import ReviewPurpose, ReviewRunId
+from review_agent.postgres import (
     documentation_reviews,
     review_runs as postgres_review_runs,
 )
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from tests import support  # noqa: E402
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.postgres.migrations import runner
+from review_agent.settings import PostgresDatabaseUrl
+from tests import support
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 BASE, COMPARISON, HEAD = "b" * 40, "c" * 40, "a" * 40

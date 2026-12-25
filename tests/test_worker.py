@@ -22,25 +22,25 @@ from unittest.mock import Mock, patch
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.review import (  # noqa: E402
+from review_agent.review import (
     contract as review_contract,
     runs as review_runs,
 )
-from review_agent.https import SameOriginHttpsRedirectHandler  # noqa: E402
-from review_agent.domain.review import ReviewRunId  # noqa: E402
-from review_agent.postgres import jobs  # noqa: E402
-from review_agent.postgres.telemetry import TokenUsage  # noqa: E402
-from review_agent.postgres.runtime import (  # noqa: E402
+from review_agent.https import SameOriginHttpsRedirectHandler
+from review_agent.domain.review import ReviewRunId
+from review_agent.postgres import jobs
+from review_agent.postgres.telemetry import TokenUsage
+from review_agent.postgres.runtime import (
     PostgreSQLRuntime,
     PostgreSQLUnavailable,
 )
-from review_agent.hermes.chat import (  # noqa: E402
+from review_agent.hermes.chat import (
     HermesChatClient,
     HermesChatSettings,
     parse_usage,
 )
-from review_agent.review.turn import ClaimedReview, ReviewTurnError  # noqa: E402
-from review_agent.cli.worker import (  # noqa: E402
+from review_agent.review.turn import ClaimedReview, ReviewTurnError
+from review_agent.cli.worker import (
     ReviewWorker,
     WorkerConfigurationError,
     WorkerPolicy,

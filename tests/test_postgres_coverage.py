@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent import capacity  # noqa: E402
-from review_agent.domain.review import (  # noqa: E402
+from review_agent import capacity
+from review_agent.domain.review import (
     CoverageState,
     DiffPage,
     DiffState,
@@ -42,24 +42,24 @@ from review_agent.domain.review import (  # noqa: E402
 from review_agent.github.client import GitHubReadError
 from review_agent.github.gateway import GitHubGatewayRejected
 from review_agent.github.source import ReviewSourceBytes, read_review_file_page
-from review_agent.postgres import coverage as postgres_coverage  # noqa: E402
-from review_agent.postgres import jobs  # noqa: E402
-from review_agent.postgres import parts as postgres_parts  # noqa: E402
-from review_agent.postgres import review_runs as postgres_review_runs  # noqa: E402
-from review_agent.postgres.runtime import PostgreSQLRuntime  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.tools import (  # noqa: E402
+from review_agent.postgres import coverage as postgres_coverage
+from review_agent.postgres import jobs
+from review_agent.postgres import parts as postgres_parts
+from review_agent.postgres import review_runs as postgres_review_runs
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.postgres.migrations import runner
+from review_agent.tools import (
     deliver as deliver_tool,
     findings as finding_tools,
     source as source_tools,
 )
-from review_agent.review import (  # noqa: E402
+from review_agent.review import (
     runs as review_runs,
     tool_runtime as review_tool_runtime,
 )
-from review_agent.domain.diff import prepare_rendered_diff  # noqa: E402
-from review_agent.settings import PostgresDatabaseUrl  # noqa: E402
-from tests import support  # noqa: E402
+from review_agent.domain.diff import prepare_rendered_diff
+from review_agent.settings import PostgresDatabaseUrl
+from tests import support
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

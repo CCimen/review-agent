@@ -10,9 +10,9 @@ from unittest.mock import Mock
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.github import changed_files  # noqa: E402
-from review_agent.tools import source as source_tools  # noqa: E402
-from review_agent.github.source import ReviewSourceBytes  # noqa: E402
+from review_agent.github import changed_files
+from review_agent.tools import source as source_tools
+from review_agent.github.source import ReviewSourceBytes
 
 
 def _files(n: int, *, with_patch: bool = True):

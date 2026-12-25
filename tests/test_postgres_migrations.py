@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = ROOT / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent.domain.review import ReviewPurpose, ReviewStatus  # noqa: E402
-from review_agent.postgres import github_app, review_runs  # noqa: E402
-from review_agent.postgres.migrations import runner  # noqa: E402
-from review_agent.review import runs  # noqa: E402
+from review_agent.domain.review import ReviewPurpose, ReviewStatus
+from review_agent.postgres import github_app, review_runs
+from review_agent.postgres.migrations import runner
+from review_agent.review import runs
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")

@@ -20,16 +20,16 @@ from psycopg.errors import LockNotAvailable
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-import review_agent  # noqa: E402
-from review_agent import capacity  # noqa: E402
-from review_agent.review import (  # noqa: E402
+import review_agent
+from review_agent import capacity
+from review_agent.review import (
     contract as review_contract,
     diff_cache,
     runs as review_runs,
     source_initialization as review_source_initialization,
     tool_runtime as review_tool_runtime,
 )
-from review_agent.tools import (  # noqa: E402
+from review_agent.tools import (
     deliver as deliver_tool,
     documentation as documentation_tools,
     findings as finding_tools,
@@ -37,30 +37,30 @@ from review_agent.tools import (  # noqa: E402
     schemas,
     source as source_tools,
 )
-from review_agent.hermes import window as hermes_window  # noqa: E402
-from review_agent.domain import (  # noqa: E402
+from review_agent.hermes import window as hermes_window
+from review_agent.domain import (
     repository_decision_context,
     repository_guidance_context,
 )
-from review_agent.domain.repository_decisions import RepositoryDecision  # noqa: E402
-from review_agent.domain.documentation_review import PreviousDocumentationFinding  # noqa: E402
-from review_agent.domain.review import (  # noqa: E402
+from review_agent.domain.repository_decisions import RepositoryDecision
+from review_agent.domain.documentation_review import PreviousDocumentationFinding
+from review_agent.domain.review import (
     DiffState,
     ReviewPurpose,
     classify_review_mode,
     resolve_review_subject,
 )
-from review_agent.github.source import ReviewFilePage, ReviewSourceBytes  # noqa: E402
-from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable  # noqa: E402
-from review_agent.postgres.coverage import (  # noqa: E402
+from review_agent.github.source import ReviewFilePage, ReviewSourceBytes
+from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
+from review_agent.postgres.coverage import (
     FileIndexSummary,
     RunFile,
     RunFileLookup,
     RunFilePage,
 )
-from review_agent.domain.review import ReviewRunId  # noqa: E402
-from review_agent.domain.model_execution import ModelWindow  # noqa: E402
-from review_agent.code_graph.contract import GraphError  # noqa: E402
+from review_agent.domain.review import ReviewRunId
+from review_agent.domain.model_execution import ModelWindow
+from review_agent.code_graph.contract import GraphError
 
 TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
     profile="default-standard",

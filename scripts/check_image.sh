@@ -97,7 +97,7 @@ do
 done
 
 docker run --rm \
-    --entrypoint /usr/local/bin/review-agent-hermes-contract \
+    --network none --entrypoint /usr/local/bin/review-agent-hermes-contract \
     "$image"
 
 for check in test_hermes_auxiliary.py test_hermes_account_usage.py test_hermes_model_window.py

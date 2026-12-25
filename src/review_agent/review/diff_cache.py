@@ -18,6 +18,7 @@ import sys
 from threading import Lock
 import time
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from ..github.changed_files import IndexState, PageHint
 from ..domain.diff import PreparedDiff
@@ -72,6 +73,14 @@ class _GitFill:
     replacement: _GitFill | None = None
 
 
+class RestFill:
+    """One attempt's concurrent readers can share even an uncached result."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.snapshot: DiffSnapshot | None = None
+
+
 class ReviewDiffCache:
     """An LRU with limits on retained Python storage and snapshot count."""
 
@@ -88,7 +97,13 @@ class ReviewDiffCache:
         self._evicted: deque[int] = deque(maxlen=max_entries)
         self._pending: dict[DiffSnapshotKey, _GitFill] = {}
         self._bytes = 0
+        self._rest_fills: WeakValueDictionary[DiffSnapshotKey, RestFill] = WeakValueDictionary()
         self._lock = Lock()
+
+    def rest_fill(self, key: DiffSnapshotKey) -> RestFill:
+        # Only active callers keep the handoff alive, even on failure.
+        with self._lock:
+            return self._rest_fills.setdefault(key, RestFill())
 
     def release_lease(self, job_id: int, lease_generation: int) -> None:
         """Drop only one finished execution's private reads, keeping shared Git blocks."""

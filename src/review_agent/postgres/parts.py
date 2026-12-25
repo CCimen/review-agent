@@ -63,6 +63,19 @@ def assign(
         )
 
 
+def assigned_paths(
+    connection: psycopg.Connection[TupleRow], *, run_id: ReviewRunId, part: int
+) -> tuple[str, ...]:
+    """The complete assignment, including files a previous attempt may have read."""
+    _require_transaction(connection)
+    rows = connection.execute(
+        "SELECT path FROM review_agent.review_run_files "
+        "WHERE review_run_id = %s AND part = %s AND is_changed_path",
+        (run_id, part),
+    ).fetchall()
+    return tuple(str(row[0]) for row in rows)
+
+
 def owned_paths(
     connection: psycopg.Connection[TupleRow],
     *,

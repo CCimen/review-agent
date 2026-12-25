@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from review_agent.postgres import coverage
+from review_agent.postgres import coverage, parts
 from review_agent.review import diff_cache  # noqa: E402
 from review_agent.tools import source as tools  # noqa: E402
 from review_agent.github.gateway import (  # noqa: E402
@@ -261,11 +261,14 @@ class ReviewDiffReuseTests(unittest.TestCase):
             return result["diff"]
 
         self.client.get_changed_files_page.side_effect = page
-        with patch.object(coverage, "registered_inventory", return_value=inventory):
+        with (
+            patch.object(coverage, "registered_inventory", return_value=inventory),
+            patch.object(parts, "assigned_paths", return_value=("src/099.go", "src/126.go")),
+        ):
             read(1, ["src/001.go"])
             self.assertEqual(pages, [1, 2, 3])
             pages.clear()
-            read(2, ["src/099.go", "src/100.go"])
+            read(2, ["src/099.go"])
             read(2, ["src/126.go"])
             self.assertEqual(pages, [1, 2])
             pages.clear()
@@ -276,11 +279,66 @@ class ReviewDiffReuseTests(unittest.TestCase):
             # Same names, status, counts and head blobs, different patch.
             files[124]["patch"] = "@@ -1 +1 @@\n-y\n+124"
             self.assertIn("-y\n+124", read(3, ["src/124.go"]))
-            self.assertEqual(pages, [2, 1, 2, 3])
+            self.assertEqual(pages, [1, 2, 1, 2, 3])
+            pages.clear()
+            # A complete revalidated pass replaces the stale directory.
+            self.assertIn("-y\n+124", read(4, ["src/124.go"]))
+            self.assertEqual(pages, [1, 2])
             pages.clear()
             diff_cache.snapshots.release_run(91)
-            read(4, ["src/200.go"])
+            read(5, ["src/200.go"])
             self.assertEqual(pages, [1, 2, 3])
+
+    def test_slow_rest_fill_allows_an_independent_read_after_revalidation(self) -> None:
+        self.pull.update(changed_files=101)
+        key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 101)
+        fill = diff_cache.snapshots.rest_fill(key)
+
+        def read():
+            return json.loads(tools.pr_diff.__wrapped__(
+                {"run_id": 91, "paths": ["a.py"]}, review_part=1,
+            ))
+
+        with fill.lock, patch.object(tools.gateway_client, "REQUEST_TIMEOUT_SECONDS", 0):
+            self.assertEqual(read()["paths_returned"], ["a.py"])
+            self.snapshot.side_effect = [self.pull, tools.SourceLeaseLost("lease lost")]
+            self.assertEqual(read(), {"error": "lease lost"})
+            self.assertTrue(fill.lock.locked())
+        self.client.get_changed_files_page.assert_called_once()
+        self.record.assert_called_once()
+
+    def test_concurrent_rest_readers_share_oversized_results_only_while_active(self) -> None:
+        self.pull.update(changed_files=101)
+        files = [dict(self.files[0], filename=f"{i}.py") for i in range(101)]
+        inventory = {item["filename"]: ("added", None) for item in files}
+
+        def page(*, page, per_page, **_kwargs):
+            entries = files[(page - 1) * per_page:page * per_page]
+            return SimpleNamespace(
+                state="ok", truncated=False, headers={}, body=json.dumps(entries).encode(),
+            )
+
+        def read(path):
+            result = json.loads(tools.pr_diff.__wrapped__(
+                {"run_id": 91, "paths": [path]}, review_part=1,
+            ))
+            self.assertEqual(result["paths_returned"], [path])
+
+        self.client.get_changed_files_page.side_effect = page
+        cache = diff_cache.ReviewDiffCache(max_bytes=1)
+        key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 101)
+        with (
+            patch.object(diff_cache, "snapshots", cache),
+            patch.object(coverage, "registered_inventory", return_value=inventory),
+        ):
+            # Hold the same reference that a waiting tool call has acquired.
+            waiting = cache.rest_fill(key)
+            read("0.py")
+            read("100.py")
+            self.assertEqual(self.client.get_changed_files_page.call_count, 2)
+            del waiting
+            read("0.py")
+            self.assertEqual(self.client.get_changed_files_page.call_count, 4)
 
     def test_only_a_verified_git_inventory_can_share_blocks_across_parts(self) -> None:
         self.pull.update(changed_files=3001, additions=0, deletions=0)

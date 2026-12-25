@@ -4,76 +4,33 @@ import hashlib
 import json
 import sys
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Literal, cast
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import create_autospec
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
-from review_agent import capacity  # noqa: E402
-from review_agent.domain import repository_decision_context  # noqa: E402
-from review_agent.repository_context import (  # noqa: E402
+from review_agent import capacity
+from review_agent.domain import repository_decision_context
+from review_agent.repository_context import (
     decisions as repository_decision_loader,
 )
-from review_agent.github.gateway import GitHubGatewayRetryable  # noqa: E402
-from review_agent.github.source import ReviewFilePage  # noqa: E402
-from review_agent.domain import repository_decisions  # noqa: E402
-from review_agent.domain.finding import IntentionalDesignEvidence  # noqa: E402
-from review_agent.domain.review import ReviewRunId  # noqa: E402
+from review_agent.github.gateway import GitHubGatewayRetryable
+from review_agent.github.source import ReviewFilePage
+from review_agent.repository_context.base_files import BaseFileClient
+from review_agent.domain import repository_decisions
+from review_agent.domain.finding import IntentionalDesignEvidence
+from review_agent.domain.review import ReviewRunId
 
 
 BASE_SHA = "a" * 40
 REPOSITORY = "example-org/example-repository"
 
 
-@dataclass(frozen=True, slots=True)
-class _Lease:
-    job_id: int
-    lease_generation: int
-
-
-class _DecisionFileClient:
-    def __init__(self) -> None:
-        self.handler = Mock()
-
-    def get_review_file_page(
-        self,
-        *,
-        run_id: int,
-        job_id: int,
-        lease_generation: int,
-        path: str,
-        side: Literal["base"],
-        start_line: int,
-        max_lines: int,
-        max_chars: int,
-    ) -> ReviewFilePage:
-        return cast(
-            ReviewFilePage,
-            self.handler(
-                run_id=run_id,
-                job_id=job_id,
-                lease_generation=lease_generation,
-                path=path,
-                side=side,
-                start_line=start_line,
-                max_lines=max_lines,
-                max_chars=max_chars,
-            ),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class _Source:
-    run_id: int
-    lease: _Lease
-    client: _DecisionFileClient
-
-
-def page(path: str, content: str, *, state: str = "ok") -> ReviewFilePage:
+def page(content: str, *, state: str = "ok") -> ReviewFilePage:
     lines = content.splitlines()
     numbered = "\n".join(
         f"{line_number}: {line}" for line_number, line in enumerate(lines, start=1)
@@ -109,11 +66,11 @@ def prefix_page(content: str, *, returned_lines: int) -> ReviewFilePage:
 
 
 class RepositoryDecisionContextTests(unittest.TestCase):
-    def source(self) -> _Source:
-        return _Source(
+    def source(self) -> SimpleNamespace:
+        return SimpleNamespace(
             run_id=41,
-            lease=_Lease(job_id=7, lease_generation=3),
-            client=_DecisionFileClient(),
+            lease=SimpleNamespace(job_id=7, lease_generation=3),
+            client=create_autospec(BaseFileClient, instance=True),
         )
 
     def test_current_intentional_evidence_requires_same_accepted_metadata(self) -> None:
@@ -180,10 +137,8 @@ on_change = ["Run the retrieval evaluation."]
 
     def test_missing_index_is_an_explicit_not_configured_context(self) -> None:
         source = self.source()
-        source.client.handler.return_value = page(
-            ".review-agent/decisions.toml",
-            "",
-            state="not_found_at_revision",
+        source.client.get_review_file_page.return_value = page(
+            "", state="not_found_at_revision"
         )
 
         result = repository_decision_loader.load(
@@ -220,9 +175,9 @@ invariant = "Chunk size, overlap, and top-k form one budget."
 on_change = ["Run the retrieval evaluation."]
 +++
 """
-        source.client.handler.side_effect = [
-            page(".review-agent/decisions.toml", index),
-            page(".review-agent/decisions/ADR-0007.md", adr),
+        source.client.get_review_file_page.side_effect = [
+            page(index),
+            page(adr),
         ]
 
         result = repository_decision_loader.load(
@@ -236,8 +191,8 @@ on_change = ["Run the retrieval evaluation."]
         self.assertEqual([item.id for item in result.decisions], ["ADR-0007"])
         self.assertEqual(result.decisions[0].matched_path_count, 1)
         self.assertRegex(result.index_hash or "", r"^sha256:[0-9a-f]{64}$")
-        self.assertEqual(source.client.handler.call_count, 2)
-        for call in source.client.handler.call_args_list:
+        self.assertEqual(source.client.get_review_file_page.call_count, 2)
+        for call in source.client.get_review_file_page.call_args_list:
             self.assertEqual(call.kwargs["side"], "base")
             self.assertEqual(
                 call.kwargs["max_chars"],
@@ -266,8 +221,8 @@ applies_to = ["src/rag/**"]
                 *(f"Human rationale line {number}." for number in range(1, 193)),
             )
         )
-        source.client.handler.side_effect = [
-            page(".review-agent/decisions.toml", index),
+        source.client.get_review_file_page.side_effect = [
+            page(index),
             prefix_page(adr, returned_lines=60),
         ]
 
@@ -291,8 +246,7 @@ adr_path = ".review-agent/decisions/ADR-{number:04d}.md"
 applies_to = ["src/**"]"""
             for number in range(11)
         )
-        source.client.handler.return_value = page(
-            ".review-agent/decisions.toml",
+        source.client.get_review_file_page.return_value = page(
             f"version = 1\n{entries}",
         )
 
@@ -306,7 +260,7 @@ applies_to = ["src/**"]"""
         self.assertEqual(result.status, "too_many_matches")
         self.assertEqual(result.failure_code, "decision_match_limit_exceeded")
         self.assertEqual(result.decisions, ())
-        self.assertEqual(source.client.handler.call_count, 1)
+        self.assertEqual(source.client.get_review_file_page.call_count, 1)
 
     def test_one_invalid_adr_rejects_the_whole_evidence_set(self) -> None:
         source = self.source()
@@ -337,10 +291,10 @@ status = "accepted"
 invariant = "Missing on-change evidence."
 +++
 """
-        source.client.handler.side_effect = [
-            page(".review-agent/decisions.toml", index),
-            page(".review-agent/decisions/ADR-0007.md", valid),
-            page(".review-agent/decisions/ADR-0008.md", invalid),
+        source.client.get_review_file_page.side_effect = [
+            page(index),
+            page(valid),
+            page(invalid),
         ]
 
         result = repository_decision_loader.load(
@@ -469,7 +423,7 @@ on_change = ["Run the retrieval evaluation."]
 
     def test_gateway_failure_degrades_optional_context(self) -> None:
         source = self.source()
-        source.client.handler.side_effect = GitHubGatewayRetryable(
+        source.client.get_review_file_page.side_effect = GitHubGatewayRetryable(
             "github_503"
         )
 

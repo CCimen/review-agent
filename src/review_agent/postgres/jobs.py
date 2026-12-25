@@ -402,6 +402,18 @@ def require_live_lease(
     return _job(row)
 
 
+def count_active_reviews(connection: psycopg.Connection[TupleRow]) -> int:
+    """Each review occupies one admission slot through its main job."""
+    _require_transaction(connection)
+    row = connection.execute(
+        "SELECT count(*) FROM review_agent.review_jobs "
+        "WHERE status IN ('queued', 'leased', 'awaiting_publication') AND part = 0"
+    ).fetchone()
+    if row is None or not isinstance(row[0], int):
+        raise ReviewJobError("active review count could not be read")
+    return row[0]
+
+
 def enqueue_run(
     connection: psycopg.Connection[TupleRow],
     *,
@@ -461,13 +473,7 @@ def enqueue_run(
         "SELECT pg_advisory_xact_lock("
         "hashtextextended('review-agent:queue-capacity', 0))"
     )
-    active_count = connection.execute(
-        "SELECT count(*) FROM review_agent.review_jobs "
-        "WHERE status IN ('queued', 'leased', 'awaiting_publication') AND part = 0"
-    ).fetchone()
-    if active_count is None or not isinstance(active_count[0], int):
-        raise ReviewJobError("active review-job count could not be read")
-    if active_count[0] >= resolved_active_limit:
+    if count_active_reviews(connection) >= resolved_active_limit:
         raise ReviewQueueFull("review queue is at its configured capacity")
 
     try:

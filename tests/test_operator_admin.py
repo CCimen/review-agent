@@ -352,7 +352,7 @@ class OperatorSetupTests(unittest.TestCase):
         queue_check = next(check for check in report.checks if check.name == "queues")
         self.assertEqual(
             queue_check.detail,
-            "Review queue has 2/100 active jobs, 1 dead-letter record; "
+            "Review queue has 2/100 active reviews, 1 dead-letter record; "
             "webhook, review and publication queues have no expired or unattended due work",
         )
         repository_check = next(

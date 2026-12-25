@@ -453,7 +453,7 @@ def _validate_queues(
     queue = snapshot.review_queue
     if queue.active >= active_job_limit:
         raise OperatorCapacityUnavailable(
-            "review queue has reached its active job limit"
+            "review queue has reached its active review limit"
         )
     if queue.expired_leases:
         raise ValueError("review queue requires operator recovery")
@@ -485,7 +485,7 @@ def _queue_check(
     dead_letter_noun = "record" if snapshot.review_queue.dead_letters == 1 else "records"
     return _ready(
         "queues",
-        f"Review queue has {snapshot.review_queue.active}/{active_job_limit} active jobs, "
+        f"Review queue has {snapshot.review_queue.active}/{active_job_limit} active reviews, "
         f"{snapshot.review_queue.dead_letters} dead-letter {dead_letter_noun}; "
         "webhook, review and publication queues have no expired or unattended due work",
     )

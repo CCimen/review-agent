@@ -4165,7 +4165,7 @@ Graph archive downloads and these comparisons cannot overlap.
 The Git process has 36 seconds. The gateway checks for at most 24 MiB of
 object storage, 40 MiB of distinct changed blobs, 2 MB per blob, 24 MiB of
 diff data and 6 MiB compressed. It retains up to four compressed comparisons
-within 12 MiB and up to 32 individual files within 4 MB. Both caches expire
+within 12 MiB and up to 256 individual files within 4 MB. Both caches expire
 entries after 15 minutes of inactivity. A live pull check for the same review
 and revisions also refreshes the comparison. The server checks every 30 seconds
 and skips busy caches until the next check.

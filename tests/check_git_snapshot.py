@@ -19,6 +19,7 @@ from unittest.mock import patch
 from review_agent.cli import github_gateway  # noqa: F401 - include the service's normal imports
 from review_agent.github import git_changes, git_snapshot
 from review_agent.github.client import GitHubReadClient
+from review_agent.github.source import ReviewFileCache, ReviewFileKey
 
 
 def make_revision(git: str, remote: Path, version: str) -> str:
@@ -130,6 +131,17 @@ def upstream(root: Path, git: str, expected_auth: str) -> HTTPServer:
     return server
 
 
+def filled_file_cache() -> ReviewFileCache:
+    # Full 500-character paths with four-byte Unicode and distinct, resident payloads.
+    prefix = ("\U0001f4c1" * 49 + "/") * 9
+    keys = [ReviewFileKey(1, f"{i:040x}", f"{prefix}{i:050d}") for i in range(1, 257)]
+    cache = ReviewFileCache()
+    for key in keys:
+        cache.put(key, key.commit_sha.encode().ljust(4_000_000 // len(keys), b"."))
+    assert all(cache.get(key) is not None for key in keys)
+    return cache
+
+
 def check(root: Path) -> None:
     git = shutil.which("git")
     assert git
@@ -178,8 +190,8 @@ def check(root: Path) -> None:
     os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
     scratch = Path(tempfile.gettempdir())
     before = set(scratch.glob("review-git-*"))
-    # Account for a full 4 MiB file cache and 12 MiB of comparisons.
-    retained = bytearray(16 * 1024**2)
+    file_cache = filled_file_cache()
+    comparisons = b"x" * (2 * git_snapshot.MAX_COMPRESSED)
     try:
         interrupt.touch()
         try:
@@ -244,7 +256,7 @@ def check(root: Path) -> None:
             if peak.exists():
                 print("Peak cgroup bytes:", peak.read_text().strip())
             assert "oom_kill 0" in events.read_text().splitlines(), events.read_text()
-    del retained
+    del file_cache, comparisons
     assert set(scratch.glob("review-git-*")) == before
     raw = gzip.decompress(packed)
     lines = 2500 + 17_500 * 25

@@ -503,6 +503,16 @@ class PostgreSQLCoverageTests(unittest.TestCase):
             self.assertEqual((gap["changed_paths_unseen"], gap["changed_paths_with_complete_diff"]), (1, 2))
             self.assertIn("diff_state unseen", gap["next_action"])
 
+            # A second delivery can report incomplete coverage even if the
+            # reviewer could not retrieve the remaining file.
+            prepare.return_value = SimpleNamespace(
+                publication_id=1, findings_count=0, suggestions_count=0,
+                resolved_count=0, ignored_previous_verdicts=(),
+            )
+            retry = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": run_id}))
+            self.assertEqual(retry["stage"], "queued_for_publication")
+            prepare.assert_called_once()
+
     def test_delivery_retries_after_database_timeout_and_missing_count_still_request_unseen_diffs(self) -> None:
         run_id, pull, source = self.run_reaching(ReviewPhase.REVIEWING, file_count=3001)
         with (

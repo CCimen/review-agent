@@ -136,8 +136,13 @@ def filled_file_cache() -> ReviewFileCache:
     prefix = ("\U0001f4c1" * 49 + "/") * 9
     keys = [ReviewFileKey(1, f"{i:040x}", f"{prefix}{i:050d}") for i in range(1, 257)]
     cache = ReviewFileCache()
+    # Only the entry limit can evict an empty file at exactly 4 MB.
+    empty = ReviewFileKey(1, "a" * 40, "empty.txt")
+    cache.put(empty, b"")
+    assert cache.get(empty) == b""
     for key in keys:
         cache.put(key, key.commit_sha.encode().ljust(4_000_000 // len(keys), b"."))
+    assert cache.get(empty) is None
     assert all(cache.get(key) is not None for key in keys)
     return cache
 

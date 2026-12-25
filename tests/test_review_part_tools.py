@@ -655,8 +655,22 @@ class ReviewPartToolTests(unittest.TestCase):
         invalid = self.record([finding(severity="Blocker")], part=2, stage=never)
         self.assertIn("severity must be one of", invalid["error"])
 
-        notes = self.record([finding()], part=2, stage=never, part_notes=["ok", "n" * 301])
-        self.assertIn("rewrite note 2 (301 characters)", notes["error"])
+    def test_part_notes_share_space_without_losing_a_longer_contract(self) -> None:
+        notes = ["å" * 311, "b" * 289] + ["c" * 300] * 8
+        stored = Mock(return_value=2)
+        done = self.record([finding()], part=2, stage=stored, part_notes=notes)
+        self.assertEqual(done["stage"], "part_recorded")
+        self.assertEqual(stored.call_args.kwargs["report"]["notes"], notes)
+
+        rejected = Mock(side_effect=AssertionError("invalid notes must not be stored"))
+        for invalid, reason in (
+            ([*notes[:-1], "d" * 300 + " "], "3001"),
+            (["short"] * 11, "10 notes"),
+            (["ok", "  "], "note 2"),
+        ):
+            with self.subTest(reason=reason):
+                result = self.record([], part=2, stage=rejected, part_notes=invalid)
+                self.assertIn(reason, result["error"])
 
     def test_the_final_session_records_only_after_receiving_every_part_report(self) -> None:
         with patch.object(

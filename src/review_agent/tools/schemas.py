@@ -320,11 +320,15 @@ REVIEW_AGENT_MEMORY_RECORD = {
             },
             "part_notes": {
                 "type": "array",
-                "maxItems": 10,
-                "items": {"type": "string", "maxLength": 300},
+                "maxItems": review_validation.PART_MAX_NOTES,
+                "items": {
+                    "type": "string", "pattern": r"\S",
+                    "maxLength": review_validation.PART_NOTES_MAX_CHARS,
+                },
                 "description": (
-                    "Only in a review part: short facts or open questions for the "
-                    "other parts and the final session."
+                    "In a review part, share short facts or open questions for other parts "
+                    "and the final session. Keep all notes together within "
+                    f"{review_validation.PART_NOTES_MAX_CHARS} characters, including whitespace."
                 ),
             },
             "findings": {

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from .. import capacity
+from ..domain import review_validation
 from ..review import (
     findings as review_findings,
     parts as review_parts,
@@ -157,21 +158,22 @@ def _notes(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         raise ToolInputError("part_notes must be an array of strings")
     values = cast(list[Any], raw)
-    limit = review_parts.PART_MAX_NOTES
+    limit = review_validation.PART_MAX_NOTES
     if len(values) > limit:
         raise ToolInputError(f"part_notes holds at most {limit} notes")
-    maximum = review_parts.PART_NOTE_MAX_CHARS
-    notes = [" ".join(value.split()) if isinstance(value, str) else "" for value in values]
-    invalid = [
-        f"{index} ({len(note)} characters)"
-        for index, note in enumerate(notes, start=1)
-        if not note or len(note) > maximum
-    ]
-    if invalid:
-        raise ToolInputError(
-            f"each part note must be 1 to {maximum} characters; rewrite note "
-            f"{', '.join(invalid)}"
-        )
+    maximum = review_validation.PART_NOTES_MAX_CHARS
+    size = 0
+    notes: list[str] = []
+    for index, value in enumerate(values, start=1):
+        if not isinstance(value, str) or not value.strip():
+            raise ToolInputError(f"part note {index} must be a nonblank string")
+        size += len(value)
+        if size > maximum:
+            raise ToolInputError(
+                f"part_notes uses {size} characters through note {index}. "
+                f"Shorten the notes to {maximum} characters in total."
+            )
+        notes.append(" ".join(value.split()))
     return notes
 
 

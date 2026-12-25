@@ -15,9 +15,6 @@ from ..postgres import (
 )
 from ..postgres.runtime import PostgreSQLRuntime
 
-PART_MAX_NOTES = 10
-PART_NOTE_MAX_CHARS = 300
-
 ReviewPartError = postgres_parts.ReviewPartError
 PartReport = postgres_parts.PartReport
 

@@ -274,8 +274,9 @@ def create_app(
     ) -> postgres_usage.UsageReport:
         """Usage for owners and admins, grouped by team, repository or GitHub login.
 
-        A requester narrows every grouping to the reviews one GitHub login asked
-        for, so a team or repository breakdown can be read for one person.
+        A requester filters by the original GitHub event sender, including
+        automatic events. Manual requests count original comments and check
+        reruns. Active days count distinct UTC dates with a retained start.
         The period selects retained requests by start time. Outcomes and all
         reported attempt tokens reflect the current snapshot, including retries
         and later reports. Team scope always selects currently owned repositories.
@@ -301,6 +302,53 @@ def create_app(
                 search=search,
                 offset=offset,
                 limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def usage_window(
+        days: Days = 30,
+        purpose: ReviewPurpose | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        repository: Repository = None,
+        requester: Annotated[str | None, Query(max_length=200)] = None,
+    ) -> postgres_usage.UsageWindow:
+        try:
+            return console_application.usage_window(
+                days=days, start=start, end=end, repository=repository, requester=requester, purpose=purpose,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def usage_requests(
+        access: Annotated[AccessRequest, Depends(auth.current_scope)],
+        window: Annotated[postgres_usage.UsageWindow, Depends(usage_window)],
+        cursor: Annotated[str | None, Query(max_length=64)] = None,
+        limit: Limit = 25,
+    ) -> postgres_usage.UsageRequestPage:
+        """Retained starts, newest first. Shared runs count once under the original trigger."""
+        try:
+            return console_application.usage_requests(
+                runtime, access=access, window=window, cursor=cursor, limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def unmatched_grants(
+        access: Annotated[AccessRequest, Depends(auth.current_scope)],
+        window: Annotated[postgres_usage.UsageWindow, Depends(usage_window)],
+        cursor: Annotated[str | None, Query(max_length=64)] = None,
+        limit: Limit = 25,
+    ) -> postgres_usage.UnmatchedGrantPage:
+        """Current grants without a matching explicit start by repository and login.
+
+        Counts only time after the grant in this window. GitHub write or admin
+        access can also authorize requests without an explicit grant.
+        """
+        try:
+            return console_application.unmatched_grants(
+                runtime, access=access, window=window, cursor=cursor, limit=limit,
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
@@ -418,6 +466,18 @@ def create_app(
     router.add_api_route(
         "/api/usage",
         usage,
+        methods=["GET"],
+        dependencies=[Depends(auth.current_admin)],
+    )
+    router.add_api_route(
+        "/api/usage/requests",
+        usage_requests,
+        methods=["GET"],
+        dependencies=[Depends(auth.current_admin)],
+    )
+    router.add_api_route(
+        "/api/usage/unmatched",
+        unmatched_grants,
         methods=["GET"],
         dependencies=[Depends(auth.current_admin)],
     )

@@ -9,6 +9,7 @@ import psycopg
 from tests.review_scenario import DSN, TEST_REVIEW_CONTRACT, ReportingTestCase
 
 from review_agent.console import application as console_application
+from review_agent.domain.review import ReviewPurpose
 from review_agent.operations import inspection
 from review_agent.postgres import (
     jobs,
@@ -17,7 +18,7 @@ from review_agent.postgres import (
 )
 from review_agent.postgres.team_access import AccessDenied, AccessRequest, resolve_scope
 from review_agent.postgres.telemetry import TokenUsage, record_usage
-from review_agent.postgres.usage import UsageDimension, usage
+from review_agent.postgres.usage import UsageDimension, UsageWindow, usage
 from review_agent.review import contract as review_contract
 
 
@@ -101,6 +102,14 @@ class UsageReportTests(ReportingTestCase):
             (1, 2, 2, 40),
         )
         self.assertEqual((totals.model_starts, totals.reported_model_starts), (2, 2))
+        page = console_application.usage_requests(
+            self.runtime, access=self.admin_access, window=console_application.usage_window()
+        )
+        (detail,) = page.items
+        self.assertEqual(
+            (detail.id, detail.started_attempts, detail.reported_attempts, detail.total_tokens),
+            (run.run.id, 2, 2, 40),
+        )
         with self.runtime.transaction() as connection:
             ((other_id,),) = connection.execute(
                 """INSERT INTO review_agent.model_connections (runtime_key, name, state)
@@ -251,8 +260,8 @@ class UsageReportTests(ReportingTestCase):
             scope = resolve_scope(connection, self.admin_access)
             before = connection.execute(prepared, prepare=False).fetchall()
             usage(
-                connection, scope=scope, start=start, end=end, now=end,
-                dimension="repository", sort="requests", repository=None,
+                connection, scope=scope, window=UsageWindow(start, end, end),
+                dimension="repository", sort="requests",
                 search="", offset=0, limit=25,
             )
             after = connection.execute(prepared, prepare=False).fetchall()
@@ -527,6 +536,96 @@ class UsageReportTests(ReportingTestCase):
             (transferred.totals.groups, transferred.totals.requests), (1, 4)
         )
 
+    def test_usage_distinguishes_event_senders_from_explicit_starts_and_current_grants(self) -> None:
+        start = datetime(2024, 9, 1, 23, 59, tzinfo=timezone.utc)
+        later = start + timedelta(minutes=2)
+        end = later + timedelta(days=1)
+        team = console_application.create_team(
+            self.runtime, access=self.admin_access, name="Platform", description="", reason="Usage",
+        )
+        access = AccessRequest(self.admin_access.user_id, team.id)
+        manual = self.reviews.start(pr_number=10, request_suffix="explicit").run
+        automatic, rerun = (
+            self.reviews.start(pr_number=number, request_suffix=str(number), purpose=ReviewPurpose.DOCUMENTATION).run
+            for number in (11, 12)
+        )
+        other = replace(self.reviews, repository="other/service", provider_repository_id=931)
+        previous = other.start(pr_number=13, request_suffix="another-team").run
+        with self.runtime.transaction() as connection:
+            connection.execute(
+                "INSERT INTO review_agent.team_repositories (repository_id, team_id, assigned_by) "
+                "SELECT id, %s, %s FROM review_agent.repositories WHERE full_name = %s",
+                (team.id, access.user_id, self.reviews.repository),
+            )
+            # A second comment sharing the first run must not double its usage.
+            connection.execute(
+                "INSERT INTO review_agent.review_requests VALUES ('github:issue-comment:22', %s)", (manual.id,)
+            )
+            connection.execute(
+                "UPDATE review_agent.review_runs SET trigger_user=' Alice ', started_at=%s, "
+                "trigger_comment_id=9007199254740993 WHERE id = %s", (start, manual.id),
+            )
+            for run, login in ((automatic, "BOB"), (rerun, "Clara")):
+                connection.execute(
+                    "UPDATE review_agent.review_runs SET trigger_user=%s, started_at=%s WHERE id = %s",
+                    (login, later, run.id),
+                )
+            connection.execute(
+                "UPDATE review_agent.review_runs SET trigger_user='Eve', started_at=%s, "
+                "trigger_comment_id=99 WHERE id = %s", (start, previous.id),
+            )
+            connection.execute(
+                """INSERT INTO review_agent.documentation_admissions (
+                    review_run_id, delivery_id, trigger_kind, trigger_json, policy_json,
+                    promoted_delivery_id, promotion_json, promoted_at
+                ) VALUES (%s, 1, 'automatic', '{}', '{}', 2, '{}', %s),
+                         (%s, 3, 'check_rerun', '{}', '{}', NULL, NULL, NULL)""",
+                (automatic.id, later, rerun.id),
+            )
+            grants = ((1, "Alice", start), (2, "Bob", start), (3, "Clara", later), (4, "Dana", end), (5, "Eve", later))
+            for uid, login, granted in grants:
+                connection.execute(
+                    """INSERT INTO review_agent.repository_review_requesters
+                       SELECT id, %s, %s, %s FROM review_agent.repositories""",
+                    (uid, login, granted),
+                )
+        window = console_application.usage_window(start=start, end=end)
+        report = console_application.usage(self.runtime, access=access, start=start, end=end)
+        self.assertEqual(
+            (report.totals.requests, report.totals.manual_requests, report.totals.active_days, report.totals.last_request_at),
+            (3, 2, 2, later),
+        )
+        self.assertEqual(report.items[0].manual_requests, 2)
+        by_user = console_application.usage(
+            self.runtime, access=access, start=start, end=end, dimension="requester", sort="manual_requests",
+        )
+        self.assertEqual(by_user.totals.manual_requester_count, 2)
+        self.assertEqual([(r.requester, r.manual_requests) for r in by_user.items],
+                         [("alice", 1), ("clara", 1), ("bob", 0)])
+        first = console_application.usage_requests(self.runtime, access=access, window=window, limit=1)
+        self.assertEqual((first.items[0].id, first.items[0].trigger_kind), (rerun.id, "check_rerun"))
+        rest = console_application.usage_requests(self.runtime, access=access, window=window, cursor=first.next_cursor)
+        self.assertIsNone(rest.next_cursor)
+        self.assertEqual(
+            [(row.trigger_kind, row.promoted, row.requester, row.trigger_comment_id) for row in rest.items],
+            [("automatic", True, "bob", None), ("manual", False, "alice", "9007199254740993")],
+        )
+        self.assertIsNone(rest.items[0].total_tokens)
+        # A check rerun counts. Sending an automatic event or promoting it does not.
+        unmatched = console_application.unmatched_grants(self.runtime, access=access, window=window)
+        self.assertEqual([row.requester for row in unmatched.items], ["Bob", "Eve"])
+        self.assertEqual([row.checked_since for row in unmatched.items], [start, later])
+        docs = replace(window, purpose=ReviewPurpose.DOCUMENTATION)
+        page = console_application.unmatched_grants(self.runtime, access=access, window=docs, limit=1)
+        self.assertEqual([row.requester for row in page.items], ["Alice"])
+        page = console_application.unmatched_grants(self.runtime, access=access, window=docs, cursor=page.next_cursor)
+        self.assertEqual([row.requester for row in page.items], ["Bob", "Eve"])
+        self.assertIsNone(page.next_cursor)
+        # Eve's earlier start in the other repository predates her current grant.
+        before_grant = replace(window, repository=other.repository.upper(), requester="eVe")
+        page = console_application.unmatched_grants(self.runtime, access=self.admin_access, window=before_grant)
+        self.assertEqual([(row.repository, row.requester) for row in page.items], [(other.repository, "Eve")])
+
     def test_admin_usage_bounds_request_time_and_rechecks_application_authorization(
         self,
     ) -> None:
@@ -564,3 +663,6 @@ class UsageReportTests(ReportingTestCase):
             )
         with self.assertRaises(AccessDenied):
             console_application.usage(self.runtime, access=self.admin_access)
+        for read in (console_application.usage_requests, console_application.unmatched_grants):
+            with self.assertRaises(AccessDenied):
+                read(self.runtime, access=self.admin_access, window=console_application.usage_window())

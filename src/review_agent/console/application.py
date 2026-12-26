@@ -448,6 +448,27 @@ def overview(
         )
 
 
+def usage_window(
+    *,
+    days: int = 30,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    repository: str | None = None,
+    requester: str | None = None,
+    purpose: ReviewPurpose | None = None,
+) -> postgres_usage.UsageWindow:
+    _bounds(days=days, limit=1)
+    requested_by = (requester or "").strip()
+    if len(requested_by) > 200:
+        raise ValueError("Usage filter exceeds its bounds")
+    return postgres_usage.UsageWindow(
+        *report_window(days=days, start=start, end=end),
+        repository=resolve_repository(repository) if repository else None,
+        requester=requested_by or None,
+        purpose=purpose,
+    )
+
+
 def usage(
     runtime: PostgreSQLRuntime,
     *,
@@ -471,27 +492,44 @@ def usage(
         raise ValueError("Unknown usage grouping or sort")
     if not 0 <= offset <= 10000 or len(search) > 200:
         raise ValueError("Usage filter exceeds its bounds")
-    requested_by = (requester or "").strip()
-    if len(requested_by) > 200:
-        raise ValueError("Usage filter exceeds its bounds")
-    normalized = resolve_repository(repository) if repository else None
-    window_start, window_end, now = report_window(days=days, start=start, end=end)
+    window = usage_window(
+        days=days, start=start, end=end, repository=repository, requester=requester, purpose=purpose,
+    )
     with _transaction(runtime, access) as (connection, scope):
         team_access.require_admin(scope)
         return postgres_usage.usage(
             connection,
             scope=scope,
-            purpose=purpose,
-            start=window_start,
-            end=window_end,
-            now=now,
+            window=window,
             dimension=dimension,
             sort=sort,
-            repository=normalized,
-            requester=requested_by or None,
             search=search.strip(),
             offset=offset,
             limit=limit,
+        )
+
+
+def usage_requests(
+    runtime: PostgreSQLRuntime, *, access: AccessRequest, window: postgres_usage.UsageWindow,
+    cursor: str | None = None, limit: int = 25,
+) -> postgres_usage.UsageRequestPage:
+    _bounds(days=1, limit=limit)
+    with _transaction(runtime, access) as (connection, scope):
+        team_access.require_admin(scope)
+        return postgres_usage.usage_requests(
+            connection, scope=scope, window=window, cursor=cursor, limit=limit,
+        )
+
+
+def unmatched_grants(
+    runtime: PostgreSQLRuntime, *, access: AccessRequest, window: postgres_usage.UsageWindow,
+    cursor: str | None = None, limit: int = 25,
+) -> postgres_usage.UnmatchedGrantPage:
+    _bounds(days=1, limit=limit)
+    with _transaction(runtime, access) as (connection, scope):
+        team_access.require_admin(scope)
+        return postgres_usage.unmatched_grants(
+            connection, scope=scope, window=window, cursor=cursor, limit=limit,
         )
 
 

@@ -62,23 +62,12 @@ from review_agent.cli.worker import (
     WorkerPolicy,
 )
 from tests import support
+from tests.review_scenario import TEST_REVIEW_CONTRACT
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 ACTIVE_JOB_LIMIT = 100
 PRIORITY_AGING_INTERVAL = timedelta(minutes=15)
-TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
-    profile="team-standard",
-    hermes_image="hermes@test",
-    model_provider="openai-codex",
-    model="gpt-test",
-    reasoning_effort="high",
-    plugin_result_max_chars=160_000,
-    profile_bundle_sha256="1" * 64,
-    managed_config_sha256="2" * 64,
-    engine_bundle_sha256="3" * 64,
-    sha256="4" * 64,
-)
 
 
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")

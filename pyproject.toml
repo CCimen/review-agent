@@ -81,6 +81,13 @@ include = [
     "scripts/validate_release_tag.py",
     "scripts/write_build_info.py",
     "scripts/prepare_frontend_sbom.py",
+    "tests/__init__.py",
+    "tests/review_scenario.py",
+    "tests/test_admin_quality_api.py",
+    "tests/test_postgres_finding_history.py",
+    "tests/test_postgres_quality_report.py",
+    "tests/test_postgres_reporting_cli.py",
+    "tests/test_review_suggestions.py",
 ]
 exclude = [
     "**/__pycache__",

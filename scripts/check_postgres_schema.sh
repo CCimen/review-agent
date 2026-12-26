@@ -74,6 +74,8 @@ if [ "$SELECTED" -eq 0 ]; then
         tests.test_documentation_operating_policy \
         tests.test_documentation_configuration \
         tests.test_postgres_reporting_cli \
+        tests.test_postgres_finding_history \
+        tests.test_postgres_quality_report \
         tests.test_postgres_retention \
         tests.test_postgres_roles \
         tests.test_admin_api \

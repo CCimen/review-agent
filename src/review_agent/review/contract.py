@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Literal, Protocol, cast, get_args
 
 from ..domain.model_connections import MODEL_PROVIDER_IDS
+from ..domain.review import JsonValue
 
 
 RECEIPT_NAME = ".review-agent-profile.json"
@@ -71,7 +72,7 @@ class ModelRoute:
         ):
             raise ReviewContractError("model route has an invalid team identity")
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> dict[str, JsonValue]:
         return {
             "team_id": self.team_id,
             "connection_id": self.connection_id,
@@ -115,7 +116,7 @@ class ReviewContract:
             and self.hermes_image == other.hermes_image
         )
 
-    def behavior_json(self) -> dict[str, object]:
+    def behavior_json(self) -> dict[str, JsonValue]:
         return {
             "engine_bundle_sha256": self.engine_bundle_sha256,
             "hermes_image": self.hermes_image,
@@ -128,7 +129,7 @@ class ReviewContract:
             "reasoning_effort": self.reasoning_effort,
         }
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> dict[str, JsonValue]:
         return {**self.behavior_json(), "sha256": self.sha256}
 
 
@@ -727,9 +728,9 @@ def load_installed_contract(home: Path | None = None) -> ReviewContract:
 
 def resolved_config(
     contract: ReviewContract, *, model_route: ModelRoute | None = None
-) -> dict[str, object]:
+) -> dict[str, JsonValue]:
     """Build an exact subject; schema v3 also records its account assignment."""
-    result: dict[str, object] = {
+    result: dict[str, JsonValue] = {
         "profile": contract.profile,
         "review_contract": contract.to_json(),
     }

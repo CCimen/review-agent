@@ -15,7 +15,7 @@ from psycopg.rows import TupleRow
 from ..review import contract as review_contract
 from ..review import feedback as review_feedback
 from ..domain.feedback import FeedbackStatus
-from ..domain.review import JsonObject, JsonValue, ReviewPurpose
+from ..domain.review import JsonValue, ReviewPurpose
 from ..domain.feedback_commands import restore_review_feedback_command
 from ..domain.review_validation import ReviewValidationError
 from ..postgres import (
@@ -531,9 +531,7 @@ class WebhookDeliveryProcessor:
                         head_sha=authorized.head_sha,
                         policy_revision=self._config.policy_revision,
                         resolved_config_schema_version=3 if route is not None else 2,
-                        resolved_config=cast(
-                            JsonObject, review_contract.resolved_config(contract, model_route=route)
-                        ),
+                        resolved_config=review_contract.resolved_config(contract, model_route=route),
                         request_key=request_key,
                         trigger_comment_id=authorized.comment_id,
                         trigger_user=authorized.sender_login,

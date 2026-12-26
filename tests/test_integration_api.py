@@ -5,7 +5,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
-from tests import test_admin_api, test_postgres_reporting_cli
+from tests import test_admin_api
+from tests.review_scenario import ReviewScenario
 from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.settings import PostgresDatabaseUrl
 
@@ -28,10 +29,7 @@ class IntegrationAPITests(unittest.TestCase):
             ).json()["id"]
             for name in ("Payments", "Private")
         ]
-        self.helper = test_postgres_reporting_cli.PostgreSQLOperatorReportingTests(
-            "runTest"
-        )
-        self.helper.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
+        self.helper = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
         self.helper.runtime.open()
         self.addCleanup(self.helper.runtime.close)
         self.runs = []

@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import hashlib
 from http.client import BadStatusLine
-import importlib.util
 import json
 import os
-import re
 import sys
 import unittest
 from contextlib import nullcontext
@@ -29,6 +27,7 @@ from review_agent.review import (
     source_initialization as review_source_initialization,
     tool_runtime as review_tool_runtime,
 )
+from review_agent.tools.catalog import review_tools
 from review_agent.tools import (
     deliver as deliver_tool,
     documentation as documentation_tools,
@@ -97,6 +96,8 @@ class _FakeRegistry:
         schema: dict[str, object],
         handler: object,
     ) -> None:
+        if name in self.tools:
+            raise AssertionError(f"duplicate tool registration: {name}")
         self.tools[name] = {
             "toolset": toolset,
             "schema": schema,
@@ -481,7 +482,7 @@ class ToolContractTests(unittest.TestCase):
         source_schemas = (
             schemas.REVIEW_AGENT_BEGIN,
             schemas.REVIEW_AGENT_PR_FILES,
-            schemas.REVIEW_AGENT_PR_DIFF,
+            schemas.pr_diff_schema(capacity.current()),
             schemas.REVIEW_AGENT_PR_FILE,
             schemas.REVIEW_AGENT_JAVA_GUIDANCE,
             schemas.REVIEW_AGENT_MEMORY_CONTEXT,
@@ -1324,19 +1325,9 @@ class ToolContractTests(unittest.TestCase):
             self.assertNotIn("error", result)
 
     def test_every_model_handler_requires_a_worker_lease(self) -> None:
-        handlers = (
-            (source_tools.review_begin, {"existing_run_id": 41}),
-            (source_tools.pr_files, {"run_id": 41}),
-            (source_tools.pr_diff, {"run_id": 41}),
-            (source_tools.pr_file, {"run_id": 41}),
-            (related_code_tool.related_code, {"run_id": 41}),
-            (finding_tools.finding_history, {"run_id": 41}),
-            (finding_tools.record_review_findings, {"run_id": 41}),
-            (deliver_tool.review_deliver, {"run_id": 41}),
-        )
-        for handler, args in handlers:
-            with self.subTest(handler=handler.__name__):
-                result = json.loads(handler(args))
+        for schema, handler in review_tools(capacity.current()):
+            with self.subTest(tool=schema["name"]):
+                result = json.loads(handler({"run_id": 41, "existing_run_id": 41}))
                 self.assertEqual(
                     result["error"],
                     "a live review worker lease is required; stop this review turn",
@@ -1644,7 +1635,6 @@ class ToolContractTests(unittest.TestCase):
     def test_plugin_manifest_and_registered_handlers_have_one_owner(self) -> None:
         registry = _FakeRegistry()
         # Registration installs process-wide limits; restore the module default.
-        self.addCleanup(schemas.apply_capacity, capacity.current())
         default = capacity.DEFAULT_RESULT_MAX_CHARS
         self.addCleanup(
             capacity.configure,
@@ -1653,11 +1643,17 @@ class ToolContractTests(unittest.TestCase):
             turn_chars=default,
         )
         with patch.object(
-            review_agent,
-            "_installed_result_max_chars",
-            return_value=120_000,
+            review_contract,
+            "load_installed_contract",
+            side_effect=[
+                replace(TEST_REVIEW_CONTRACT, plugin_result_max_chars=120_000),
+                replace(TEST_REVIEW_CONTRACT, plugin_result_max_chars=20_000),
+            ],
         ), patch.object(hermes_window, "default_budget", return_value=(100_000, 200_000)):
             review_agent.register(registry)
+            # A second registration must not overwrite the first diff schema.
+            smaller = _FakeRegistry()
+            review_agent.register(smaller)
 
         manifest = (PACKAGE_ROOT / "review_agent" / "plugin.yaml").read_text(
             encoding="utf-8"
@@ -1670,7 +1666,11 @@ class ToolContractTests(unittest.TestCase):
             for line in declared_block.splitlines()
             if line.strip().startswith("- ")
         }
+        self.assertEqual(registry.platform_handler[0], "api_server")
+        self.assertTrue(callable(registry.platform_handler[1]))
         self.assertEqual(set(registry.tools), declared)
+        self.assertIs(registry.tools["review_agent_pr_diff"]["handler"], source_tools.pr_diff)
+        self.assertIs(registry.tools["review_agent_pr_files"]["handler"], source_tools.pr_files)
         for name, registration in registry.tools.items():
             self.assertEqual(registration["toolset"], "review_agent")
             schema = registration["schema"]
@@ -1682,20 +1682,9 @@ class ToolContractTests(unittest.TestCase):
                 limit = schema["parameters"]["properties"]["max_chars"]
                 self.assertEqual(limit["maximum"], 24_000)
                 self.assertNotIn("default", limit)
-
-    def test_every_module_the_plugin_loads_by_name_exists(self) -> None:
-        # Registration builds these module paths at run time, so neither the
-        # type checker nor an import rewrite sees them.
-        source = (PACKAGE_ROOT / "review_agent" / "__init__.py").read_text(
-            encoding="utf-8"
-        )
-        loaded = re.findall(r'import_module\(f"\{__name__\}\.([a-z_.]+)"\)', source)
-        self.assertGreaterEqual(len(loaded), 10)
-        for module in loaded:
-            with self.subTest(module=module):
-                self.assertIsNotNone(
-                    importlib.util.find_spec(f"review_agent.{module}")
-                )
+                other = smaller.tools[name]["schema"]
+                assert isinstance(other, dict)
+                self.assertEqual(other["parameters"]["properties"]["max_chars"]["maximum"], 4_000)
 
 
 if __name__ == "__main__":

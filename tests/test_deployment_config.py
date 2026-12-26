@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from review_agent.review import contract as review_contract
+from review_agent.domain.model_connections import REASONING_EFFORTS
 
 HELM_IMAGE = "registry.example/review-agent@sha256:" + "0" * 64
 
@@ -405,7 +405,7 @@ class DeploymentConfigTests(unittest.TestCase):
         deployment_properties = mapping(deployment_schema["properties"])
         effort_schema = mapping(deployment_properties["reasoning_effort"])
         self.assertEqual(
-            review_contract.REASONING_EFFORTS,
+            REASONING_EFFORTS,
             frozenset(sequence(effort_schema["enum"])),
         )
 

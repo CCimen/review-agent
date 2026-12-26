@@ -13,47 +13,19 @@ import psycopg
 from psycopg.rows import TupleRow, class_row
 from psycopg.types.json import Jsonb
 
-from ..review import contract as review_contract
-from ..review.contract import SHARED_CONNECTION_ID
 from ..deployment_settings import DeploymentSettings
-from ..domain.model_connections import AccountAvailability, ModelProvider
+from ..domain.model_connections import (
+    SHARED_CONNECTION_ID,
+    AccountAvailability,
+    ModelChoice,
+    ModelProvider,
+)
+from ..review import contract as review_contract
 from . import audit, deployment_settings, team_access
 from .team_access import AccessScope
 
 if TYPE_CHECKING:
     from ..hermes.control import ManagedRuntimeStatus
-
-
-@dataclass(frozen=True, slots=True)
-class ModelChoice:
-    provider: ModelProvider
-    model: str
-    reasoning_efforts: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        if (
-            not self.model.strip()
-            or len(self.model) > 200
-            or not self.model.isprintable()
-        ):
-            raise ValueError("Model must be printable and at most 200 characters")
-        if (
-            not self.reasoning_efforts
-            or len(self.reasoning_efforts) > 8
-            or len(set(self.reasoning_efforts)) != len(self.reasoning_efforts)
-            or any(
-                effort not in review_contract.REASONING_EFFORTS
-                for effort in self.reasoning_efforts
-            )
-        ):
-            raise ValueError("Model reasoning choices are invalid")
-
-    def to_json(self) -> dict[str, object]:
-        return {
-            "provider": self.provider.value,
-            "model": self.model,
-            "reasoning_efforts": list(self.reasoning_efforts),
-        }
 
 
 def _choices(raw: object) -> tuple[ModelChoice, ...]:

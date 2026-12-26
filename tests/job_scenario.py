@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import psycopg
 
+from review_agent.domain.model_connections import SHARED_CONNECTION_ID
 from review_agent.domain.review import ReviewPurpose, resolve_review_subject
 from review_agent.postgres import jobs, registry, review_runs as postgres_review_runs
 from review_agent.postgres.runtime import PostgreSQLRuntime
@@ -110,7 +111,7 @@ class JobScenario:
         row = connection.execute(
             """SELECT count(*) FROM review_agent.model_executions
                WHERE connection_id = %s AND finished_at IS NULL""",
-            (review_contract.SHARED_CONNECTION_ID,),
+            (SHARED_CONNECTION_ID,),
         ).fetchone()
         assert row is not None and isinstance(row[0], int)
         return row[0]

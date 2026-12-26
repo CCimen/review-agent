@@ -6,6 +6,8 @@ from uuid import uuid4
 
 import psycopg
 
+from tests.review_scenario import DSN, TEST_REVIEW_CONTRACT, ReportingTestCase
+
 from review_agent.console import application as console_application
 from review_agent.operations import inspection
 from review_agent.postgres import (
@@ -17,7 +19,6 @@ from review_agent.postgres.team_access import AccessDenied, AccessRequest, resol
 from review_agent.postgres.telemetry import TokenUsage, record_usage
 from review_agent.postgres.usage import UsageDimension, usage
 from review_agent.review import contract as review_contract
-from tests.review_scenario import DSN, TEST_REVIEW_CONTRACT, ReportingTestCase
 
 
 class UsageReportTests(ReportingTestCase):

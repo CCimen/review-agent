@@ -7,6 +7,8 @@ from functools import partial
 from typing import Any
 from unittest.mock import Mock, patch
 
+from tests.review_scenario import ReportingTestCase
+
 from review_agent import capacity
 from review_agent.domain.finding import TEXT_LIMITS
 from review_agent.github.gateway import GitHubGatewayRejected
@@ -14,7 +16,6 @@ from review_agent.github.source import ReviewPullSource
 from review_agent.operations import inspection
 from review_agent.review import decisions as review_decisions, findings as review_findings
 from review_agent.tools import findings as tools
-from tests.review_scenario import ReportingTestCase
 
 
 class FindingHistoryTests(ReportingTestCase):

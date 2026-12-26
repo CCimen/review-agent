@@ -10,8 +10,9 @@ from dataclasses import replace
 
 import psycopg
 
-from review_agent.postgres import github_app
 from tests import support
+
+from review_agent.postgres import github_app
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 

@@ -7,11 +7,12 @@ from unittest.mock import Mock, patch
 
 import psycopg
 
+from tests import support
+from tests.admin_api import DSN, AdminAPITestCase
+
 from review_agent.documentation.configuration import DocumentationConfiguration, read_configuration
 from review_agent.github.source import ReviewPolicySource
 from review_agent.postgres import documentation_configuration, github_app
-from tests import support
-from tests.admin_api import DSN, AdminAPITestCase
 
 
 class ConfigurationReadTests(unittest.TestCase):

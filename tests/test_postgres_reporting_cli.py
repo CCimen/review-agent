@@ -11,6 +11,9 @@ from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
+from tests import support
+from tests.review_scenario import DSN, TEST_REVIEW_CONTRACT, ReportingTestCase
+
 from review_agent.domain import input_checks
 from review_agent.domain.review import DiffState, ReviewPhase
 from review_agent.operations import inspection, readiness
@@ -23,8 +26,6 @@ from review_agent.postgres import (
 )
 from review_agent.postgres.telemetry import WorkerTelemetry
 from review_agent.review import contract as review_contract, decisions as review_decisions
-from tests import support
-from tests.review_scenario import DSN, TEST_REVIEW_CONTRACT, ReportingTestCase
 
 
 def run_cli(module: str, *args: str) -> str:

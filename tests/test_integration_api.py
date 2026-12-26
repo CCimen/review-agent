@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
-from review_agent.postgres.runtime import PostgreSQLRuntime
-from review_agent.settings import PostgresDatabaseUrl
 from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
 from tests.review_scenario import ReviewScenario
+
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.settings import PostgresDatabaseUrl
 
 
 class IntegrationAPITests(AdminAPITestCase):

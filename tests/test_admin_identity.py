@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import json
 import time
+import unittest
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ import psycopg
 import httpx2
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 
 from tests.admin_api import AdminAPITestCase, DSN, ORIGIN, PASSWORD
 
@@ -599,3 +601,28 @@ class IdentityAPITests(AdminAPITestCase):
             "/scim/v2/Users", headers=headers, content=b" " * 65537
         )
         self.assertEqual(oversized.status_code, 413, oversized.text)
+
+
+@unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
+class AdminCleanupTests(unittest.TestCase):
+    def test_client_close_error_is_reported_on_the_running_case(self) -> None:
+        class Probe(IdentityAPITests):
+            def runTest(self) -> None:
+                pass
+
+        close = TestClient.close
+
+        def failing_close(client: TestClient) -> None:
+            close(client)
+            raise RuntimeError("admin client close probe")
+
+        case = Probe()
+        result = unittest.TestResult()
+        with patch.object(TestClient, "close", failing_close):
+            case.run(result)
+
+        self.assertTrue(case.client.is_closed)
+        self.assertEqual(len(result.errors), 1)
+        failed_case, traceback = result.errors[0]
+        self.assertIs(failed_case, case)
+        self.assertIn("RuntimeError: admin client close probe", traceback)

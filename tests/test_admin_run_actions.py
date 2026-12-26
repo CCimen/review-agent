@@ -10,11 +10,12 @@ import psycopg
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from tests import support
+from tests.job_scenario import JobScenario
+
 from review_agent.console import run_actions as console_run_actions
 from review_agent.console.api.runs import create_router
 from review_agent.postgres import jobs
-from tests import support
-from tests.job_scenario import JobScenario
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 

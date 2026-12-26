@@ -5,9 +5,10 @@ from unittest.mock import patch
 
 import psycopg
 
-from review_agent.postgres.runtime import PostgreSQLUnavailable
 from tests import support
 from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
+
+from review_agent.postgres.runtime import PostgreSQLUnavailable
 
 
 class AdminAPITests(AdminAPITestCase):

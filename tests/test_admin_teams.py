@@ -5,12 +5,13 @@ from unittest.mock import Mock, patch
 
 import psycopg
 
-from review_agent.postgres import github_app
-from review_agent.postgres.runtime import PostgreSQLRuntime
-from review_agent.settings import PostgresDatabaseUrl
 from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
 from tests.job_scenario import JobScenario
 from tests.review_scenario import ReviewScenario
+
+from review_agent.postgres import github_app
+from review_agent.postgres.runtime import PostgreSQLRuntime
+from review_agent.settings import PostgresDatabaseUrl
 
 
 class AdminTeamTests(AdminAPITestCase):

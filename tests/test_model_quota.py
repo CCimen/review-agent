@@ -9,6 +9,12 @@ from unittest.mock import Mock, patch
 
 import jwt
 
+if not __package__:
+    # Discovery with -s tests and no -t bypasses the checkout setup in tests/__init__.py.
+    from importlib import import_module
+
+    import_module("tests")
+
 from review_agent.hermes import quota as hermes_quota
 from review_agent.domain.model_connections import (
     AccountAvailability,

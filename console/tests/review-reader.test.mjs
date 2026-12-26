@@ -687,7 +687,8 @@ test("settings expose saved operational defaults and distinguish older startup o
   assert.match(html, /value="47"/);
   assert.doesNotMatch(html, /<datalist/);
   assert.match(html, /gpt-demo/);
-  assert.match(html, /Suggestions are the models Hermes lists/);
+  assert.match(html, /The provider checks access when a review runs/);
+  assert.match(html, /1 model listed/);
   assert.match(html, /Older settings loaded/);
   assert.match(html, /Updated retry delay/);
   assert.match(html, /No unsaved changes/);
@@ -709,14 +710,14 @@ test("settings keep the saved model visible while Hermes lists no models", () =>
   ];
   const loading = renderConsolePage(createElement(SettingsPage), pages);
   assert.match(loading, /retired-model/);
-  assert.match(loading, /Loading the models Hermes lists/);
+  assert.match(loading, /Loading model suggestions/);
   assert.match(loading, /Saving and restoring are unavailable/);
   const unavailable = renderConsolePage(createElement(SettingsPage), [
     ...pages,
     [["provider-models"], { capability: { configured: false }, items: [] }],
   ]);
   assert.match(unavailable, /retired-model/);
-  assert.match(unavailable, /Hermes did not list models for this account/);
+  assert.match(unavailable, /No suggestions for this provider/);
 });
 
 test("model suggestions put the exact name first when many models match", () => {

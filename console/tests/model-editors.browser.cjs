@@ -534,11 +534,25 @@ exports.connection = async function verifyConnection({ page, touch }) {
   assert.equal(await page.getByRole("spinbutton").inputValue(), "6");
   assert(await btn("replacement").isVisible());
   assert.equal(writes.length, 0);
+  // Saving refreshes the same account. A failed refresh retains its old list.
+  const catalog = endpoint + "/models";
+  await page.route(catalog, route => route.fulfill({ status: 503, json: {} }));
   await click(submit);
   await page.getByText("Connection saved.").waitFor();
   assert.deepEqual(writes.splice(0), [
     { name: "Shared", allowed_routes, expected_revision: 3, max_concurrency: 6 },
   ]);
+
+  const editor = page.getByRole("main");
+  await editor.getByText("Suggestions may be outdated.").waitFor();
+  await click(btn("Add a model choice"));
+  const added = page.getByRole("group", { name: "Model 2", exact: true });
+  const model = added.getByRole("combobox", { name: /^Model\b/ });
+  if (touch) await model.tap();
+  else await model.focus();
+  await page.getByRole("option", { name: "replacement", exact: true }).waitFor();
+  await added.getByText("Suggestions may be outdated.").waitFor();
+  await page.unroute(catalog);
 
   // A successful runtime response may still require manual model names.
   admin.data[endpoint + "/runtime"] = { configured: false, accounts: [] };
@@ -552,7 +566,7 @@ exports.connection = async function verifyConnection({ page, touch }) {
   await btn("replacement").waitFor();
   await admin.afterRender();
   assert.equal(lookups, 0);
-  await page.getByText(/Type the exact name and press Enter/).waitFor();
+  await page.getByRole("main").getByText("No suggestions for this provider.").waitFor();
 
   // Replace the first row while its picker is open, before any edit.
   await click(provider);
@@ -656,14 +670,15 @@ exports.connection = async function verifyConnection({ page, touch }) {
 };
 
 // The first choice can become visible before the runtime check finishes.
-exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
+async function focusBeforeModelsArrive({ page, touch }) {
   const { btn, click, data, afterRender } = await asOwner(page, touch);
   const path = "/api/model-connections/1";
   const provider = "openai-codex";
   data[path] = { ...editableConnection(), allowed_routes: [], accounts: [{ provider, verified: false }] };
   data[path + "/runtime"].accounts = [{ provider, availability: "disconnected" }];
-  const runtime = Promise.withResolvers();
-  if (touch) await page.route(path + "/runtime", route => runtime.promise.then(() => route.fallback()));
+  const response = Promise.withResolvers();
+  await page.route(path + (touch ? "/runtime" : "/models"), route =>
+    response.promise.then(() => route.fallback()));
   const lookupCount = async () => (await page.requests()).filter(
     request => new URL(request.url()).pathname === path + "/models",
   ).length;
@@ -673,15 +688,52 @@ exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
   await afterRender();
   assert.equal(await lookupCount(), 0);
   await click(btn("Add a model choice"));
-  if (touch) {
-    await page.getByText("Loading the models Hermes lists for this account.").waitFor();
-    assert.equal(await lookupCount(), 0);
-    runtime.resolve();
-  }
-  await page.getByText(/^Suggestions are the models/).waitFor();
+  const loading = page.getByText("Loading model suggestions…");
+  await loading.waitFor();
+  if (touch) assert.equal(await lookupCount(), 0);
   const model = page.getByRole("combobox", { name: /^Model\b/ });
   if (touch) await model.tap();
   else await model.focus();
+  assert(await model.evaluate(el => el === document.activeElement));
+  return async () => {
+    response.resolve();
+    await loading.waitFor({ state: "hidden" });
+    await afterRender();
+    assert.equal(await lookupCount(), 1);
+  };
+}
+
+exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
+  const deliver = await focusBeforeModelsArrive({ page, touch });
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  // Leave the input at the lower edge while its suggestions are loading.
+  await model.evaluate(el => el.scrollIntoView({ block: "end" }));
+  await deliver();
   await page.getByRole("option", { name: /original/ }).waitFor();
-  assert.equal(await lookupCount(), 1);
+  assert(await model.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el === document.activeElement && rect.top >= 0 && rect.bottom <= innerHeight + 1;
+  }));
+};
+
+exports.typedChoice = async function verifyTypedChoice({ page, touch }) {
+  const deliver = await focusBeforeModelsArrive({ page, touch });
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  await model.fill("orig");
+  await page.getByRole("option", { name: "Use “orig”", exact: true }).waitFor();
+  await deliver();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "orig", exact: true }).waitFor();
+};
+
+exports.dismissedChoice = async function verifyDismissedChoice({ page, touch }) {
+  const deliver = await focusBeforeModelsArrive({ page, touch });
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  if (touch) await page.getByRole("heading", { name: "Allowed team choices" }).tap();
+  else await page.keyboard.press("Escape");
+  await deliver();
+  assert.equal(await model.getAttribute("aria-expanded"), "false");
+  if (touch) await model.tap();
+  else await page.keyboard.press("ArrowDown");
+  await page.getByRole("option", { name: /original/ }).waitFor();
 };

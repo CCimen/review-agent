@@ -22,6 +22,8 @@ for (const [name, verify, options] of [
   ["repository requests", require("./access.browser.cjs").requests],
   ["installation and repository access", require("./access.browser.cjs").activation],
   ["first model choice", require("./model-editors.browser.cjs").firstChoice],
+  ["type before model suggestions arrive", require("./model-editors.browser.cjs").typedChoice],
+  ["dismiss a pending model menu", require("./model-editors.browser.cjs").dismissedChoice],
   ["review settings and history", require("./model-editors.browser.cjs").settings],
   ["connection configuration", require("./model-editors.browser.cjs").connection],
   ["finding decisions", require("./findings.browser.cjs")],

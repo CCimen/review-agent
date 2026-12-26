@@ -268,42 +268,50 @@ class ReviewWorker:
                 connection, limit=self._policy.recovery_batch_size
             )
 
+    def _return_unstarted(self, claimed: ClaimedReview) -> None:
+        try:
+            with self._runtime.transaction() as connection:
+                jobs.requeue_unstarted_job(
+                    connection,
+                    job_id=claimed.job.id,
+                    lease_owner=self._lease_owner,
+                    lease_generation=claimed.job.lease_generation,
+                )
+        except jobs.ReviewJobLeaseLost:
+            logger.info(
+                "Review job %s lost its lease before Hermes activation",
+                claimed.job.id,
+            )
+        except TRANSIENT_DATABASE_ERRORS as exc:
+            logger.warning(
+                "Review job %s could not be returned before shutdown; "
+                "its lease will expire into recovery: %s",
+                claimed.job.id,
+                exc,
+            )
+        else:
+            logger.info(
+                "Worker returned review job %s to the queue without consuming "
+                "an attempt",
+                claimed.job.id,
+            )
+
     def _execute(self, claimed: ClaimedReview) -> None:
         if self._stop.is_set():
-            try:
-                with self._runtime.transaction() as connection:
-                    jobs.requeue_unstarted_job(
-                        connection,
-                        job_id=claimed.job.id,
-                        lease_owner=self._lease_owner,
-                        lease_generation=claimed.job.lease_generation,
-                    )
-            except jobs.ReviewJobLeaseLost:
-                logger.info(
-                    "Review job %s lost its lease before Hermes activation",
-                    claimed.job.id,
-                )
-            except TRANSIENT_DATABASE_ERRORS as exc:
-                logger.warning(
-                    "Review job %s could not be returned before shutdown; "
-                    "its lease will expire into recovery: %s",
-                    claimed.job.id,
-                    exc,
-                )
-            else:
-                logger.info(
-                    "Worker returned review job %s to the queue without consuming "
-                    "an attempt",
-                    claimed.job.id,
-                )
+            self._return_unstarted(claimed)
             return
         try:
             installed_contract = review_contract.load_installed_contract()
-        except review_contract.ReviewContractError as exc:
+            if not installed_contract.matches_reviewer(self._client.installed_contract):
+                raise review_contract.ReviewContractError(
+                    "installed reviewer changed since worker startup"
+                )
+        except (review_contract.ReviewContractError, OSError, UnicodeError) as exc:
             logger.critical(
                 "Worker cannot verify its installed review contract: %s", exc
             )
             self._stop.set()
+            self._return_unstarted(claimed)
             return
         try:
             review_contract.require_matching_execution_contract(
@@ -458,10 +466,11 @@ class ReviewWorker:
                 )
             logger.warning(
                 "Review job %s for review run %s ended in status %s after "
-                "attempt %s failed: %s (%s)",
+                "attempt %s failed (lease generation %s): %s (%s)",
                 claimed.job.id,
                 claimed.job.review_run_id,
                 outcome.job.status,
+                claimed.job.attempt_count,
                 claimed.job.lease_generation,
                 failure,
                 failure.code,
@@ -585,10 +594,9 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         with_settings.close()
     policy = _policy()
-    chat_settings = _chat_settings()
     try:
-        review_contract.load_installed_contract()
-    except review_contract.ReviewContractError as exc:
+        client = HermesChatClient(_chat_settings())
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
     lease_owner = default_lease_owner(os.environ)
     runtime = PostgreSQLRuntime(
@@ -607,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         ) as telemetry:
             worker = ReviewWorker(
                 runtime,
-                HermesChatClient(chat_settings),
+                client,
                 policy,
                 lease_owner=lease_owner,
                 stop_event=stop,

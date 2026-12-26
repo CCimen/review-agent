@@ -261,6 +261,30 @@ class ProfileBundleTests(unittest.TestCase):
             ):
                 self.load_installed_contract(hermes_home)
 
+    def test_client_rejects_skill_override_outside_verified_profile(self) -> None:
+        from review_agent.hermes.chat import HermesChatClient, HermesChatSettings
+        from review_agent.review.contract import ReviewContractError
+
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp) / "hermes-home"
+            self.assertEqual(0, self.run_installer(home))
+            override = Path(temp) / "SKILL.md"
+            installed = home / "skills" / "review-agent-pr" / "SKILL.md"
+            override.write_bytes(installed.read_bytes())
+            settings = HermesChatSettings(
+                endpoint="http://127.0.0.1:8642/v1/review-agent/review",
+                bearer_token="fixture",
+                skill_path=override,
+                documentation_skill_path=home / "skills" / "review-agent-docs" / "SKILL.md",
+            )
+            with mock.patch.dict(os.environ, {
+                "HERMES_HOME": str(home), "REVIEW_AGENT_HERMES_IMAGE": HERMES_IMAGE,
+            }):
+                HermesChatClient(settings)
+                override.write_text("Another profile.")
+                with self.assertRaisesRegex(ReviewContractError, "review-agent-pr"):
+                    HermesChatClient(settings)
+
     def test_installed_contract_accepts_the_supported_image_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             hermes_home = Path(temp) / "hermes-home"

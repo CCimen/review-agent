@@ -263,7 +263,7 @@ def main() -> int:
     print(f"Installed review profile {profile.key!r} into {HERMES_HOME}")
     print(
         "Next: authenticate the configured model provider if needed, then restart "
-        "the gateway."
+        "the gateway and review workers."
     )
     return 0
 

@@ -78,7 +78,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         subject = self.fixture.subject(pull, head_character="a", purpose=ReviewPurpose.DOCUMENTATION)
         self.fixture.accept_job(pull, subject, request_key=f"docs:preflight:{number}")
         source = Mock()
-        client = Mock(spec=HermesChatClient)
+        client = Mock(spec=HermesChatClient, installed_contract=TEST_REVIEW_CONTRACT)
         stop = threading.Event()
         worker = ReviewWorker(
             self.runtime, client, WorkerPolicy(
@@ -754,7 +754,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             request_key="github:manual:stop-second",
         )
         stop = threading.Event()
-        client = Mock(spec=HermesChatClient)
+        client = Mock(spec=HermesChatClient, installed_contract=TEST_REVIEW_CONTRACT)
 
         def stop_during_first(*_args: object, **_kwargs: object) -> None:
             stop.set()
@@ -822,7 +822,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         active = 0
         maximum_active = 0
         errors: list[BaseException] = []
-        client = Mock(spec=HermesChatClient)
+        client = Mock(spec=HermesChatClient, installed_contract=TEST_REVIEW_CONTRACT)
 
         def review(*_args: object, **_kwargs: object) -> None:
             nonlocal active, maximum_active

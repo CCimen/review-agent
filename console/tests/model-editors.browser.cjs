@@ -516,10 +516,21 @@ exports.connection = async function verifyConnection({ page, touch }) {
     { name: "Shared", allowed_routes, expected_revision: 3, max_concurrency: 6 },
   ]);
 
-  // Replace the first row while its picker is open, before any edit.
+  // A successful runtime response may still require manual model names.
+  admin.data[endpoint + "/runtime"] = { configured: false, accounts: [] };
+  let lookups = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === endpoint + "/models") lookups++;
+  });
   await page.goto(url);
+  await page.getByText("Control not configured", { exact: true }).waitFor();
   await click(page.getByRole("button", { name: /Edit name, capacity/ }));
   await btn("replacement").waitFor();
+  await admin.afterRender();
+  assert.equal(lookups, 0);
+  await page.getByText(/Type the exact name and press Enter/).waitFor();
+
+  // Replace the first row while its picker is open, before any edit.
   await click(provider);
   const codex = page.getByRole("option", { name: "OpenAI Codex" });
   await codex.waitFor();

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import ExitStack
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -11,18 +10,41 @@ from pathlib import Path
 import sys
 from threading import Barrier, Event
 from types import SimpleNamespace
+from typing import NotRequired, TypedDict
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from review_agent.postgres import coverage, parts
-from review_agent.review import diff_cache
-from review_agent.tools import source as tools
+from review_agent.domain.model_execution import ModelWindow
 from review_agent.github.gateway import (
     GitHubGatewayRejected,
     GitHubGatewayRetryable,
 )
+from review_agent.github.source import ReviewFilePatch, ReviewPullSource, ReviewSourceBytes
+from review_agent.postgres import coverage, jobs, parts
+from review_agent.review import diff_cache, tool_runtime
+from review_agent.tools import source as tools
+
+
+DiffResponse = dict[str, str | int | bool | list[str] | None]
+GitResult = diff_cache.DiffSnapshot | diff_cache.GitReadFailure | None
+
+
+class GitHubFile(TypedDict):
+    filename: str
+    status: str
+    additions: int
+    deletions: int
+    changes: int
+    sha: NotRequired[str]
+    patch: NotRequired[str]
+
+
+def response_text(result: DiffResponse, field: str = "diff") -> str:
+    value = result.get(field)
+    assert isinstance(value, str), result
+    return value
 
 
 def mode_change_diff(
@@ -53,48 +75,74 @@ def mode_change_diff(
 
 class ReviewDiffReuseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.context = ExitStack()
-        self.addCleanup(self.context.close)
-        self.context.enter_context(patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()))
+        self.enterContext(patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()))
+        # Enter through the worker lease fence. The job owns the part and the
+        # execution window supplies the response budget for each tool call.
+        self.lease = jobs.WorkerLeaseSession(job_id=7, lease_generation=3)
+        self.require_lease = self.enterContext(patch.object(jobs, "require_live_lease"))
+        self.require_lease.return_value.part = 0
+        self.window = self.enterContext(patch.object(tool_runtime, "execution_window"))
+        self.window.return_value = ModelWindow(500_000, 100_000, 200_000, 400_000)
+        runtime = self.enterContext(patch.object(tool_runtime, "postgres_runtime"))
+        self.enterContext(patch.object(tools, "postgres_runtime", runtime))
+        self.enterContext(patch.object(tool_runtime.settings.ReviewAgentSettings, "from_environment"))
+        self.client = self.enterContext(
+            patch.object(tool_runtime, "ReviewGitHubGatewayClient", autospec=True)
+        ).return_value
         self.pull = {"changed_files": 3, "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}
-        self.client = Mock()
-        self.client.get_review_diff.return_value = SimpleNamespace(
-            state="diff_unavailable", body=b"", truncated=False
-        )
-        self.files = [
-            {"filename": name, "status": "added", "additions": 1, "deletions": 0,
-             "changes": 1, "patch": "@@ -0,0 +1 @@\n+" + "å" * 2200}
-            for name in ("a.py", "b.py", "c.py")
-        ]
-        self.client.get_changed_files_page.return_value = SimpleNamespace(
-            state="ok", body=json.dumps(self.files).encode(), truncated=False, headers={}
-        )
-        self.source = SimpleNamespace(
-            run_id=91, lease=SimpleNamespace(job_id=7, lease_generation=3), client=self.client
-        )
-        self.context.enter_context(patch.object(tools, "gateway_source_session", return_value=self.source))
-        self.identity = self.context.enter_context(patch.object(
-            tools, "pull_request_identity", return_value=("example/project", 1, self.pull)
-        ))
-        self.snapshot = self.context.enter_context(patch.object(tools, "review_run_snapshot", return_value=self.pull))
-        self.context.enter_context(patch.object(tools, "postgres_runtime"))
-        self.record = self.context.enter_context(patch.object(tools.review_runs, "record_live_diff_result"))
+        self.client.get_review_pull.return_value = ReviewPullSource("example/project", 1, self.pull)
+        self.client.get_review_diff.return_value = ReviewSourceBytes("diff_unavailable", b"", False, {})
+        self.default_patch = "@@ -0,0 +1 @@\n+" + "å" * 2200
+        self.use_files({name: self.default_patch for name in ("a.py", "b.py", "c.py")})
+        self.pages: list[int] = []
+        self.client.get_changed_files_page.side_effect = self.changed_files_page
+        self.snapshot = self.enterContext(patch.object(tools, "review_run_snapshot", return_value=self.pull))
+        self.record = self.enterContext(patch.object(tools.review_runs, "record_live_diff_result"))
 
-    def read(self, path: str, start: int = 0) -> dict[str, object]:
-        return json.loads(tools.pr_diff.__wrapped__({
-            "run_id": self.source.run_id, "path": path, "max_chars": 1000, "start_char": start
-        }))
+    def set_budget(self, chars: int) -> None:
+        self.window.return_value = ModelWindow(
+            context_tokens=128_000, result_chars=chars, turn_chars=chars, compaction_tokens=102_400,
+        )
+
+    def use_files(self, patches: dict[str, str | None]) -> None:
+        self.files: list[GitHubFile] = []
+        for name, patch_text in patches.items():
+            entry: GitHubFile = {
+                "filename": name, "status": "added", "additions": 1, "deletions": 0, "changes": 1,
+            }
+            if patch_text is not None:
+                entry["patch"] = patch_text
+            self.files.append(entry)
+        self.pull["changed_files"] = len(self.files)
+
+    def changed_files_page(self, *, page: int, per_page: int, **_kwargs: int) -> ReviewSourceBytes:
+        self.pages.append(page)
+        start = (page - 1) * per_page
+        body = json.dumps(self.files[start:start + per_page]).encode()
+        return ReviewSourceBytes("ok", body, False, {})
+
+    def raw_diff(self, lease: jobs.WorkerLeaseSession | None = None, /, **args: object) -> str:
+        return tools.pr_diff({"run_id": 91, **args}, session_id=(lease or self.lease).encode())
+
+    def read(self, path: str, start: int = 0) -> DiffResponse:
+        return json.loads(self.raw_diff(path=path, max_chars=1000, start_char=start))
+
+    def read_batch(
+        self, paths: list[str], *, lease: jobs.WorkerLeaseSession | None = None, **extra: object,
+    ) -> DiffResponse:
+        return json.loads(self.raw_diff(lease, paths=paths, **extra))
 
     def test_reuses_patches_and_continuations_but_checks_each_request(self) -> None:
         pages = [self.read("a.py", offset) for offset in (0, 1000, 2000)]
         self.read("b.py")
         self.read("c.py")
         self.assertTrue(all("error" not in page for page in pages))
-        expected = "diff --git a/a.py b/a.py\n--- /dev/null\n+++ b/a.py\n" + self.files[0]["patch"] + "\n"
-        self.assertEqual("".join(str(page["diff"]) for page in pages), expected)
+        expected = "diff --git a/a.py b/a.py\n--- /dev/null\n+++ b/a.py\n" + self.default_patch + "\n"
+        self.assertEqual("".join(response_text(page) for page in pages), expected)
         self.assertEqual(self.client.get_review_diff.call_count, 1)
         self.assertEqual(self.client.get_changed_files_page.call_count, 1)
-        self.assertEqual(self.identity.call_count, 5)
+        self.assertEqual(self.require_lease.call_count, 5)
+        self.assertEqual(self.client.get_review_pull.call_count, 5)
         self.assertEqual(self.record.call_count, 5)
         evidence = [call.args[2].page for call in self.record.call_args_list[:3]]
         self.assertEqual(len({page.content_sha256 for page in evidence}), 1)
@@ -106,15 +154,12 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.files[0]["sha"] = "c" * 40
         del self.files[1]["patch"]
         self.files[1].update(status="modified", sha="d" * 40)
-        self.client.get_changed_files_page.return_value = SimpleNamespace(
-            state="ok", body=json.dumps(self.files).encode(), truncated=False, headers={}
-        )
 
     def test_a_large_added_file_gets_a_built_patch_after_a_transient_failure(self) -> None:
         self.patchless()
         self.client.get_added_file_patch.side_effect = [
             GitHubGatewayRetryable("github_read_unavailable"),
-            SimpleNamespace(state="ok", patch="@@ -0,0 +1 @@\n+built"),
+            ReviewFilePatch(state="ok", patch="@@ -0,0 +1 @@\n+built"),
         ]
         first = self.read("a.py")
         # A temporary failure asks for a retry and records nothing as unavailable.
@@ -135,7 +180,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
     def test_a_lost_lease_while_building_a_patch_stops_the_turn(self) -> None:
         self.patchless()
         self.client.get_added_file_patch.side_effect = GitHubGatewayRejected("review_job_lease_lost")
-        self.assertIn("stop this review turn", str(self.read("a.py")["error"]))
+        self.assertIn("stop this review turn", response_text(self.read("a.py"), "error"))
         self.record.assert_not_called()
 
     def test_patchless_additions_wait_for_the_requested_path_and_reuse_its_pages(self) -> None:
@@ -143,8 +188,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.use_files({**dict.fromkeys(paths), "ready.py": "@@ -0,0 +1 @@\n+ready"})
         for i, entry in enumerate(self.files):
             entry["sha"] = f"{i:040x}"
-        self.client.get_changed_files_page.return_value.body = json.dumps(self.files).encode()
-        self.client.get_added_file_patch.return_value = SimpleNamespace(
+        self.client.get_added_file_patch.return_value = ReviewFilePatch(
             state="ok", patch="@@ -0,0 +1 @@\n+" + "x" * 1400
         )
 
@@ -162,7 +206,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         rest = self.read(paths[-1], 1000)
         self.assertEqual(first["next_start_char"], 1000)
         self.assertIsNone(rest["next_start_char"])
-        self.assertIn("x" * 1400, str(first["diff"]) + str(rest["diff"]))
+        self.assertIn("x" * 1400, response_text(first) + response_text(rest))
         self.client.get_added_file_patch.assert_called_once_with(
             run_id=91, job_id=7, lease_generation=3, path=paths[-1], blob_sha=f"{5:040x}"
         )
@@ -172,43 +216,37 @@ class ReviewDiffReuseTests(unittest.TestCase):
         patch_text = "@@ -0,0 +1 @@\n+" + "\x01" * 2200
         self.use_files({path: patch_text})
         expected = f"diff --git a/{path} b/{path}\n--- /dev/null\n+++ b/{path}\n{patch_text}\n"
-        limits = tools.capacity.CapacityLimits(7000, 1000, 7000)
-        with tools.capacity.execution(limits):
-            self.assertIn("alone with path", self.read_batch([path])["error"])
-            self.record.assert_not_called()
-            text = ""
-            while len(text) < len(expected):
-                raw = tools.pr_diff.__wrapped__({
-                    "run_id": self.source.run_id, "path": path, "max_chars": 1000, "start_char": len(text)
-                })
-                self.assertLessEqual(len(raw), limits.result_max_chars)
-                page = json.loads(raw)
-                self.assertTrue(page.get("diff"), page.get("error"))
-                evidence = self.record.call_args.args[2].page
-                self.assertEqual(evidence.start_char, len(text))
-                text += str(page["diff"])
-                self.assertEqual(evidence.end_char, len(text))
-                self.assertEqual(page["next_start_char"], len(text) if len(text) < len(expected) else None)
+        self.set_budget(7000)
+        self.assertIn("alone with path", response_text(self.read_batch([path]), "error"))
+        self.record.assert_not_called()
+        text = ""
+        while len(text) < len(expected):
+            raw = self.raw_diff(path=path, max_chars=1000, start_char=len(text))
+            self.assertLessEqual(len(raw), 7000)
+            page: DiffResponse = json.loads(raw)
+            self.assertTrue(page.get("diff"), page.get("error"))
+            evidence = self.record.call_args.args[2].page
+            self.assertEqual(evidence.start_char, len(text))
+            text += response_text(page)
+            self.assertEqual(evidence.end_char, len(text))
+            self.assertEqual(page["next_start_char"], len(text) if len(text) < len(expected) else None)
         self.assertEqual(text, expected)
         self.client.get_changed_files_page.assert_called_once()
 
     def test_an_overview_over_the_session_result_budget_records_no_exposure(self) -> None:
-        # The 1,000-character page fits the text page but not this session's
-        # result budget once serialized with its metadata.
-        limits = tools.capacity.CapacityLimits(
-            result_max_chars=1_200, text_page_max_chars=1_000, response_max_chars=1_200
-        )
-        with tools.capacity.execution(limits):
-            page = self.read("")
-        self.assertIn("request a smaller page", str(page["error"]))
+        # Even the minimum 1,000-character page exceeds the session budget
+        # once serialized with its metadata.
+        self.set_budget(1_200)
+        page = self.read("")
+        self.assertIn("request a smaller page", response_text(page, "error"))
         self.record.assert_not_called()
 
     def test_truncated_rendering_and_missing_rendered_paths_keep_patch_fallback(self) -> None:
         for truncated in (False, True):
             with self.subTest(truncated=truncated), patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()):
                 self.client.reset_mock()
-                self.client.get_review_diff.return_value = SimpleNamespace(
-                    state="ok", truncated=truncated,
+                self.client.get_review_diff.return_value = ReviewSourceBytes(
+                    state="ok", truncated=truncated, headers={},
                     body=b"diff --git a/a.py b/a.py\n--- /dev/null\n+++ b/a.py\n@@ -0,0 +1 @@\n+rendered\n",
                 )
                 overview = self.read("")
@@ -224,46 +262,46 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def test_revision_or_lease_changes_require_a_new_fill_and_access_is_always_checked(self) -> None:
         self.read("a.py")
-        self.source.lease.lease_generation += 1
+        self.lease = replace(self.lease, lease_generation=4)
         self.read("a.py")
-        self.pull["head"]["sha"] = "c" * 40
-        self.read("a.py")
-        self.pull["base"]["sha"] = "d" * 40
+        self.pull["head"] = {"sha": "c" * 40}
+        self.files[0]["patch"] = "@@ -0,0 +1 @@\n+new head"
+        self.assertIn("+new head", response_text(self.read("a.py")))
+        self.pull["base"] = {"sha": "d" * 40}
         self.read("a.py")
         self.assertEqual(self.client.get_review_diff.call_count, 4)
         self.assertEqual(self.client.get_changed_files_page.call_count, 4)
-        self.identity.side_effect = tools.ToolInputError("repository access is no longer enabled")
-        self.assertIn("error", self.read("a.py"))
+        self.assertEqual(
+            self.require_lease.call_args.kwargs, {"job_id": 7, "review_run_id": 91, "lease_generation": 4},
+        )
+        self.require_lease.side_effect = jobs.ReviewJobLeaseLost(self.require_lease.return_value)
+        self.assertEqual(
+            self.read("a.py"), {"error": "review job lease is no longer current; stop this review turn"},
+        )
+        self.assertEqual(self.client.get_review_pull.call_count, 4)
+        self.require_lease.side_effect = None
+        self.client.get_review_pull.side_effect = GitHubGatewayRejected("repository_not_authorized")
+        self.assertIn("repository access is no longer enabled", response_text(self.read("a.py"), "error"))
         self.assertEqual(self.record.call_count, 4)
         self.assertEqual(self.client.get_review_diff.call_count, 4)
+        self.assertEqual(self.client.get_changed_files_page.call_count, 4)
 
     def test_parts_refetch_only_matching_rest_pages_and_never_share_text(self) -> None:
-        files = [
+        self.files = [
             {"filename": f"src/{i:03}.go", "status": "modified", "sha": f"{i:040x}",
              "additions": 1, "deletions": 1, "changes": 2, "patch": f"@@ -1 +1 @@\n-x\n+{i}"}
             for i in range(201)
         ]
         self.pull.update(changed_files=201, additions=201, deletions=201)
-        inventory = {item["filename"]: ("modified", None) for item in files}
-        pages: list[int] = []
+        inventory = {item["filename"]: ("modified", None) for item in self.files}
+        pages = self.pages
 
-        def page(*, per_page, page, **_kwargs):
-            pages.append(page)
-            start = (page - 1) * per_page
-            return SimpleNamespace(
-                state="ok", truncated=False, headers={},
-                body=json.dumps(files[start:start + per_page]).encode(),
-            )
-
-        def read(part: int, paths: list[str]):
-            self.source.lease.job_id = part
-            result = json.loads(tools.pr_diff.__wrapped__(
-                {"run_id": 91, "paths": paths}, review_part=part,
-            ))
+        def read(part: int, paths: list[str]) -> str:
+            self.require_lease.return_value.part = part
+            result = self.read_batch(paths, lease=replace(self.lease, job_id=part))
             self.assertEqual(result.get("paths_returned"), paths, result)
-            return result["diff"]
+            return response_text(result)
 
-        self.client.get_changed_files_page.side_effect = page
         with (
             patch.object(coverage, "registered_inventory", return_value=inventory),
             patch.object(parts, "assigned_paths", return_value=("src/099.go", "src/126.go")),
@@ -280,7 +318,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
             self.assertEqual(pages, [1, 2, 3])
             pages.clear()
             # Same names, status, counts and head blobs, different patch.
-            files[124]["patch"] = "@@ -1 +1 @@\n-y\n+124"
+            self.files[124]["patch"] = "@@ -1 +1 @@\n-y\n+124"
             self.assertIn("-y\n+124", read(3, ["src/124.go"]))
             self.assertEqual(pages, [1, 2, 1, 2, 3])
             pages.clear()
@@ -297,37 +335,24 @@ class ReviewDiffReuseTests(unittest.TestCase):
         key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 101)
         fill = diff_cache.snapshots.rest_fill(key)
 
-        def read():
-            return json.loads(tools.pr_diff.__wrapped__(
-                {"run_id": 91, "paths": ["a.py"]}, review_part=1,
-            ))
-
+        self.require_lease.return_value.part = 1
         with fill.lock, patch.object(tools.gateway_client, "REQUEST_TIMEOUT_SECONDS", 0):
-            self.assertEqual(read()["paths_returned"], ["a.py"])
+            self.assertEqual(self.read_batch(["a.py"])["paths_returned"], ["a.py"])
             self.snapshot.side_effect = [self.pull, tools.SourceLeaseLost("lease lost")]
-            self.assertEqual(read(), {"error": "lease lost"})
+            self.assertEqual(self.read_batch(["a.py"]), {"error": "lease lost"})
             self.assertTrue(fill.lock.locked())
         self.client.get_changed_files_page.assert_called_once()
         self.record.assert_called_once()
 
     def test_concurrent_rest_readers_share_oversized_results_only_while_active(self) -> None:
-        self.pull.update(changed_files=101)
-        files = [dict(self.files[0], filename=f"{i}.py") for i in range(101)]
-        inventory = {item["filename"]: ("added", None) for item in files}
+        self.require_lease.return_value.part = 1
+        self.use_files({f"{i}.py": self.default_patch for i in range(101)})
+        inventory = {item["filename"]: ("added", None) for item in self.files}
 
-        def page(*, page, per_page, **_kwargs):
-            entries = files[(page - 1) * per_page:page * per_page]
-            return SimpleNamespace(
-                state="ok", truncated=False, headers={}, body=json.dumps(entries).encode(),
-            )
-
-        def read(path):
-            result = json.loads(tools.pr_diff.__wrapped__(
-                {"run_id": 91, "paths": [path]}, review_part=1,
-            ))
+        def read(path: str) -> None:
+            result = self.read_batch([path])
             self.assertEqual(result["paths_returned"], [path])
 
-        self.client.get_changed_files_page.side_effect = page
         cache = diff_cache.ReviewDiffCache(max_bytes=1)
         key = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 101)
         with (
@@ -345,33 +370,38 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def test_only_a_verified_git_inventory_can_share_blocks_across_parts(self) -> None:
         self.pull.update(changed_files=3001, additions=0, deletions=0)
-        paths = {f"src/{i:04}.py": ("modified", None) for i in range(1, 3001)}
+        paths: dict[str, tuple[str, str | None]] = {
+            f"src/{i:04}.py": ("modified", None) for i in range(1, 3001)
+        }
         self.client.get_large_review_diff.return_value = mode_change_diff(list(paths), rename=("old.py", "src/0000.py"))
         paths["src/0000.py"] = ("renamed", "old.py")
         with patch.object(coverage, "registered_inventory", return_value=paths):
-            self.assertIn("new mode 100755", self.read("src/3000.py")["diff"])
-            diff_cache.snapshots.release_lease(self.source.lease.job_id, self.source.lease.lease_generation)
-            self.source.lease.job_id += 1
-            self.assertIn("rename from old.py", self.read("src/0000.py")["diff"])
+            self.require_lease.return_value.part = 1
+            self.assertIn("new mode 100755", response_text(self.read("src/3000.py")))
+            diff_cache.snapshots.release_lease(self.lease.job_id, self.lease.lease_generation)
+            self.lease = replace(self.lease, job_id=8)
+            self.require_lease.return_value.part = 2
+            self.assertIn("rename from old.py", response_text(self.read("src/0000.py")))
             self.client.get_large_review_diff.assert_called_once()
-            self.client.get_review_pull.assert_not_called()
-            self.assertEqual(self.identity.call_count, 2)
+            self.assertEqual(self.client.get_review_pull.call_count, 2)
             # On a cold restart, even a same-count substitution is fatal.
             paths["other.py"] = paths.pop("src/3000.py")
             with patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()):
-                self.assertIn("error", self.read("src/0000.py"))
+                mismatch = {"error": "could not restore the registered Git comparison"}
+                self.assertEqual(self.read("src/0000.py"), mismatch)
                 # The destination still matches, but the original path changed.
                 paths["src/3000.py"] = paths.pop("other.py")
                 paths["src/0000.py"] = ("renamed", "different.py")
-                self.assertIn("error", self.read("src/0000.py"))
+                self.assertEqual(self.read("src/0000.py"), mismatch)
         self.assertEqual(self.record.call_count, 2)
         self.client.get_changed_files_page.assert_not_called()
         self.client.get_review_diff.assert_not_called()
 
     def parallel_git_reads(
-        self, *, first_error=None, expire_wait=False, takeover_limit=None,
-        additions=((0, 0), (0, 0), (0, None)),
-    ):
+        self, *, first_error: GitHubGatewayRejected | GitHubGatewayRetryable | None = None,
+        expire_wait: bool = False, takeover_limit: datetime | None = None,
+        additions: tuple[tuple[int, int | None], ...] = ((0, 0), (0, 0), (0, None)),
+    ) -> tuple[DiffResponse, DiffResponse, DiffResponse, dict[int, list[bool]]]:
         self.pull.update(changed_files=3001, additions=0, deletions=0)
         paths = {f"{i}.py": ("modified", None) for i in range(3001)}
         packed = mode_change_diff(list(paths))
@@ -380,11 +410,12 @@ class ReviewDiffReuseTests(unittest.TestCase):
         released = Event()
         takeover_done = Event()
         waiters = Barrier(2, timeout=5)
-        checks = {part: [] for part in (1, 2, 3)}
+        part_by_job = {71: 1, 84: 2, 95: 3}
+        checks: dict[int, list[bool]] = {part: [] for part in part_by_job.values()}
 
         # Hold the first download until both peers join or start their own fill.
-        class JoiningFuture(Future):
-            def result(self, timeout=None):
+        class JoiningFuture(Future[GitResult]):
+            def result(self, timeout: float | None = None) -> GitResult:
                 if not released.is_set():
                     pending.wait()
                     # Resume one peer only after the takeover left the cache.
@@ -392,7 +423,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
                         assert takeover_done.wait(5)
                 return super().result(0 if expire_wait else timeout)
 
-        def download(**kwargs):
+        def download(**_kwargs: int) -> bytes:
             if not started.is_set():
                 started.set()
                 pending.wait()
@@ -405,12 +436,14 @@ class ReviewDiffReuseTests(unittest.TestCase):
                 pending.wait()
             return packed
 
-        def session(args, context):
-            lease = SimpleNamespace(job_id=context["review_part"], lease_generation=1)
-            return SimpleNamespace(run_id=91, lease=lease, client=self.client)
+        def part_job(_connection: object, *, job_id: int, **_kwargs: int) -> SimpleNamespace:
+            return SimpleNamespace(part=part_by_job[job_id])
 
-        def validate(*, source, observed_pull=None, **kwargs):
-            part = source.lease.job_id
+        def validate(
+            *, source: tool_runtime.GatewaySourceSession,
+            observed_pull: dict[str, object] | None = None, **_kwargs: object,
+        ) -> dict[str, object]:
+            part = part_by_job[source.lease.job_id]
             checks[part].append(observed_pull is not None)
             if expire_wait and part != 1 and observed_pull is None:
                 pending.wait()
@@ -423,11 +456,12 @@ class ReviewDiffReuseTests(unittest.TestCase):
                 raise tools.SourceLeaseLost("lease lost")
             return dict(self.pull, additions=count)
 
-        def read(part):
+        def read(job_id: int) -> DiffResponse:
+            part = part_by_job[job_id]
             if part != 1:
                 self.assertTrue(started.wait(5))
-            args = {"run_id": 91, "paths": [f"{part}.py"]}
-            result = json.loads(tools.pr_diff.__wrapped__(args, review_part=part))
+            lease = jobs.WorkerLeaseSession(job_id=job_id, lease_generation=1)
+            result = self.read_batch([f"{part}.py"], lease=lease)
             if part != 1:
                 takeover_done.set()
             return result
@@ -436,11 +470,12 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.snapshot.side_effect = validate
         with (
             patch.object(coverage, "registered_inventory", return_value=paths),
-            patch.object(tools, "gateway_source_session", side_effect=session),
+            patch.object(jobs, "require_live_lease", side_effect=part_job),
             patch.object(diff_cache, "Future", JoiningFuture),
             ThreadPoolExecutor(max_workers=3) as pool,
         ):
-            return (*pool.map(read, checks), checks)
+            first, second, third = pool.map(read, part_by_job)
+            return first, second, third, checks
 
     def test_parallel_git_parts_share_one_fill_but_revalidate_each_lease(self) -> None:
         with patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache(max_bytes=1)):
@@ -460,7 +495,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         first, second, lost, _ = self.parallel_git_reads(
             first_error=GitHubGatewayRejected("review_job_lease_lost")
         )
-        self.assertIn("stop this review turn", first["error"])
+        self.assertIn("stop this review turn", response_text(first, "error"))
         self.assertEqual(second["paths_returned"], ["2.py"])
         self.assertEqual(lost, {"error": "lease lost"})
         self.assertEqual(self.client.get_large_review_diff.call_count, 2)
@@ -482,7 +517,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
             first_error=GitHubGatewayRetryable("github_read_unavailable", retry_at=until)
         )
         for result in (first, second, third):
-            self.assertEqual(result["retry_at"], until.isoformat())
+            self.assertEqual(result.get("retry_at"), until.isoformat(), result)
         self.client.get_large_review_diff.assert_called_once()
         self.assertEqual(checks, {part: [True] for part in (1, 2, 3)})
         self.record.assert_not_called()
@@ -530,7 +565,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def test_failed_post_fill_validation_never_records_or_caches_the_source(self) -> None:
         self.snapshot.side_effect = [self.pull, tools.ToolInputError("snapshot superseded")]
-        self.assertIn("error", self.read("a.py"))
+        self.assertEqual(self.read("a.py"), {"error": "snapshot superseded"})
         self.record.assert_not_called()
         self.snapshot.side_effect = None
         self.assertNotIn("error", self.read("a.py"))
@@ -548,43 +583,29 @@ class ReviewDiffReuseTests(unittest.TestCase):
 
     def test_partial_index_is_refetched_without_claiming_absent_path_is_unchanged(self) -> None:
         self.pull["changed_files"] = 4
-        self.context.enter_context(patch.object(
-            tools.review_runs, "lookup_live_run_file", return_value=SimpleNamespace(item=None)
+        self.enterContext(patch.object(
+            tools.review_runs, "lookup_live_run_file",
+            return_value=coverage.RunFileLookup(item=None, registration_complete=False),
         ))
         self.read("a.py")
         result = self.read("unknown.py")
-        self.assertEqual(result["path_state"], "not_in_changed_index")
+        self.assertEqual(result.get("path_state"), "not_in_changed_index", result)
         self.assertEqual(result["changed_file_index_state"], "incomplete")
         self.assertEqual(self.client.get_changed_files_page.call_count, 2)
 
     def test_omitted_patch_remains_unavailable_after_reuse(self) -> None:
         del self.files[2]["patch"]
-        self.client.get_changed_files_page.return_value.body = json.dumps(self.files).encode()
         self.read("a.py")
         result = self.read("c.py")
-        self.assertEqual(result["path_state"], "diff_unavailable")
+        self.assertEqual(result.get("path_state"), "diff_unavailable", result)
         self.assertEqual(result["unavailable_paths"], ["c.py"])
         self.assertEqual(self.client.get_changed_files_page.call_count, 1)
-
-    def use_files(self, patches: dict[str, str | None]) -> None:
-        self.files = [
-            {"filename": name, "status": "added", "additions": 1, "deletions": 0, "changes": 1,
-             **({} if patch_text is None else {"patch": patch_text})}
-            for name, patch_text in patches.items()
-        ]
-        self.pull["changed_files"] = len(self.files)
-        self.client.get_changed_files_page.return_value.body = json.dumps(self.files).encode()
-
-    def read_batch(self, paths: object, **extra: object) -> dict[str, object]:
-        return json.loads(tools.pr_diff.__wrapped__({
-            "run_id": self.source.run_id, "paths": paths, **extra
-        }))
 
     def test_omitted_diff_keeps_distinct_paths_and_coverage_for_sibling_files(self) -> None:
         self.use_files({"a.py": "@@ -0,0 +1 @@\n+plain", "a.py ": "@@ -0,0 +1 @@\n+padded"})
         page = self.read("a.py ")
-        self.assertIn("+padded", page["diff"])
-        self.assertNotIn("+plain", page["diff"])
+        self.assertIn("+padded", response_text(page))
+        self.assertNotIn("+plain", response_text(page))
         self.assertEqual(self.record.call_args.args[2].exposed_paths, ("a.py ",))
         batch = self.read_batch(["a.py", "a.py "])
         self.assertEqual(batch["paths_returned"], ["a.py", "a.py "])
@@ -622,23 +643,19 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.assertEqual(self.client.get_changed_files_page.call_count, 1)
 
     def test_batch_over_the_result_budget_records_no_exposure(self) -> None:
-        limits = tools.capacity.CapacityLimits(
-            result_max_chars=7000, text_page_max_chars=1000, response_max_chars=7000
-        )
+        self.set_budget(7000)
         absent = [f"missing/{'d' * 180}{index}.py" for index in range(40)]
         self.use_files({"a.py": "@@ -0,0 +1 @@\n+x"})
-        with patch.object(tools.capacity, "current", return_value=limits):
-            result = self.read_batch(["a.py", *absent])
-        self.assertIn("request fewer paths", result["error"])
+        result = self.read_batch(["a.py", *absent])
+        self.assertIn("request fewer paths", response_text(result, "error"))
         self.record.assert_not_called()
 
     def test_batch_uses_its_serialized_budget_unless_text_is_limited(self) -> None:
-        limits = tools.capacity.CapacityLimits(100_000, 14_285, 160_000)
         paths = ["a.py", "b.py"]
         self.use_files({name: "@@ -0,0 +1 @@\n+" + "x" * 9000 for name in paths})
-        with tools.capacity.execution(limits):
-            full = self.read_batch(paths)
-            smaller = self.read_batch(paths, max_chars=limits.text_page_max_chars)
+        full = self.read_batch(paths)
+        limits = tools.capacity.for_window(self.window.return_value)
+        smaller = self.read_batch(paths, max_chars=limits.text_page_max_chars)
         self.assertEqual(full["paths_returned"], paths)
         self.assertEqual(smaller["paths_returned"], ["a.py"])
         self.assertEqual(smaller["deferred_paths"], ["b.py"])
@@ -646,19 +663,15 @@ class ReviewDiffReuseTests(unittest.TestCase):
     def test_batch_stays_within_its_share_of_the_parallel_result_budget(self) -> None:
         # Quotes double in JSON: 900 raw characters fit the text page but not the
         # serialized share that four parallel batches may each use.
-        limits = tools.capacity.CapacityLimits(
-            result_max_chars=8000, text_page_max_chars=1000, response_max_chars=8000
-        )
+        self.set_budget(8000)
         self.use_files({
             "plain.py": "@@ -0,0 +1 @@\n+x",
             "quoted.py": "@@ -0,0 +1 @@\n+" + '"' * 900,
         })
-        with patch.object(tools.capacity, "current", return_value=limits):
-            raw = tools.pr_diff.__wrapped__({
-                "run_id": self.source.run_id, "paths": ["quoted.py", "plain.py"], "max_chars": 1000
-            })
-        result = json.loads(raw)
+        raw = self.raw_diff(paths=["quoted.py", "plain.py"], max_chars=1000)
+        result: DiffResponse = json.loads(raw)
 
+        limits = tools.capacity.for_window(self.window.return_value)
         self.assertLessEqual(len(raw), limits.batch_result_max_chars)
         self.assertEqual(limits.batch_result_max_chars, 1600)
         self.assertEqual(result["paths_returned"], ["plain.py"])
@@ -666,7 +679,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         self.assertEqual(self.record.call_args.args[2].exposed_paths, ("plain.py",))
 
     def test_batch_rejects_ambiguous_requests_before_reading_source(self) -> None:
-        for arguments in (
+        cases: tuple[dict[str, object], ...] = (
             {"paths": ["a.py"], "path": "b.py"},
             {"paths": ["a.py"], "start_char": 10},
             {"paths": ["a.py", "a.py"]},
@@ -674,9 +687,10 @@ class ReviewDiffReuseTests(unittest.TestCase):
             {"paths": []},
             {"paths": "a.py"},
             {"paths": [f"f{index}.py" for index in range(51)]},
-        ):
+        )
+        for arguments in cases:
             with self.subTest(arguments=arguments):
-                result = json.loads(tools.pr_diff.__wrapped__({"run_id": self.source.run_id, **arguments}))
+                result: DiffResponse = json.loads(self.raw_diff(**arguments))
                 self.assertIn("error", result)
         self.client.get_review_diff.assert_not_called()
         self.record.assert_not_called()
@@ -696,14 +710,15 @@ class DiffCacheBoundsTests(unittest.TestCase):
         old, new = tools.DiffSnapshot(None), tools.DiffSnapshot(None)
         recheck = Mock()
 
-        class ExpiringFuture(Future):
-            def result(self, timeout=None):
+        class ExpiringFuture(Future[GitResult]):
+            def result(self, timeout: float | None = None) -> GitResult:
                 # Another reader finishes a replacement as the original wait expires.
+                assert timeout is not None
                 clock.monotonic.return_value += timeout
                 cache.shared_patches(key, lambda _: new, lambda: None, timeout=10)
                 return super().result(0)
 
-        def finish_old(waited):
+        def finish_old(waited: bool) -> diff_cache.DiffSnapshot:
             clock.monotonic.return_value = 9  # The first read expires at 10, the waiter at 19.
             self.assertIs(cache.shared_patches(key, self.fail, recheck, timeout=10), new)
             self.assertEqual(clock.monotonic.return_value, 10)
@@ -720,7 +735,7 @@ class DiffCacheBoundsTests(unittest.TestCase):
         key = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 3001)
         old, new = tools.DiffSnapshot(None), tools.DiffSnapshot(None)
 
-        def finish_old(waited):
+        def finish_old(waited: bool) -> diff_cache.DiffSnapshot:
             cache.release_run(key.run_id)
             cached = cache.shared_patches(key, lambda waited: new, self.fail, timeout=1)
             self.assertIs(cached, new)
@@ -747,6 +762,7 @@ class DiffCacheBoundsTests(unittest.TestCase):
             stop = min(start + 9901, len(text))
             self.assertEqual(result.text, text[start:stop])
             self.assertEqual(result.next_start_char, stop if stop < len(text) else None)
+            assert result.page is not None
             self.assertEqual(result.page.content_sha256, digest)
             self.assertEqual(result.path_total_chars, len(text))
         batch = diff.assemble_paths(["a.py"], max_chars=len(text), max_cost=len(text), cost=len)
@@ -766,7 +782,9 @@ class DiffCacheBoundsTests(unittest.TestCase):
             ))
             for key in (first, second)
         }
-        budget = values[first].diff.retained_bytes + 8192
+        first_diff = values[first].diff
+        assert first_diff is not None
+        budget = first_diff.retained_bytes + 8192
         cache = diff_cache.ReviewDiffCache(max_bytes=budget)
         cache.put(first, "patches", values[first])
         self.assertIs(cache.get(first, "patches"), values[first])
@@ -779,12 +797,13 @@ class DiffCacheBoundsTests(unittest.TestCase):
         retained = 0
         for key in values:
             snapshot = cache.get(key, "patches")
-            self.assertIsNotNone(snapshot)
+            assert snapshot is not None and snapshot.diff is not None
             retained += snapshot.diff.retained_bytes
             for index, start in ((798, 1000), (799, 16_200)):
                 text = block(key.run_id, index)
                 page = snapshot.diff.assemble(only_path=str(index), start_char=start, max_chars=500)
                 self.assertEqual(page.text, text[start:start + 500])
+                assert page.page is not None
                 self.assertEqual(page.page.content_sha256, hashlib.sha256(text.encode()).hexdigest())
         self.assertLessEqual(retained, budget)
 

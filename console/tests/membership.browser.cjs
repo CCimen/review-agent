@@ -198,6 +198,7 @@ exports.adminAccess = async function verifyAdminAccess({ page, touch }) {
 
 // A missing account rejects the PUT without revoking access or discarding edits.
 exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
+  if (touch) await controlDeadlines(page);
   const { btn, click, data, selectLast } = await openMembers(page, touch, "owner");
   await click(btn("Edit details"));
   const description = page.getByRole("textbox", { name: "Description", exact: true });
@@ -227,7 +228,22 @@ exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
     data[members].items = [saved];
     return route.fulfill({ json: saved });
   });
-  await click(btn("Save membership"));
+  const save = btn("Save membership");
+  if (touch) {
+    // Let the account and team finish. Only the list should time out.
+    const list = "**/api/teams/1/members?*";
+    await page.route(list, () => {}, { times: 1 });
+    await Promise.all([
+      page.waitForRequest(list),
+      page.waitForResponse("/api/me").then(response => response.finished()),
+      page.waitForResponse("/api/teams/1").then(response => response.finished()),
+      click(save),
+    ]);
+    await page.getByText("Checking team access…").waitFor();
+    await page.evaluate(() => window.expire[15_000]());
+  } else {
+    await click(save);
+  }
   await btn("Retry access check").waitFor({ timeout: 4000 });
   assert.equal(await btn("Remove member").or(btn("Add or change a member")).count(), 0);
   offline = false;

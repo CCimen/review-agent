@@ -432,6 +432,19 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             await self.client.post(
                 MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
             )
+
+        # A duplicate has the same lease but never owns the first reservation.
+        loop = asyncio.get_running_loop()
+
+        def cancel_duplicate(_provider: str, _model: str) -> ModelWindow:
+            loop.call_soon_threadsafe(self.request_task.cancel)
+            return self.window
+
+        self.resolve_window.side_effect = cancel_duplicate
+        with self.assertRaises(ServerDisconnectedError):
+            await self.client.post(
+                MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
+            )
         self.assertEqual(self.calls, 1)
         with self.fixture.runtime.transaction() as connection:
             self.assertEqual(self.fixture.shared_reservations(connection), 1)

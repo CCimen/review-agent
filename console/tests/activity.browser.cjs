@@ -4,30 +4,48 @@ const { asOwner } = require("./admin.browser.cjs");
 module.exports = async function verifyActivity({ page, width, touch }) {
   const { data } = await asOwner(page, touch);
   const start = "2026-01-03T08:15:00Z";
+  const heartbeat = "2026-01-03T08:18:00Z";
   data["/api/overview"] = { active_requests: 2, window: { published_reviews: 0, failed_requests: 0 } };
   data["/api/history"] = {
     items: [2, 1].map(id => ({
-      id, repository: "org/api", pr_number: id, purpose: "code", state: "running",
-      phase: "reviewing", head_sha: "a".repeat(40), started_at: start, last_heartbeat_at: start,
-      posted_at: null, attempt_count: 2, max_attempts: 3,
-      usage: { started_attempts: 2, reported_attempts: 0, total_tokens: null },
+      id, repository: "org/api", pr_number: 37, purpose: id === 1 ? "code" : "documentation", state: "running",
+      phase: "reviewing", head_sha: "a".repeat(40), started_at: start, last_heartbeat_at: id === 1 ? heartbeat : start,
+      posted_at: null, attempt_count: id === 1 ? 2 : 1, max_attempts: 3,
+      usage: { started_attempts: id === 1 ? 4 : 1, reported_attempts: 0, total_tokens: null },
     })),
     total: 2, next_cursor: null,
   };
   await page.goto("/");
   const table = page.getByRole("table", { name: "Review requests" });
   const list = page.getByRole("list", { name: "Review requests" });
-  const request = page.getByRole("link", { name: "org/api #1" });
+  // Both starts share a PR label. Track the older request through layout changes.
+  const request = page.getByRole("link", { name: "org/api #37", exact: true })
+    .and(page.locator('a[href="/history/1"], a[href^="/history/1?"]'));
   await (touch ? list : table).waitFor();
   await request.focus();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await table.getByRole("row").filter({ has: request }).getByText("Reviewing code").waitFor();
+  const row = table.getByRole("row").filter({ has: request });
+  await row.getByText("Reviewing code").waitFor();
+  assert.equal(await row.getByText("2 of 3", { exact: true }).count(), 1);
+  assert.equal(await row.locator("time").getAttribute("datetime"), heartbeat);
   assert(await request.evaluate(el => el === document.activeElement));
   assert(await table.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await list.getByText(/Job attempts: 2 of 3/).first().waitFor();
+  const item = list.getByRole("listitem").filter({ has: request });
+  await item.getByText(/Job attempts: 2 of 3/).waitFor();
+  assert.equal(await item.locator("time").getAttribute("datetime"), heartbeat);
   assert(await request.evaluate(el => el === document.activeElement));
+  // Deliberately leaving a link must cancel restoration even if no input gets focus.
+  await request.blur();
+  const bodyFocused = () => page.evaluate(() => document.activeElement === document.body);
+  assert(await bodyFocused());
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await row.waitFor();
+  assert(await bodyFocused());
+  await page.setViewportSize({ width: 390, height: 844 });
+  await item.waitFor();
+  await request.focus();
   const field = page.getByPlaceholder("owner/repository");
   await field.focus();
   await page.setViewportSize({ width: touch ? 1280 : width, height: 850 });
@@ -35,7 +53,7 @@ module.exports = async function verifyActivity({ page, width, touch }) {
   assert(await field.evaluate(el => el === document.activeElement));
 
   const latest = {
-    ...data["/api/history"].items[0], purpose: "documentation",
+    ...data["/api/history"].items[0],
     usage: { started_attempts: 1, reported_attempts: 1, total_tokens: 100 },
   };
   data["/api/pull-requests"] = {

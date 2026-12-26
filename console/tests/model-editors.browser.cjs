@@ -552,7 +552,7 @@ exports.connection = async function verifyConnection({ page, touch }) {
   await btn("replacement").waitFor();
   await admin.afterRender();
   assert.equal(lookups, 0);
-  await page.getByText(/Type the exact name and press Enter/).waitFor();
+  await page.getByRole("main").getByText("No suggestions for this provider.").waitFor();
 
   // Replace the first row while its picker is open, before any edit.
   await click(provider);
@@ -674,7 +674,8 @@ async function focusBeforeModelsArrive({ page, touch }) {
   await afterRender();
   assert.equal(await lookupCount(), 0);
   await click(btn("Add a model choice"));
-  await page.getByText("Loading the models Hermes lists for this account.").waitFor();
+  const loading = page.getByText("Loading model suggestions…");
+  await loading.waitFor();
   if (touch) assert.equal(await lookupCount(), 0);
   const model = page.getByRole("combobox", { name: /^Model\b/ });
   if (touch) await model.tap();
@@ -682,7 +683,7 @@ async function focusBeforeModelsArrive({ page, touch }) {
   assert(await model.evaluate(el => el === document.activeElement));
   return async () => {
     response.resolve();
-    await page.getByText(/^Suggestions are the models/).waitFor();
+    await loading.waitFor({ state: "hidden" });
     await afterRender();
     assert.equal(await lookupCount(), 1);
   };
@@ -690,8 +691,25 @@ async function focusBeforeModelsArrive({ page, touch }) {
 
 exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
   const deliver = await focusBeforeModelsArrive({ page, touch });
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  // Leave the input at the lower edge while its suggestions are loading.
+  await model.evaluate(el => el.scrollIntoView({ block: "end" }));
   await deliver();
   await page.getByRole("option", { name: /original/ }).waitFor();
+  assert(await model.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el === document.activeElement && rect.top >= 0 && rect.bottom <= innerHeight + 1;
+  }));
+};
+
+exports.typedChoice = async function verifyTypedChoice({ page, touch }) {
+  const deliver = await focusBeforeModelsArrive({ page, touch });
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  await model.fill("orig");
+  await page.getByRole("option", { name: "Use “orig”", exact: true }).waitFor();
+  await deliver();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "orig", exact: true }).waitFor();
 };
 
 exports.dismissedChoice = async function verifyDismissedChoice({ page, touch }) {

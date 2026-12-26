@@ -47,14 +47,6 @@ export function effortLabel(value: string) {
 /** Whether Hermes' model list for the account is loading, listed, or unavailable. */
 type ModelListState = "loading" | "listed" | "unavailable";
 
-const descriptions: Record<ModelListState, string> = {
-  loading: "Loading the models Hermes lists for this account.",
-  listed:
-    "Suggestions are the models Hermes lists for this account. Choose one or confirm an exact name with Enter or Use. The provider checks access when a review runs.",
-  unavailable:
-    "Hermes did not list models for this account. Type the exact name and press Enter or select Use. The provider checks access when a review runs.",
-};
-
 const MENU_ITEMS = 12;
 const LONG_MODEL_NAME = 16;
 
@@ -147,6 +139,9 @@ export function ModelField({
     ],
     [listed, provider],
   );
+  // Keep the label and instructions stable while the user is typing.
+  // Astryx links the warning below the control to the input.
+  const unavailable = state === "unavailable" || (state === "listed" && models.length === 0);
   const pending = useMemo(pendingBootstrap, [provider]);
   useLayoutEffect(() => {
     if (isDisabled || state === "unavailable") pending.finish();
@@ -163,7 +158,7 @@ export function ModelField({
   );
   return (
     <VStack
-      gap={2}
+      gap={0}
       onBlurCapture={() => pending.finish()}
       onKeyDownCapture={(event) => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing) pending.finish();
@@ -183,8 +178,21 @@ export function ModelField({
         emptySearchResultsText="Enter the exact model name."
         isRequired={true}
         isDisabled={isDisabled}
-        description={descriptions[state]}
+        description="Type the exact name and press Enter or select Use. The provider checks access when a review runs."
+        status={unavailable ? {
+          type: "warning",
+          message: "No suggestions for this provider.",
+        } : undefined}
       />
+      {!unavailable && (
+        <VStack padding={2}>
+          <Text type="supporting">
+            {state === "loading"
+              ? "Loading model suggestions…"
+              : models.length === 1 ? "1 model listed" : models.length + " models listed"}
+          </Text>
+        </VStack>
+      )}
       {value.length > LONG_MODEL_NAME && (
         <Text type="supporting" style={{ overflowWrap: "anywhere" }}>
           Selected model · {value}

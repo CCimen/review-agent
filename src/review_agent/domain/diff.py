@@ -100,18 +100,37 @@ def _storage_bytes(data: _BlockData) -> int:
     return sys.getsizeof(data) + (sum(map(sys.getsizeof, data)) if isinstance(data, tuple) else 0)
 
 
+_NON_BMP = re.compile(r"[\U00010000-\U0010ffff]")
+
+
+def _path_key(path: str) -> str | bytes:
+    # One non-BMP character widens the entire Python string to four bytes
+    # per character. Use the same lossless key for indexing and lookup.
+    if path.isascii() or not _NON_BMP.search(path):
+        return path
+    try:
+        return path.encode()
+    except UnicodeEncodeError:
+        # An unpaired surrogate in a query must not alias a real filename.
+        return path
+
+
 @dataclass(frozen=True, slots=True)
 class _DiffChunk:
-    path: str
+    path_key: str | bytes
     # Bare bytes are one locally compressed block. Tuples hold uncompressed UTF-8.
     data: _BlockData
     chars: int
     content_sha256: bytes
 
+    @property
+    def path(self) -> str:
+        return self.path_key if isinstance(self.path_key, str) else self.path_key.decode()
+
     @classmethod
     def create(cls, path: str, text: str) -> _DiffChunk:
         if text.isascii():
-            return cls(path, text, len(text), hashlib.sha256(text.encode()).digest())
+            return cls(_path_key(path), text, len(text), hashlib.sha256(text.encode()).digest())
 
         # One wide character can quadruple the storage of the whole Python string.
         # Split by character, never by byte, and hash the same UTF-8 bytes we keep.
@@ -120,7 +139,7 @@ class _DiffChunk:
         for block in blocks:
             digest.update(block)
         data = blocks if _storage_bytes(blocks) < sys.getsizeof(text) else text
-        return cls(path, data, len(text), digest.digest())
+        return cls(_path_key(path), data, len(text), digest.digest())
 
     def compressed(self) -> _DiffChunk:
         if isinstance(self.data, (bytes, _PackedPages)) or self.chars < 512:
@@ -132,7 +151,7 @@ class _DiffChunk:
         packed = pages[0] if len(pages) == 1 else _PackedPages(pages)
         if _storage_bytes(packed) >= _storage_bytes(self.data):
             return self
-        return _DiffChunk(self.path, packed, self.chars, self.content_sha256)
+        return _DiffChunk(self.path_key, packed, self.chars, self.content_sha256)
 
     def read(self, start: int = 0, end: int | None = None) -> str:
         if isinstance(self.data, str):
@@ -155,9 +174,9 @@ class PreparedDiff:
 
     def __init__(self, chunks: list[_DiffChunk], unavailable: list[str]) -> None:
         self._chunks = tuple(chunks)
-        self._by_path: dict[str, _DiffChunk] = {}
+        self._by_path: dict[str | bytes, _DiffChunk] = {}
         for chunk in chunks:
-            self._by_path.setdefault(chunk.path, chunk)
+            self._by_path.setdefault(chunk.path_key, chunk)
         self._unavailable = tuple(unavailable)
         self._unavailable_set = frozenset(unavailable)
 
@@ -173,7 +192,7 @@ class PreparedDiff:
             sys.getsizeof(self) + sys.getsizeof(self.__dict__)
             + sys.getsizeof(self._chunks) + sys.getsizeof(self._by_path)
             + sys.getsizeof(self._unavailable) + sys.getsizeof(self._unavailable_set)
-            + sum(sys.getsizeof(chunk) + sys.getsizeof(chunk.path)
+            + sum(sys.getsizeof(chunk) + sys.getsizeof(chunk.path_key)
                   + _storage_bytes(chunk.data) + sys.getsizeof(chunk.chars)
                   + sys.getsizeof(chunk.content_sha256)
                   for chunk in self._chunks)
@@ -200,7 +219,7 @@ class PreparedDiff:
         unavailable: list[str] = []
         used = spent = 0
         for path in paths:
-            chunk = self._by_path.get(path)
+            chunk = self._by_path.get(_path_key(path))
             if chunk is None:
                 (unavailable if path in self._unavailable_set else exact).append(path)
                 continue
@@ -225,7 +244,7 @@ class PreparedDiff:
     ) -> AssembledDiff:
         if only_path is not None:
             selected_unavailable = [only_path] if only_path in self._unavailable_set else []
-            match = self._by_path.get(only_path)
+            match = self._by_path.get(_path_key(only_path))
             if match is None:
                 return AssembledDiff(
                     "",

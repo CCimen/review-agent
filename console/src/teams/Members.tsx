@@ -7,9 +7,9 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { Table, pixel, proportional, type TableColumn } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type InputHTMLAttributes, useLayoutEffect, useRef, useState } from "react";
-import { type Team, type TeamMemberPage, read, write } from "../api";
+import { type Team, type TeamMemberPage, isTemporaryFailure, read, write } from "../api";
 import type { components } from "../api.generated";
 import { isAdmin, ScopedLink as Link, useScope } from "../scope";
 import { ConfirmAction } from "../shared/ConfirmAction";
@@ -30,11 +30,14 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const [offset, setOffset] = useState(0);
   const membersKey = ["team-members", team.id, "scoped", scope.key];
   const pageKey = [...membersKey, offset];
+  // A rejected save can replace the rows that own removal confirmations.
+  const mutationKey = ["membership-write", scope.current.id, team.id];
+  const writing = useIsMutating({ mutationKey }) > 0;
   const [removalError, setRemovalError] = useState<Error | null>(null);
-  // A tab switch unmounts Members. Keep the check with the account and team,
-  // outside the member pages that it resets. Only a denial or Retry starts it.
+  // Retain only the check result across workspace switches, as long as
+  // the team detail can still supply a cached role. Member pages are evicted.
   const accessCheck = useQuery({
-    queryKey: ["membership-access", team.id, "scoped", scope.key],
+    queryKey: ["membership-access", team.id, scope.key],
     enabled: false,
     retry: false,
     networkMode: "always",
@@ -118,6 +121,8 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
     return (
       <ConfirmAction
         label="Remove member"
+        mutationKey={mutationKey}
+        canConfirm={!writing}
         path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
         description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
         onOpenChange={() => setRemovalError(null)}
@@ -168,11 +173,14 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
     { key: "active", header: "Access", width: pixel(150), renderCell: access },
   ];
   const save = useMutation({
+    mutationKey,
+    networkMode: "always",
+    retry: false,
     mutationFn: (member: { email: string; role: TeamRole }) =>
       write(`/api/teams/${team.id}/members`, "PUT", {
         ...member,
         reason: "Team membership updated",
-      } satisfies components["schemas"]["TeamMemberUpdate"]),
+      } satisfies components["schemas"]["TeamMemberUpdate"], AbortSignal.timeout(30_000)),
     onError: error => {
       if (teamAccessDenied(error)) return checkAccess();
     },
@@ -195,7 +203,7 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       </Banner>
     );
   }
-  const canSave = !!email.trim() && role !== "" && !unchanged && !save.isPending;
+  const canSave = !!email.trim() && role !== "" && !unchanged && !writing;
   return (
     <>
       <Heading level={2}>Members</Heading>
@@ -273,7 +281,13 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
                 />
               </Grid>
 
-              {save.isError ? (
+              {save.isError && isTemporaryFailure(save.error) ? (
+                <Banner
+                  status="warning"
+                  title="Could not confirm the membership change"
+                  description="It may still complete. Check the member’s role before trying again."
+                />
+              ) : save.isError ? (
                 <Text as="p" role="alert">
                   {save.error.message}
                 </Text>
@@ -340,14 +354,14 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
             label={"Previous"}
             variant="secondary"
             type="submit"
-            isDisabled={!offset}
+            isDisabled={writing || !offset}
             onClick={() => setOffset(Math.max(0, offset - 50))}
           />
           <Button
             label={"Next"}
             variant="secondary"
             type="submit"
-            isDisabled={!query.data?.next_offset}
+            isDisabled={writing || !query.data?.next_offset}
             onClick={() => setOffset(query.data?.next_offset ?? 0)}
           />
         </HStack>

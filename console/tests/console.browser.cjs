@@ -24,6 +24,7 @@ for (const [name, verify, options] of [
   ["denied history workspace", require("./membership.browser.cjs").deniedHistory],
   ["membership selector timeout and retry", require("./membership.browser.cjs").stalledSelector],
   ["membership demotion across tabs", require("./membership.browser.cjs").demotion],
+  ["pending membership changes", require("./membership.browser.cjs").pendingWrites],
   ["membership revocation", require("./membership.browser.cjs").revocation],
   ["membership refresh after a missing target", require("./membership.browser.cjs").missingTarget],
   ["team membership, policy drafts and access", require("./model-policy.browser.cjs")],

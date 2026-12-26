@@ -54,11 +54,15 @@ exports.revocation = async function verifyMembershipRevocation({ page, touch }) 
 
 // A viewer can still read the list. That response alone cannot authorize editing.
 exports.demotion = async function verifyDemotion({ page, touch }) {
-  const { btn, click, owner, selectLast, team } = await openMembers(page, touch, "member");
+  const { btn, click, data, owner, selectLast, team } = await openMembers(page, touch, "member");
   await click(btn("Viewer"));
   await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
   const access = Promise.withResolvers();
-  await page.route(/\/api\/(me|teams\/1)$/, route => access.promise.then(() => route.fallback()));
+  let unavailable = true;
+  await page.route(/\/api\/(me|teams\/1)$/, async route => {
+    await access.promise;
+    return unavailable ? route.fulfill({ status: 503, json: {} }) : route.fallback();
+  });
   await page.route(members, route => route.fulfill({ status: 403, json: {} }));
   const list = page.waitForResponse("**/api/teams/1/members?*");
   await click(btn("Save membership"));
@@ -75,9 +79,31 @@ exports.demotion = async function verifyDemotion({ page, touch }) {
   assert.equal(await controls.count(), 0);
   assert(await checking.isVisible());
 
+  access.resolve();
+  const retry = btn("Retry access check");
+  await retry.waitFor();
+
+  // Back can restore the old team role while both access reads still fail.
+  const other = { ...team, id: 2, name: "Other workspace" };
+  data["/api/teams"] = { items: [team, other], total: 2 };
+  data["/api/teams/2"] = other;
+  data["/api/teams/2/repositories"] = { items: [], next_after_id: null };
+  if (touch) await click(btn("Open navigation"));
+  await click(page.getByRole("link", { name: "Teams", exact: true }));
+  const link = page.getByRole("link", { name: other.name, exact: true });
+  await click(link);
+  await page.getByRole("heading", { name: other.name, level: 1 }).waitFor();
+  await page.goBack();
+  await link.waitFor();
+  await page.goBack();
+  await retry.or(btn("Add or change a member")).waitFor();
+  assert.equal(await controls.count(), 0);
+  assert(await retry.isVisible());
+
   team.role = "viewer";
   owner.access_revision++;
-  access.resolve();
+  unavailable = false;
+  await click(retry);
   await page.getByText(member.email).waitFor();
   assert.equal(await controls.count(), 0);
 };
@@ -173,4 +199,28 @@ exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
   await page.getByText("Membership saved.").waitFor();
   assert.deepEqual(writes, [[unknown, "maintainer"], [member.email, "maintainer"]]);
   assert.equal(await page.getByRole("alert").count(), 0);
+};
+
+exports.pendingWrites = async function verifyPendingWrites({ page, touch }) {
+  const { btn, click, selectLast, afterRender } = await openMembers(page, touch, "owner");
+  await click(btn("Viewer"));
+  await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
+  await click(btn("Remove member"));
+  const save = btn("Save membership");
+  const confirm = btn("Remove member").nth(1);
+  assert(await save.isEnabled() && await confirm.isEnabled());
+
+  const held = Promise.withResolvers();
+  const target = touch ? members + "/peer/remove" : members;
+  await page.route(target, route => held.promise.then(() => route.fulfill(
+    touch ? { status: 503, json: {} } : { json: { ...member, role: "maintainer" } }
+  )), { times: 1 });
+  const sending = page.waitForRequest(target);
+  await click(touch ? confirm : save);
+  assert.equal((await sending).method(), touch ? "POST" : "PUT");
+  await afterRender();
+  const blocked = await (touch ? save : confirm).isDisabled();
+  held.resolve();
+  await page.getByText(touch ? "Could not confirm the action." : "Membership saved.").waitFor();
+  assert(blocked, touch ? "Save remained enabled during removal" : "Removal remained enabled during save");
 };

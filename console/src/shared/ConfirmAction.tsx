@@ -3,7 +3,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
-import { useMutation } from "@tanstack/react-query";
+import { type MutationKey, useMutation } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { APIError, isTemporaryFailure, write } from "../api";
 import { Form } from "../ui";
@@ -15,6 +15,7 @@ export function ConfirmAction({
   description,
   onConfirmed,
   method = "POST",
+  mutationKey,
   danger = false,
   width,
   variant = "secondary",
@@ -33,6 +34,7 @@ export function ConfirmAction({
   description: string;
   onConfirmed: () => Promise<unknown>;
   method?: "POST" | "PUT";
+  mutationKey?: MutationKey;
   danger?: boolean;
   /** Set when the trigger shares a column with another button, so the two
    *  take the same width instead of each sizing to its own label. */
@@ -59,6 +61,7 @@ export function ConfirmAction({
   }
   const [reason, setReason] = useState("");
   const action = useMutation({
+    mutationKey,
     // Never replay a confirmation when a connection or session returns.
     networkMode: "always",
     retry: false,

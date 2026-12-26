@@ -582,7 +582,7 @@ class UsageReportTests(ReportingTestCase):
                          (%s, 3, 'check_rerun', '{}', '{}', NULL, NULL, NULL)""",
                 (automatic.id, later, rerun.id),
             )
-            grants = ((1, "Alice", start), (2, "Bob", start), (3, "Clara", later), (4, "Dana", end), (5, "Eve", later))
+            grants = ((1, "Alice", start), (2, "Bob", start), (3, "Clara", start), (4, "Dana", end), (5, "Eve", later))
             for uid, login, granted in grants:
                 connection.execute(
                     """INSERT INTO review_agent.repository_review_requesters
@@ -615,6 +615,9 @@ class UsageReportTests(ReportingTestCase):
         unmatched = console_application.unmatched_grants(self.runtime, access=access, window=window)
         self.assertEqual([row.requester for row in unmatched.items], ["Bob", "Eve"])
         self.assertEqual([row.checked_since for row in unmatched.items], [start, later])
+        # Clara's rerun lands exactly on the excluded end of this shorter period.
+        earlier = console_application.unmatched_grants(self.runtime, access=access, window=replace(window, end=later))
+        self.assertEqual([row.requester for row in earlier.items], ["Bob", "Clara"])
         # Alice's request matches only its own repository and only in the original window.
         alice = replace(window, requester="Alice")
         page = console_application.unmatched_grants(self.runtime, access=self.admin_access, window=alice)

@@ -110,3 +110,28 @@ module.exports = async function verifyUsage({ page, touch }) {
   await link("Grant follow-up").waitFor();
   assert.match(await link("alice").getAttribute("href"), /view=requests/);
 };
+
+module.exports.dailyCounts = async function verifyDailyCounts({ page, touch }) {
+  const { click, data } = await asOwner(page, touch);
+  const counts = {
+    requests: 11, published_reviews: 11, reviewed_prs: 11, failed_requests: 0,
+    median_publication_seconds: 1, p95_publication_seconds: 1, total_tokens: null,
+  };
+  data["/api/overview"] = {
+    window_start: "2026-09-01T00:00:00Z", window_end: "2026-09-07T00:00:00Z",
+    window: counts, lifetime: counts, recent_failure_reasons: [],
+    daily_publications: [[1, 5], [2, 2], [4, 1], [5, 1], [6, 2]].map(([day, published_reviews]) =>
+      ({ date: `2026-09-0${day}`, published_reviews })),
+  };
+  await page.goto("/overview");
+  const toggle = page.getByRole("button", { name: "Daily counts (UTC)" });
+  const days = page.getByRole("list", { name: "Published reviews by UTC date" });
+  await click(toggle);
+  await days.waitFor();
+  const rows = days.getByRole("listitem");
+  assert.equal(await rows.count(), 6);
+  assert.match(await rows.nth(1).innerText(), /Sep 2, 2026\s+2 reviews/);
+  assert.match(await rows.nth(2).innerText(), /Sep 3, 2026\s+0 reviews/);
+  await click(toggle);
+  await days.waitFor({ state: "hidden" });
+};

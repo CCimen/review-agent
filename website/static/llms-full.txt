@@ -3056,9 +3056,13 @@ check across the platform. A team filter limits the preview, but the pause
 and workload figures apply to the entire connection. Repositories without
 a team use the default connection.
 
-Running reviews can finish. Queued reviews wait on their original connection
-even if their team switches. If the preview is temporarily unavailable, retry
-or pause without it. After an access denial or revision conflict, verify the
+Running jobs can finish. A [split review](OPERATIONS.md#split-reviews) may
+still need another job to publish its results. Queued jobs wait on the
+original connection even if the team switches to another one. Choose
+**Enable connection** to let those jobs run.
+
+If the preview is temporarily unavailable, retry or pause without it.
+After an access denial or revision conflict, verify the
 current connection again before pausing. If confirmation fails without a
 response, check the connection's status before trying again.
 

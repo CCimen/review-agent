@@ -11,7 +11,7 @@ import type { components } from "../api.generated";
 import { useScope } from "../scope";
 import { ConfirmAction } from "../shared/ConfirmAction";
 import { time } from "../ui";
-import { type Connection, connectionKey } from "./connectionQueries";
+import { type Connection, connectionKey, pauseEffect } from "./connectionQueries";
 
 export function PauseConnection({
   connection,
@@ -68,7 +68,7 @@ export function PauseConnection({
       size={size}
       path={scope.path(`${base}/enabled`)}
       body={{ expected_revision: connection.revision, enabled: false }}
-      description="Pausing stops dispatch, but new requests can still queue. Running reviews can finish. Queued reviews wait on this connection even if their team switches."
+      description={`New requests can still queue. ${pauseEffect} Switching a team to another connection leaves queued jobs here.`}
       onOpenChange={(open) => (open ? check() : preview.reset())}
       canConfirm={current || allowWithoutPreview}
       onError={(error) => {

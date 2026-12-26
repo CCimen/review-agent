@@ -3,6 +3,7 @@ const { asOwner, controlDeadlines, editableConnection } = require("./admin.brows
 
 const { properties } = require("../openapi.json").components.schemas.DeploymentSettings;
 const defaults = Object.fromEntries(Object.entries(properties).map(([k, v]) => [k, v.default]));
+const secondaryReset = 1_700_604_800;
 
 // Both editors guard a dirty provider change while navigating and saving.
 async function changeProvider(admin, url, releaseSave) {
@@ -13,7 +14,56 @@ async function changeProvider(admin, url, releaseSave) {
   const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
   await page.goto(settings ? "/settings?days=30&team_id=1" : url);
   const editor = page.getByRole("button", { name: /Edit name, capacity/ });
-  if (!settings) await click(editor);
+  if (!settings) {
+    await editor.waitFor();
+    const quota = page.getByRole("table", { name: "Provider quota windows" });
+    await quota.getByText("37% used").waitFor();
+    await quota.getByRole("columnheader", { name: touch ? "Quota by window" : "Remaining" }).waitFor();
+    const extra = "AdditionalDevelopmentCapacityForTeamReviews";
+    const unreported = quota.getByRole("row").filter({ hasText: extra });
+    assert.match(await unreported.innerText(), /Status unknown/);
+    assert.doesNotMatch(await unreported.innerText(), /%/);
+    const reset = await page.evaluate(seconds =>
+      new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+      secondaryReset);
+    for (const [label, used, remaining, resets] of [
+      ["5 hours · Primary", "37% used", "63%", "Unknown"],
+      ["7 days · Secondary", "100% used", "0%", reset],
+    ]) {
+      const row = quota.getByRole("row").filter({ hasText: label });
+      const values = touch ? [`Remaining · ${remaining}`, `Resets · ${resets}`] : [remaining, resets];
+      for (const text of ["Codex", used, ...values]) {
+        assert(await row.getByText(text, { exact: true }).isVisible(), `${label}: ${text}`);
+      }
+      assert.match(await row.innerText(), /Usage allowed/);
+    }
+    if (touch) {
+      await unreported.getByText("Remaining · Unknown", { exact: true }).waitFor();
+    } else {
+      const buckets = quota.getByRole("rowheader");
+      assert.deepEqual(await buckets.allTextContents(), ["Codex", "Codex", extra]);
+      assert.equal(await unreported.getByRole("cell").nth(1).innerText(), "Unknown");
+      assert(await buckets.last().evaluate(cell => cell.scrollWidth <= cell.clientWidth));
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await admin.afterRender();
+    await page.route(url => url.pathname === endpoint + "/quota/openai-codex" &&
+      url.searchParams.get("refresh") === "true", route => route.fulfill({ status: 503, json: {} }));
+    await click(btn("Refresh quota"));
+    // A provider can pause both windows without changing their percentages.
+    const [codex, other] = admin.data[endpoint + "/quota/openai-codex"].snapshot.buckets;
+    codex.allowed = false;
+    other.limit_reached = true;
+    await click(btn("Retry quota"));
+    for (const used of ["37% used", "100% used"]) {
+      await quota.getByRole("row").filter({ hasText: used }).getByText(/Usage paused/).waitFor();
+    }
+    assert.match(await unreported.innerText(), /Limit reached/);
+    assert.equal(await quota.getByText(/Usage allowed/).count(), 0);
+    const suggestions = "**/api/model-connections/1/models";
+    assert.equal((await page.requests()).some(r => r.url().endsWith(endpoint + "/models")), false);
+    await Promise.all([page.waitForRequest(suggestions), click(editor)]);
+  }
   const provider = page.getByRole("combobox", { name: "Provider", exact: true });
   const model = page.getByRole("combobox", { name: /^Model\b/ });
   const submit = btn(settings ? "Save settings" : "Save connection");
@@ -444,6 +494,17 @@ exports.connection = async function verifyConnection({ page, touch }) {
   const releaseSave = Promise.withResolvers();
   const choice = { provider: "openai-codex", model: "example", reasoning_efforts: ["high", "low"] };
   const connection = editableConnection();
+  connection.accounts = [{ provider: "openai-codex", verified: true, revision: 1 }];
+  admin.data[endpoint + "/quota/openai-codex"] = {
+    provider: "openai-codex", stale: false, refreshing: false, next_refresh_at: null,
+    snapshot: { fetched_at: 1700000000, reset_credits_available: null, buckets: [
+      { id: "codex", allowed: true, windows: [
+        { kind: "primary", used_percent: 37, duration_seconds: 18000, resets_at: null },
+        { kind: "secondary", used_percent: 100, duration_seconds: 604800, resets_at: secondaryReset },
+      ] },
+      { id: "extra", name: "AdditionalDevelopmentCapacityForTeamReviews", allowed: null, windows: [] },
+    ] },
+  };
   await page.route("**" + endpoint, async route => {
     const req = route.request();
     if (req.method() === "PATCH") {
@@ -479,10 +540,21 @@ exports.connection = async function verifyConnection({ page, touch }) {
     { name: "Shared", allowed_routes, expected_revision: 3, max_concurrency: 6 },
   ]);
 
-  // Replace the first row while its picker is open, before any edit.
+  // A successful runtime response may still require manual model names.
+  admin.data[endpoint + "/runtime"] = { configured: false, accounts: [] };
+  let lookups = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === endpoint + "/models") lookups++;
+  });
   await page.goto(url);
+  await page.getByText("Control not configured", { exact: true }).waitFor();
   await click(page.getByRole("button", { name: /Edit name, capacity/ }));
   await btn("replacement").waitFor();
+  await admin.afterRender();
+  assert.equal(lookups, 0);
+  await page.getByText(/Type the exact name and press Enter/).waitFor();
+
+  // Replace the first row while its picker is open, before any edit.
   await click(provider);
   const codex = page.getByRole("option", { name: "OpenAI Codex" });
   await codex.waitFor();
@@ -581,4 +653,35 @@ exports.connection = async function verifyConnection({ page, touch }) {
   assert.deepEqual(writes.splice(0), [
     { name: "Updated", allowed_routes: savedRoutes, expected_revision: revision + 3, max_concurrency: 7 },
   ]);
+};
+
+// The first choice can become visible before the runtime check finishes.
+exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
+  const { btn, click, data, afterRender } = await asOwner(page, touch);
+  const path = "/api/model-connections/1";
+  const provider = "openai-codex";
+  data[path] = { ...editableConnection(), allowed_routes: [], accounts: [{ provider, verified: false }] };
+  data[path + "/runtime"].accounts = [{ provider, availability: "disconnected" }];
+  const runtime = Promise.withResolvers();
+  if (touch) await page.route(path + "/runtime", route => runtime.promise.then(() => route.fallback()));
+  const lookupCount = async () => (await page.requests()).filter(
+    request => new URL(request.url()).pathname === path + "/models",
+  ).length;
+  await page.goto("/model-connections/1");
+  if (!touch) await page.getByText("No credential found", { exact: true }).waitFor();
+  await click(page.getByRole("button", { name: /Edit name, capacity/ }));
+  await afterRender();
+  assert.equal(await lookupCount(), 0);
+  await click(btn("Add a model choice"));
+  if (touch) {
+    await page.getByText("Loading the models Hermes lists for this account.").waitFor();
+    assert.equal(await lookupCount(), 0);
+    runtime.resolve();
+  }
+  await page.getByText(/^Suggestions are the models/).waitFor();
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  if (touch) await model.tap();
+  else await model.focus();
+  await page.getByRole("option", { name: /original/ }).waitFor();
+  assert.equal(await lookupCount(), 1);
 };

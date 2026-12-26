@@ -10,6 +10,7 @@ async function asOwner(page, touch) {
   const data = {
     "/api/overview": { active_requests: 0 },
     "/api/providers/models": { capability: { configured: true }, items: models },
+    "/api/model-connections/1/runtime": { configured: true, accounts: [] },
     "/api/model-connections/1/models": models,
     "/api/me": owner, "/api/version": { version: "development" },
     "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
@@ -75,20 +76,27 @@ async function controlDeadlines(page) {
 
 function sharedConnection() {
   return { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
-    revision: 2, max_concurrency: 4, allowed_routes: [] };
+    revision: 2, max_concurrency: 4, allowed_routes: [], accounts: [] };
 }
 
 function editableConnection() {
-  return { ...sharedConnection(), accounts: [], can_configure: true, can_manage: true,
+  return { ...sharedConnection(), can_configure: true, can_manage: true,
     allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
 }
 
 function setTeamModels(data) {
   const shared = sharedConnection();
+  shared.accounts = [{ provider: "openai-codex", revision: 1, verified: false, label: "" }];
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
   const choice = { provider: "openai-codex", model: "example", reasoning_efforts: ["high", "low"] };
   const dedicated = { ...shared, id: 2, name: "Dedicated", team_id: 1, runtime_key: "dedicated",
-    revision: 7, allowed_routes: [choice] };
+    revision: 7, allowed_routes: [
+      { provider: "anthropic", model: "alternate", reasoning_efforts: ["high"] },
+      choice,
+    ], accounts: [
+      { provider: "anthropic", verified: true, label: "" },
+      { provider: "openai-codex", verified: true, label: "Build reviews" },
+    ] };
   const policy = { team_id: 1, connection: shared, connection_id: null, revision: 5, max_concurrency: 4,
     provider: null, model: null, reasoning_effort: null, effective_provider: "openai-codex",
     effective_model: "example", effective_reasoning_effort: "high" };

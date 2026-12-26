@@ -436,13 +436,14 @@ test("account quota preserves actual windows, small percentages, and shared scop
       ],
     ],
   );
-  assert.match(html, /includes usage by other teams/);
+  assert.match(html, /Totals include other teams/);
+  assert.match(html, /View token usage/);
   assert.match(html, /99.5%/);
   assert.match(html, /0.5% used/);
   assert.match(html, /2 hours/);
   assert.match(html, /3 days/);
   assert.match(html, /Available usage resets: 0/);
-  assert.match(html, /Stale observation/);
+  assert.match(html, /This reading may be out of date/);
   assert.match(html, /Unknown/);
   assert.match(html, /Other &lt;script&gt;bucket&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>|Weekly|Session quota/);
@@ -1808,7 +1809,10 @@ test("new model choices prefer the last choice, then a verified account, then th
 
 test("team capacity uses the newest revision of the assigned connection", async () => {
   const { TeamModels } = await server.ssrLoadModule("/src/teams/TeamModels.tsx");
-  const older = { id: 1, name: "Shared", state: "enabled", allowed_routes: [], revision: 3, max_concurrency: 4 };
+  const older = {
+    id: 1, name: "Shared", team_id: null, state: "enabled", allowed_routes: [],
+    accounts: [], revision: 3, max_concurrency: 4,
+  };
   const newer = { ...older, revision: 4, max_concurrency: 1 };
   const other = { ...older, id: 2, name: "Dedicated", revision: 5, max_concurrency: 8 };
   for (const [connection, listed] of [[older, newer], [newer, older]]) {
@@ -1819,4 +1823,24 @@ test("team capacity uses the newest revision of the assigned connection", async 
     ]);
     assert.match(textContent(html), /1 parallel job shared by its teams/);
   }
+});
+
+test("dedicated connection recovery directs the team to the role that can act", async () => {
+  const { TeamModels } = await server.ssrLoadModule("/src/teams/TeamModels.tsx");
+  function summary(state, maintain) {
+    const connection = { id: 2, name: "Dedicated", team_id: 1, state, accounts: [],
+      can_manage: maintain, allowed_routes: [], revision: 1, max_concurrency: 4 };
+    const policy = { team_id: 1, connection, max_concurrency: 2, effective_provider: "openai-codex", effective_model: "test" };
+    return textContent(renderConsolePage(createElement(TeamModels, { team: { id: 1 }, maintain }), [
+      [scopedKey(["team-model-policy", 1], "member"), policy],
+      [scopedKey(["model-connections", "team-options", 1, 0], "member"), { items: [connection] }],
+    ], "/teams", "member"));
+  }
+  for (const maintain of [false, true]) {
+    assert.match(summary("needs_attention", maintain), /platform owner must reconcile/);
+  }
+  const paused = summary("disabled", false);
+  assert.match(paused, /Running jobs can finish/);
+  assert.match(paused, /Queued jobs, including the final job of a split review, wait until this connection is enabled/);
+  assert.match(paused, /Contact a team maintainer/);
 });

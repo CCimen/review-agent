@@ -12,7 +12,8 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { read } from "./api";
 import type { components } from "./api.generated";
-import { useScope } from "./scope";
+import { isAdmin, ScopedLink as Link, useScope } from "./scope";
+import { useTableLayout } from "./useTableLayout";
 import { number, time } from "./ui";
 
 type Connection = components["schemas"]["ModelConnection"];
@@ -35,6 +36,99 @@ function windowDuration(seconds: number | null) {
 
 const quotaTime = (seconds: number | null) =>
   seconds === null ? "Unknown" : time(new Date(seconds * 1000).toISOString());
+
+type Bucket = components["schemas"]["QuotaBucket"];
+
+function QuotaWindows({ buckets }: { buckets: Bucket[] }) {
+  // Allow room for all five headings at the current text size.
+  const { compact, ref } = useTableLayout(680);
+  const rows = buckets.flatMap((bucket) => {
+    const windows = bucket.windows.length ? bucket.windows : [null];
+    return windows.map((window) => {
+      const used = window?.used_percent;
+      return {
+        id: `${bucket.id}:${window?.kind ?? "unknown"}`,
+        bucket: bucket.name ?? (bucket.id === "codex" ? "Codex" : bucket.id),
+        model: bucket.normal_model_slug,
+        window: window
+          ? `${windowDuration(window.duration_seconds)} · ${window.kind === "primary" ? "Primary" : "Secondary"}`
+          : "Window unknown",
+        remaining: used == null ? null : `${number.format(Math.max(0, 100 - used))}%`,
+        used: used == null ? null : `${number.format(used)}% used`,
+        reset: quotaTime(window?.resets_at ?? null),
+        status: bucket.allowed === true ? "Usage allowed"
+          : bucket.allowed === false ? "Usage paused"
+            : bucket.limit_reached ? "Limit reached" : "Status unknown",
+      };
+    });
+  });
+  const headings = compact
+    ? ["Quota by window"]
+    : ["Quota bucket", "Window", "Remaining", "Resets", "Provider status"];
+  return (
+    <VStack ref={ref}>
+      <Table aria-label="Provider quota windows" verticalAlign="top">
+        <TableHeader>
+          <TableRow>
+            {headings.map(label => <TableHeaderCell key={label} scope="col">{label}</TableHeaderCell>)}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(row => {
+            const bucket = (
+              <VStack gap={1}>
+                <Text weight="medium" textWrap="wrap" style={{ overflowWrap: "anywhere" }}>
+                  {row.bucket}
+                </Text>
+                {row.model && (
+                  <Text
+                    color="secondary"
+                    type="supporting"
+                    textWrap="wrap"
+                    style={{ overflowWrap: "anywhere" }}
+                  >
+                    Provider model · {row.model}
+                  </Text>
+                )}
+              </VStack>
+            );
+            const remaining = (
+              <VStack gap={1}>
+                <Text weight="medium">
+                  {compact ? "Remaining · " : ""}{row.remaining ?? "Unknown"}
+                </Text>
+                {row.used && <Text color="secondary" type="supporting">{row.used}</Text>}
+              </VStack>
+            );
+            return (
+              <TableRow key={row.id}>
+                {compact ? (
+                  <TableCell>
+                    <VStack gap={1}>
+                      {bucket}
+                      <Text>{row.window}</Text>
+                      {remaining}
+                      <Text>Resets · {row.reset}</Text>
+                      <Text>Provider · {row.status}</Text>
+                    </VStack>
+                  </TableCell>
+                ) : (
+                  <>
+                    <TableHeaderCell scope="row">{bucket}</TableHeaderCell>
+                    <TableCell>{row.window}</TableCell>
+                    <TableCell>{remaining}</TableCell>
+                    <TableCell>{row.reset}</TableCell>
+                    <TableCell>{row.status}</TableCell>
+                  </>
+                )}
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </VStack>
+  );
+}
 
 export function ConnectionQuota({ connection }: { connection: Connection }) {
   const scope = useScope();
@@ -75,24 +169,30 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
         queryKey: key,
         queryFn: ({ signal }) =>
           read<AccountQuota>(scope.path(`${path}?refresh=true`), signal),
+        // An automatic retry can use the observer's cached read instead of refresh=true.
+        retry: false,
         staleTime: 0,
       });
     },
   });
   const error = query.error ?? refresh.error;
-  const data = error ? undefined : query.data;
+  const data = enabled && !error ? query.data : undefined;
   const snapshot = data?.snapshot;
   return (
     <VStack gap={4} as="section">
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
         <VStack gap={3}>
-          <Heading level={2}>Account quota</Heading>
-          <Text as="p">
-            {connection.team_id === null
-              ? "This shared account includes usage by other teams and outside Review Agent."
-              : "Provider totals for this account include any use outside Review Agent."}{" "}
-            Team review activity is available in the Overview.
-          </Text>
+          <Heading level={2}>OpenAI Codex quota</Heading>
+          {enabled && (
+            <Text as="p">
+              {connection.team_id === null
+                ? "Totals include other teams and activity outside Review Agent."
+                : "Totals include activity outside Review Agent."}{" "}
+              {isAdmin(scope.current.role)
+                ? <Link to="/usage">View token usage</Link>
+                : <Link to="/history">View reviews</Link>}
+            </Text>
+          )}
         </VStack>
         {enabled ? (
           <Button
@@ -102,8 +202,7 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
                 : "Refresh quota",
             )}
             variant="secondary"
-            type="submit"
-
+            type="button"
             isDisabled={refresh.isPending || data?.refreshing}
             onClick={() => refresh.mutate()}
           />
@@ -111,16 +210,17 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
       </HStack>
       {!enabled ? (
         <Text as="p">
-          OpenAI Codex quota is unavailable until a connection maintainer
-          verifies the account.
+          {connection.state === "retired"
+            ? "Quota checks stop when a connection is retired."
+            : "No verified OpenAI Codex account is recorded for this connection."}
         </Text>
       ) : error ? (
         <VStack gap={3} role="alert">
           <Text as="p">{error.message}</Text>
           <Button
-            label={"Retry quota"}
+            label="Retry quota"
             variant="primary"
-            type="submit"
+            type="button"
             onClick={() => {
               refresh.reset();
               void query.refetch();
@@ -144,10 +244,13 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
             ? "The last successful observation is shown below."
             : "Quota is currently unknown."}
           {data.next_refresh_at !== null
-            ? ` Next retry: ${quotaTime(data.next_refresh_at)}.`
+            ? ` Next retry at ${quotaTime(data.next_refresh_at)}.`
             : ""}
         </Text>
       ) : null}
+      {data?.unavailable_reason === "not_supported" && (
+        <Text as="p">This account does not report quota.</Text>
+      )}
       {data?.unavailable_reason === "account_unavailable" ? (
         <Text as="p">
           The provider account is unavailable. A connection maintainer can check
@@ -160,7 +263,7 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
             OpenAI Codex{snapshot.plan ? ` · ${snapshot.plan}` : ""} · Last
             successful check {quotaTime(snapshot.fetched_at)}
             {data?.stale
-              ? " · Stale observation; remaining quota may have changed"
+              ? " · This reading may be out of date"
               : ""}
           </Text>
           {snapshot.spend_control_reached ? (
@@ -175,99 +278,7 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
             </Text>
           ) : null}
           {snapshot.buckets.length ? (
-            <VStack
-              gap={4}
-
-              role="region"
-              tabIndex={0}
-              aria-label="Provider quota windows"
-            >
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Quota bucket</TableHeaderCell>
-                    <TableHeaderCell>Window</TableHeaderCell>
-                    <TableHeaderCell>Remaining</TableHeaderCell>
-                    <TableHeaderCell>Resets</TableHeaderCell>
-                    <TableHeaderCell>Provider status</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {snapshot.buckets.flatMap((bucket) => {
-                    const windows = bucket.windows.length
-                      ? bucket.windows
-                      : [null];
-                    return windows.map((window) => (
-                      <TableRow
-                        key={`${bucket.id}:${window?.kind ?? "unknown"}`}
-                      >
-                        <TableHeaderCell scope="row">
-                          {bucket.name ??
-                            (bucket.id === "codex" ? "Codex" : bucket.id)}
-                          {bucket.normal_model_slug ? (
-                            <Text
-                              color="secondary"
-                              display="block"
-                              type="supporting"
-                            >
-                              Provider model label: {bucket.normal_model_slug}
-                            </Text>
-                          ) : null}
-                        </TableHeaderCell>
-                        <TableCell>
-                          {window
-                            ? windowDuration(window.duration_seconds)
-                            : "Unknown"}
-                          {window ? (
-                            <Text
-                              color="secondary"
-                              display="block"
-                              type="supporting"
-                            >
-                              {window.kind === "primary"
-                                ? "Primary"
-                                : "Secondary"}
-                            </Text>
-                          ) : null}
-                        </TableCell>
-                        <TableCell>
-                          {window?.used_percent !== null &&
-                          window?.used_percent !== undefined ? (
-                            <>
-                              {number.format(
-                                Math.max(0, 100 - window.used_percent),
-                              )}
-                              %
-                              <Text
-                                color="secondary"
-                                display="block"
-                                type="supporting"
-                              >
-                                {number.format(window.used_percent)}% used
-                              </Text>
-                            </>
-                          ) : (
-                            "Unknown"
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {quotaTime(window?.resets_at ?? null)}
-                        </TableCell>
-                        <TableCell>
-                          {bucket.allowed === true
-                            ? "Usage allowed"
-                            : bucket.allowed === false
-                              ? "Usage paused"
-                              : bucket.limit_reached
-                                ? "Limit reached"
-                                : "Unknown"}
-                        </TableCell>
-                      </TableRow>
-                    ));
-                  })}
-                </TableBody>
-              </Table>
-            </VStack>
+            <QuotaWindows buckets={snapshot.buckets} />
           ) : (
             <Text as="p">No quota windows were reported by the provider.</Text>
           )}
@@ -285,10 +296,11 @@ export function ConnectionQuota({ connection }: { connection: Connection }) {
           </Text>
         </>
       ) : null}
-      <Text as="p" color="secondary">
-        Anthropic API keys do not expose subscription quota through this
-        connection. Quota is unknown.
-      </Text>
+      {connection.accounts.some((item) => item.provider === "anthropic" && item.verified) && (
+        <Text as="p" color="secondary">
+          Anthropic API keys do not report subscription quota.
+        </Text>
+      )}
     </VStack>
   );
 }

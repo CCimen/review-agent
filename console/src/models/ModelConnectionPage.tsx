@@ -4,7 +4,7 @@ import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { APIError, read } from "../api";
 import type { components } from "../api.generated";
@@ -18,6 +18,7 @@ import { ConnectionLogin } from "./ConnectionLogin";
 import { PauseConnection } from "./PauseConnection";
 import {
   type Connection,
+  pauseEffect,
   stateNames,
   useConnectionRefresh,
   connectionKey,
@@ -36,6 +37,7 @@ const accountObservations: Record<components["schemas"]["AccountAvailability"], 
 function ConnectionContent({ connection }: { connection: Connection }) {
   const scope = useScope();
   const refresh = useConnectionRefresh();
+  const [editing, setEditing] = useState(false);
   const runtime = useQuery({
     queryKey: ["model-runtime", connection.id, "scoped", scope.key],
     queryFn: ({ signal }) =>
@@ -106,11 +108,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
               a runtime restart” below.
             </Text>
           )}
-          {connection.state === "disabled" ? (
-            <Text as="p">
-              New dispatch is paused. Reviews already running can finish.
-            </Text>
-          ) : null}
+          {connection.state === "disabled" && <Text as="p">{pauseEffect}</Text>}
           {connection.queued_jobs ||
           connection.leased_jobs ||
           connection.active_executions ? (
@@ -198,9 +196,11 @@ function ConnectionContent({ connection }: { connection: Connection }) {
               </MetadataListItem>
               {connection.can_manage ? (
                 <MetadataListItem label="Runtime observation">
-                  {status
-                    ? accountObservations[status]
-                    : runtime.isPending ? "Checking…" : "Unavailable"}
+                  {runtime.data?.configured === false
+                    ? "Control not configured"
+                    : status
+                      ? accountObservations[status]
+                      : runtime.isPending ? "Checking…" : "Unavailable"}
                 </MetadataListItem>
               ) : null}
             </MetadataList>
@@ -276,9 +276,10 @@ function ConnectionContent({ connection }: { connection: Connection }) {
       {connection.can_configure &&
       ["enabled", "disabled"].includes(connection.state) ? (
         <Collapsible
-          defaultIsOpen={false}
+          isOpen={editing}
+          onOpenChange={setEditing}
           trigger={
-            <HStack gap={3} wrap="wrap" vAlign="center">
+            <HStack minHeight={44} vAlign="center">
               Edit name, capacity, and allowed models
             </HStack>
           }
@@ -287,6 +288,10 @@ function ConnectionContent({ connection }: { connection: Connection }) {
             <ConnectionEditor
               key={connection.team_id ?? "shared"}
               connection={connection}
+              modelLookup={
+                editing && runtime.isPending ? "loading"
+                  : editing && runtime.data?.configured ? "ready" : "unavailable"
+              }
             />
           </VStack>
         </Collapsible>

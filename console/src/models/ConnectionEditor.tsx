@@ -72,9 +72,11 @@ function changes(base: Fields, draft: Fields): Partial<Fields> {
 
 export function ConnectionEditor({
   connection,
+  modelLookup = "unavailable",
   done,
 }: {
   connection?: Connection;
+  modelLookup?: "loading" | "ready" | "unavailable";
   done?: () => void;
 }) {
   const scope = useScope();
@@ -124,7 +126,7 @@ export function ConnectionEditor({
         scope.path(`/api/model-connections/${connection?.id}/models`),
         signal,
       ),
-    enabled: connection !== undefined,
+    enabled: modelLookup === "ready" && connection !== undefined && choices.length > 0,
     refetchInterval: false,
     staleTime: 300_000,
   });
@@ -397,13 +399,11 @@ export function ConnectionEditor({
                   provider={choice.provider}
                   value={choice.model}
                   onChange={(model) => updateChoice(index, { model })}
-                  listed={listed.data}
+                  listed={modelLookup === "ready" ? listed.data : undefined}
                   state={
-                    connection === undefined || listed.isError
-                      ? "unavailable"
-                      : listed.isPending
-                        ? "loading"
-                        : "listed"
+                    modelLookup !== "ready" ? modelLookup
+                      : listed.isPending ? "loading"
+                        : listed.isError ? "unavailable" : "listed"
                   }
                 />
               </Grid>

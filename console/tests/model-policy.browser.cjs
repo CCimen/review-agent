@@ -176,13 +176,39 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
 
   await click(btn("Model and account"));
   await capacity.waitFor();
+  await page.getByText("No identity recorded", { exact: true }).waitFor();
   await click(editPolicy);
-  await selectLast(selected, /Dedicated/);
-  await selectLast(page.getByRole("combobox", { name: "Model", exact: true }), /example/);
   if (touch) await limit.tap();
   else await limit.focus();
   await limit.fill("6");
   await limit.press("Tab");
+  // The first shared review records an identity without bumping either revision.
+  // Policy and list polls can see that change in either order.
+  const shared = data["/api/model-connections"].items[0];
+  policy.connection = { ...shared };
+  const verifiedSource = touch ? policy.connection : shared;
+  verifiedSource.accounts = [{ ...shared.accounts[0], verified: true }];
+  await page.clock.fastForward(10_001);
+  await page.getByText("Identity recorded", { exact: true }).waitFor();
+  await page.getByText("Recorded account for OpenAI Codex · Identity recorded", { exact: true }).waitFor();
+  assert.equal(await limit.inputValue(), "6");
+  assert(await save.isEnabled());
+  await selectLast(selected, /Dedicated/);
+  const preview = page.getByText("Recorded account for OpenAI Codex · Build reviews", { exact: true });
+  await preview.waitFor();
+  const model = page.getByRole("combobox", { name: "Model", exact: true });
+  await click(model);
+  const alternate = page.getByRole("option", { name: /Anthropic · alternate/ });
+  await alternate.waitFor();
+  if (touch) await alternate.tap();
+  else {
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+  }
+  await page.getByText("Recorded account for Anthropic · Identity recorded", { exact: true }).waitFor();
+  await selectLast(model, /example/);
+  await preview.waitFor();
   assert.match(await selected.innerText(), /Dedicated/);
   assert(await capacity.isVisible());
   await click(save);
@@ -220,7 +246,8 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   await stayWhileSaving();
   policyResponse.resolve();
   await page.getByText("Team model policy saved.").waitFor();
-  await page.getByText("2 parallel jobs shared by its teams", { exact: true }).waitFor();
+  await page.getByText("2 parallel jobs for this team", { exact: true }).waitFor();
+  await page.getByText("Build reviews", { exact: true }).waitFor();
   assert.deepEqual(puts, [puts[0], { ...puts[0], expected_connection_revision: 8, reasoning_effort: "low" }]);
 
   if (touch) await limit.tap();

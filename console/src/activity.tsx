@@ -1,11 +1,10 @@
 import { Button } from "@astryxdesign/core/Button";
 import { Code } from "@astryxdesign/core/CodeBlock";
 import { Grid, GridSpan } from "@astryxdesign/core/Grid";
-import { HStack, VStack } from "@astryxdesign/core/Layout";
+import { HStack, StackItem, VStack } from "@astryxdesign/core/Layout";
 import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { Selector } from "@astryxdesign/core/Selector";
 import { List, ListItem } from "@astryxdesign/core/List";
-import { StatusDot } from "@astryxdesign/core/StatusDot";
 import {
   Table,
   pixel,
@@ -16,8 +15,8 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useQuery } from "@tanstack/react-query";
-import type { InputHTMLAttributes } from "react";
-import { useEffect, useRef } from "react";
+import type { InputHTMLAttributes, Ref } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useOverview, useRequestFilters } from "./activityQueries";
 import type { HistoryItem, HistoryPage } from "./api";
@@ -26,8 +25,7 @@ import { ReviewPurposeFilter, reviewPurposeLabel } from "./reviewPurpose";
 import {
   ReviewProgress,
   ReviewResult,
-  reviewStateLabel,
-  reviewStateTone,
+  ReviewState,
 } from "./reviewProgress";
 import { ReviewUsageSummary } from "./reviewUsage";
 import { ScopedLink as Link, ScopedAnchor, useScope } from "./scope";
@@ -36,6 +34,7 @@ import {
   Freshness,
   Loading,
   Period,
+  ResultsHeader,
   Stat,
   number,
   repositoryFilter,
@@ -99,12 +98,13 @@ export function RequestFilters({
     filters;
   const pr = params.get("pr_number");
   const search = useRef<HTMLInputElement>(null);
+  const incomplete = repositoryFilter(repository.draft) === null;
   return (
     <VStack gap={3}>
       <Grid
         columns={{ minWidth: 136, max: compact ? 4 : 5, repeat: "fit" }}
         gap={3}
-        align="end"
+        align={incomplete ? "start" : "end"}
       >
         <Period period={period} change={(value) => update({ days: value })} />
         <ReviewPurposeFilter
@@ -142,21 +142,29 @@ export function RequestFilters({
           }
         />
         <GridSpan columns={compact ? "full" : 1}>
-          <TextInput
-            label="Repository"
-            ref={search}
-            startIcon="search"
-            hasClear
-            width="100%"
-            placeholder="owner/repository"
-            value={repository.draft}
-            onChange={repository.setDraft}
-            onEnter={repository.flush}
-            {...({
-              maxLength: 200,
-              list: "activity-repository-options",
-            } satisfies InputHTMLAttributes<HTMLInputElement>)}
-          />
+          <StackItem>
+            <TextInput
+              label="Repository"
+              ref={search}
+              startIcon="search"
+              hasClear
+              width="100%"
+              placeholder="owner/repository"
+              value={repository.draft}
+              onChange={repository.setDraft}
+              onEnter={repository.flush}
+              {...({
+                maxLength: 200,
+                list: "activity-repository-options",
+                "aria-details": incomplete ? "repository-hint" : undefined,
+              } satisfies InputHTMLAttributes<HTMLInputElement>)}
+            />
+            {incomplete && (
+              <Text id="repository-hint" type="supporting" role="status">
+                Enter owner/repository or clear the field.
+              </Text>
+            )}
+          </StackItem>
         </GridSpan>
       </Grid>
       <datalist id="activity-repository-options">
@@ -164,11 +172,6 @@ export function RequestFilters({
           <option key={name} value={name} />
         ))}
       </datalist>
-      {repositoryFilter(repository.draft) === null && (
-        <Text type="supporting" role="status">
-          Enter owner/repository to apply the filter or clear the field.
-        </Text>
-      )}
       {filtered && (
         <HStack gap={3} wrap="wrap" align="center">
           <Button
@@ -196,18 +199,44 @@ export function RequestFilters({
   );
 }
 
-function RequestRow({ item, to }: { item: HistoryItem; to: string }) {
+function jobAttempts(item: HistoryItem) {
+  return item.max_attempts === null
+    ? "—"
+    : `${item.attempt_count} of ${item.max_attempts}`;
+}
+
+function LastActivity({ item }: { item: HistoryItem }) {
+  return (
+    <time dateTime={item.last_heartbeat_at} title={time(item.last_heartbeat_at)}>
+      {since(item.last_heartbeat_at)}
+    </time>
+  );
+}
+
+type RequestLinkProps = { item: HistoryItem; to: string };
+
+function RequestLink({
+  item,
+  to,
+  ref,
+}: RequestLinkProps & { ref?: Ref<HTMLAnchorElement> }) {
+  return (
+    <Link id={`review-request-${item.id}`} to={to} ref={ref}>
+      <Text color="inherit" wordBreak="break-word">
+        {item.repository} #{item.pr_number}
+      </Text>
+    </Link>
+  );
+}
+
+function RequestRow({ item, to }: RequestLinkProps) {
   const link = useRef<HTMLAnchorElement>(null);
   return (
     <ListItem
       interactiveRef={link}
       label={
         <VStack as="span">
-          <Link to={to} ref={link}>
-            <Text wordBreak="break-word">
-              {item.repository} #{item.pr_number}
-            </Text>
-          </Link>
+          <RequestLink item={item} to={to} ref={link} />
         </VStack>
       }
       description={
@@ -217,7 +246,12 @@ function RequestRow({ item, to }: { item: HistoryItem; to: string }) {
             {reviewPurposeLabel(item.purpose)} · Request #{item.id} ·{" "}
             {item.head_sha.slice(0, 8)}
           </Text>
-          <Text type="supporting">{time(item.started_at)}</Text>
+          <Text type="supporting">Started {time(item.started_at)}</Text>
+          <Text type="supporting">
+            {item.max_attempts !== null &&
+              `Job attempts: ${jobAttempts(item)} · `}
+            Last activity <LastActivity item={item} />
+          </Text>
         </VStack>
       }
     />
@@ -228,7 +262,16 @@ export function ActivityPage() {
   const scope = useScope();
   const filters = useRequestFilters();
   const { params, period, purpose, queryParams, results } = filters;
-  const { ref, compact } = useTableLayout(1100);
+  // The seven laptop columns need 870px. Split state and progress
+  // once both can fit alongside the request and its timestamps.
+  const { ref, compact, condensed } = useTableLayout(880, 1100);
+  // The list and table render different anchors for the same request.
+  const focusedLink = useRef("");
+  useLayoutEffect(() => {
+    if (focusedLink.current && document.activeElement === document.body) {
+      document.getElementById(focusedLink.current)?.focus();
+    }
+  }, [compact]);
   useEffect(() => {
     document.title = "Review Agent · Activity";
   }, []);
@@ -239,24 +282,19 @@ export function ActivityPage() {
   });
   const overview = useOverview(period, purpose);
   const data = overview.data;
-  /* Eight columns share the console body: the reserved widths add up to just
-     under it at 1440 so an operator can read the whole row, including when it
-     last moved, without pushing the table sideways. */
   const columns: TableColumn<HistoryItem>[] = [
     {
       key: "repository",
       header: "Pull request",
-      width: proportional(2, { minWidth: 198 }),
+      width: proportional(3, { minWidth: 198 }),
       renderCell: (item) => (
-        <VStack gap={1}>
-          <Link to={`/history/${item.id}?${params}`}>
-            {item.repository} <Text>#{item.pr_number}</Text>
-          </Link>
+        <VStack gap={0}>
+          <RequestLink item={item} to={`/history/${item.id}?${params}`} />
           <Text type="supporting" color="secondary">
-            {reviewPurposeLabel(item.purpose)}
+            {reviewPurposeLabel(item.purpose)} · Request #{item.id}
           </Text>
           <Text type="supporting">
-            Request #{item.id} · {time(item.started_at)}
+            Started {time(item.started_at)}
           </Text>
           {item.recovered ? (
             <Text type="supporting">Recovered: a later review published</Text>
@@ -267,28 +305,24 @@ export function ActivityPage() {
     {
       key: "state",
       header: "State",
-      width: pixel(118),
+      width: condensed ? proportional(2, { minWidth: 132 }) : pixel(118),
       renderCell: (item) => (
-        <HStack gap={2}>
-          <StatusDot
-            label={reviewStateLabel(item)}
-            aria-hidden="true"
-            variant={reviewStateTone(item)}
-          />
-          <Text>{reviewStateLabel(item)}</Text>
-        </HStack>
+        <VStack gap={1}>
+          <ReviewState item={item} />
+          {condensed && <ReviewProgress item={item} />}
+        </VStack>
       ),
     },
     {
       key: "phase",
       header: "Progress",
-      width: proportional(1, { minWidth: 140 }),
+      width: proportional(2, { minWidth: 140 }),
       renderCell: (item) => <ReviewProgress item={item} />,
     },
     {
       key: "head_sha",
       header: "Commit",
-      width: pixel(108),
+      width: pixel(100),
       renderCell: (item) => (
         <abbr title={item.head_sha}>
           <Code>{item.head_sha.slice(0, 8)}</Code>
@@ -299,7 +333,7 @@ export function ActivityPage() {
       key: "findings_count",
       header: "Findings",
       align: "end",
-      width: pixel(86),
+      width: pixel(80),
       renderCell: (item) =>
         item.posted_at !== null ? (item.findings_count ?? "—") : "—",
     },
@@ -308,29 +342,19 @@ export function ActivityPage() {
       header: "Job attempts",
       align: "end",
       width: pixel(112),
-      renderCell: (item) =>
-        item.max_attempts === null
-          ? "—"
-          : `${item.attempt_count} of ${item.max_attempts}`,
+      renderCell: jobAttempts,
     },
     {
       key: "usage",
       header: "Recorded tokens",
-      width: proportional(1, { minWidth: 140 }),
+      width: proportional(2, { minWidth: 132 }),
       renderCell: (item) => <ReviewUsageSummary usage={item.usage} />,
     },
     {
       key: "last_heartbeat_at",
       header: "Last activity",
       width: pixel(116),
-      renderCell: (item) => (
-        <time
-          dateTime={item.last_heartbeat_at}
-          title={time(item.last_heartbeat_at)}
-        >
-          {since(item.last_heartbeat_at)}
-        </time>
-      ),
+      renderCell: (item) => <LastActivity item={item} />,
     },
   ];
   return (
@@ -391,48 +415,57 @@ export function ActivityPage() {
           ref={results}
           role="region"
           aria-label="Request results"
+          onFocusCapture={({ target }) => {
+            focusedLink.current =
+              target instanceof HTMLAnchorElement ? target.id : "";
+          }}
+          onBlurCapture={() => {
+            focusedLink.current = "";
+          }}
         >
-          <Freshness query={query} />
+          <ResultsHeader query={query}>
+            {!!query.data?.items.length && (
+              <HStack gap={3} wrap="wrap" vAlign="center">
+                <Heading level={2}>
+                  {params.has("before_id") ? "Older requests" : "Review requests"}
+                </Heading>
+                <Text type="supporting" role="status">
+                  Showing {query.data.items.length} of {number.format(query.data.total)}
+                </Text>
+              </HStack>
+            )}
+          </ResultsHeader>
           {query.isPending && (
             <Loading label="Loading review requests" rows={8} />
           )}
           {query.data &&
             (query.data.items.length ? (
-              <VStack gap={3}>
-                <HStack gap={3} justify="between" wrap="wrap" align="center">
-                  <Heading level={2}>
-                    {params.has("before_id")
-                      ? "Older requests"
-                      : "Review requests"}
-                  </Heading>
-                  <Text type="supporting" role="status">
-                    {number.format(query.data.total)} matching ·{" "}
-                    {query.data.items.length} shown
-                  </Text>
-                </HStack>
-                {compact ? (
-                  <List aria-label="Review requests" hasDividers>
-                    {query.data.items.map((item) => (
-                      <RequestRow
-                        key={item.id}
-                        item={item}
-                        to={`/history/${item.id}?${params}`}
-                      />
-                    ))}
-                  </List>
-                ) : (
-                  <Table
-                    aria-label="Review requests"
-                    data={query.data.items}
-                    columns={columns}
-                    idKey="id"
-                    density="balanced"
-                    dividers="rows"
-                    hasHover
-                    verticalAlign="top"
-                  />
-                )}
-              </VStack>
+              compact ? (
+                <List aria-label="Review requests" hasDividers>
+                  {query.data.items.map((item) => (
+                    <RequestRow
+                      key={item.id}
+                      item={item}
+                      to={`/history/${item.id}?${params}`}
+                    />
+                  ))}
+                </List>
+              ) : (
+                <Table
+                  aria-label="Review requests"
+                  data={query.data.items}
+                  columns={
+                    condensed
+                      ? columns.filter((column) => column.key !== "phase")
+                      : columns
+                  }
+                  idKey="id"
+                  density="balanced"
+                  dividers="rows"
+                  hasHover
+                  verticalAlign="top"
+                />
+              )
             ) : (
               <RequestEmpty filters={filters} noun="requests" />
             ))}

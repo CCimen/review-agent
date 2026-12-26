@@ -145,33 +145,37 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   }
   const access = (member: Member) =>
     member.active ? "Active" : "Account disabled";
-  const memberColumns: TableColumn<Member>[] = [
-    {
-      key: "email",
-      header: "Account",
-      width: proportional(2, { minWidth: 240 }),
-      renderCell: (member) => (
+  function account(member: Member) {
+    return (
+      <VStack gap={1}>
+        <Text wordBreak="break-word">{member.email}</Text>
+        {member.user_id === scope.current.id && (
+          <Text color="secondary" type="supporting">You</Text>
+        )}
+      </VStack>
+    );
+  }
+  // Keep the action cell mounted across resizes. ConfirmAction owns the
+  // open confirmation, its focus target and any pending write.
+  const membership: TableColumn<Member> = {
+    key: "role",
+    header: compact ? "Member" : maintain ? "Role and actions" : "Role",
+    width: compact ? proportional(1, { minWidth: 200 }) : pixel(maintain ? 300 : 150),
+    renderCell: (member) => (
+      <VStack gap={2}>
+        {compact && account(member)}
+        {compact && <Text type="supporting">{access(member)}</Text>}
         <HStack gap={3} wrap="wrap" hAlign="between" vAlign="start">
-          <VStack gap={1}>
-            <Text wordBreak="break-word">{member.email}</Text>
-            {member.user_id === scope.current.id && (
-              <Text color="secondary" type="supporting">
-                You
-              </Text>
-            )}
-            {compact && (
-              <HStack gap={2} wrap="wrap" align="center">
-                {memberRole(member)}
-                <Text type="supporting">{access(member)}</Text>
-              </HStack>
-            )}
-          </VStack>
+          {memberRole(member)}
           {removeMember(member)}
         </HStack>
-      ),
-    },
-    { key: "role", header: "Role", width: pixel(150), renderCell: memberRole },
+      </VStack>
+    ),
+  };
+  const memberColumns: TableColumn<Member>[] = compact ? [membership] : [
+    { key: "email", header: "Account", width: proportional(2, { minWidth: 240 }), renderCell: account },
     { key: "active", header: "Access", width: pixel(150), renderCell: access },
+    membership,
   ];
   const save = useMutation({
     mutationKey,
@@ -332,7 +336,7 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
           <Table
             aria-label="Team members"
             data={query.data.items}
-            columns={compact ? memberColumns.slice(0, 1) : memberColumns}
+            columns={memberColumns}
             idKey="user_id"
             density="balanced"
             dividers="rows"

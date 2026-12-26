@@ -89,7 +89,24 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   const memberRole = page.getByRole("combobox", { name: /^Team role/ });
   await click(btn("Next"));
   await btn("Viewer").waitFor();
-  if (!touch) await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  if (!touch) {
+    await btn("Viewer").focus();
+    await page.keyboard.press("Tab");
+    assert(await btn("Remove member").evaluate(el => el === document.activeElement));
+    const desktop = page.viewportSize();
+    await page.keyboard.press("Enter");
+    const row = page.getByRole("row").filter({ hasText: member.email });
+    const cancel = row.getByRole("button", { name: "Cancel", exact: true });
+    await cancel.focus();
+    for (const viewport of [{ width: 390, height: 844 }, desktop]) {
+      await page.setViewportSize(viewport);
+      await afterRender();
+      assert(await cancel.evaluate(el => el === document.activeElement));
+    }
+    await page.keyboard.press("Enter");
+    assert(await btn("Remove member").evaluate(el => el === document.activeElement));
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  }
   for (let i = 0; i < 2; i++) {
     await click(btn("Viewer"));
     assert.equal(await memberEmail.inputValue(), member.email);

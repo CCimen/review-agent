@@ -1,13 +1,6 @@
 const assert = require("node:assert/strict");
-const path = require("node:path");
 
-module.exports = async function verifyRunControls(browser, dist, width) {
-  const touch = width < 768;
-  const page = await browser.newPage({
-    baseURL: "http://console.test", viewport: { width, height: 850 }, hasTouch: touch, isMobile: touch,
-    locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
-  });
-  page.setDefaultTimeout(10000);
+module.exports = async function verifyRunControls({ page, touch }) {
   const review = touch ? "/history/024" : "/history/24";
   const detailPath = "/api" + review;
   const run = "/api/history/24";
@@ -32,11 +25,8 @@ module.exports = async function verifyRunControls(browser, dist, width) {
     [run + "/controls"]: controls, [run + "/findings"]: { items: [], total: 0 },
   };
   const posts = [];
-  await page.route("**/*", route => {
-    const req = route.request(), { origin, pathname } = new URL(req.url());
-    if (origin !== "http://console.test") return route.abort();
-    if (pathname.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, pathname) });
-    if (!pathname.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
+  await page.route("/api/**", route => {
+    const req = route.request(), { pathname } = new URL(req.url());
     if (pathname === run + "/actions" && req.method() === "POST") {
       posts.push(req.postDataJSON());
       if (posts.length > 1) return; // Hold the next action until its own deadline.
@@ -175,5 +165,4 @@ module.exports = async function verifyRunControls(browser, dist, width) {
   await press("Close");
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(posts.map(post => post.action), ["release_retry", "cancel"]);
-  await page.close();
 };

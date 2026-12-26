@@ -1,0 +1,51 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { before, after, test } = require("node:test");
+const { chromium } = require("playwright-core");
+
+const dist = path.resolve(__dirname, "../dist");
+let browser;
+
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.CHROME });
+});
+after(() => browser?.close());
+
+// Top-level tests run sequentially. Every case gets its own storage, clock and routes.
+for (const [name, verify, options] of [
+  ["run controls", require("./run-controls.browser.cjs"), { locale: "en-US", timezoneId: "UTC" }],
+  ["version and upgrades", require("./upgrades.browser.cjs")],
+  ["pause preview and conflict recovery", require("./pause-connection.browser.cjs")],
+  ["repository requests", require("./access.browser.cjs").requests],
+  ["installation and repository access", require("./access.browser.cjs").activation],
+  ["review settings and history", require("./model-editors.browser.cjs").settings],
+  ["connection configuration", require("./model-editors.browser.cjs").connection],
+  ["finding decisions", require("./findings.browser.cjs")],
+  ["team membership, policy drafts and access", require("./model-policy.browser.cjs")],
+  ["team directory and navigation", require("./team-directory.browser.cjs")],
+  ["repository ownership", require("./ownership.browser.cjs")],
+]) {
+  for (const width of [390, 1440]) {
+    const touch = width < 768;
+    test(`${name} (${width}px, ${touch ? "touch" : "keyboard"})`, async t => {
+      const context = await browser.newContext({
+        baseURL: "http://console.test", viewport: { width, height: 850 },
+        hasTouch: touch, isMobile: touch, reducedMotion: "reduce", ...options,
+      });
+      t.after(() => context.close());
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      const errors = [];
+      page.on("pageerror", e => errors.push(e.message));
+      await context.route("**/*", route => {
+        const { origin, pathname } = new URL(route.request().url());
+        if (origin !== "http://console.test") return route.abort();
+        if (pathname.startsWith("/api/")) return route.abort();
+        const file = pathname.startsWith("/assets/") ? pathname : "index.html";
+        return route.fulfill({ path: path.join(dist, file) });
+      });
+      await verify({ page, width, touch });
+      assert.deepEqual(errors, []);
+    });
+  }
+}

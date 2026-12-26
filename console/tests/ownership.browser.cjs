@@ -1,13 +1,6 @@
 const assert = require("node:assert/strict");
-const path = require("node:path");
 
-module.exports = async function verifyOwnership(browser, dist, width) {
-  const touch = width < 768;
-  const page = await browser.newPage({
-    baseURL: "http://console.test", viewport: { width, height: 850 },
-    isMobile: touch, hasTouch: touch, reducedMotion: "reduce",
-  });
-  page.setDefaultTimeout(10000);
+module.exports = async function verifyOwnership({ page, width, touch }) {
   const team = { id: 7, name: "Cached team", member_count: 2, repository_count: 1, pending_requests: 0 };
   const mode = { effective_mode: "manual", configured_mode: "manual", deployment_enabled: true };
   const endpoint = "/api/repository-ownership/41";
@@ -32,11 +25,8 @@ module.exports = async function verifyOwnership(browser, dist, width) {
       return controller.signal;
     };
   });
-  await page.route("**/*", async route => {
-    const req = route.request(), { origin, pathname, searchParams } = new URL(req.url());
-    if (origin !== "http://console.test") return route.abort();
-    if (pathname.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, pathname) });
-    if (!pathname.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
+  await page.route("/api/**", async route => {
+    const req = route.request(), { pathname, searchParams } = new URL(req.url());
     if (pathname === "/api/me") return route.fulfill({ json: {
       id: "operator", email: "admin@example.test", role: "admin", active: true, access_revision: revision,
     } });
@@ -447,5 +437,4 @@ module.exports = async function verifyOwnership(browser, dist, width) {
   await billing.getByText(touch ? /1 repository/ : /^1$/).waitFor({ timeout: 3000 });
   assert(!(await empty.isVisible()));
   assert.deepEqual(writes.slice(7), [payload("v2"), payload("v2")]);
-  await page.close();
 };

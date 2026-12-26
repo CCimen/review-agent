@@ -172,6 +172,7 @@ def check(root: Path) -> None:
     # TLS verification against the disposable server certificate.
     wrapper = root / "git"
     interrupt = root / "interrupt-fetch"
+    diagnostic = root / "comparison-status"
     wrapper.write_text(
         # Save diagnostics only in this offline fixture. Preserve stderr so
         # the gateway still rejects Git warnings such as skipped renames.
@@ -193,7 +194,15 @@ def check(root: Path) -> None:
         'fi\n'
         f'"{git}" -c "http.sslCAInfo={root}/localhost.crt" '
         f'-c "url.{url}.insteadOf=https://github.com/test/repo.git" "$@" 2>"{root}/git.err"\n'
-        f'status=$?\ncat "{root}/git.err" >&2\nexit "$status"\n'
+        f'status=$?\ncat "{root}/git.err" >&2\n'
+        'case " $* " in\n'
+        '  *" --numstat "*)\n'
+        f'    if [ "$status" = 0 ] && [ -f "{diagnostic}" ]; then\n'
+        f'      status=$(cat "{diagnostic}"); rm "{diagnostic}"\n'
+        '      echo "comparison diagnostic" >&2\n'
+        '    fi ;;\n'
+        'esac\n'
+        'exit "$status"\n'
     )
     wrapper.chmod(0o700)
     os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
@@ -243,6 +252,15 @@ def check(root: Path) -> None:
         # Unchanged objects in the oversized parent must not consume the next
         # comparison's transfer budget.
         child = make_revision(git, remote, "small")
+        # A failed comparison must remain retryable even when it also warns.
+        for status, error in (("1", OSError), ("0", git_snapshot.SnapshotUnavailable)):
+            diagnostic.write_text(status)
+            try:
+                client.request_large_diff("test/repo", head, child)
+            except error:
+                assert not diagnostic.exists(), "Git failed before the comparison"
+            else:
+                raise AssertionError(f"Accepted a Git diagnostic with exit status {status}")
         additions = git_changes.parse_changes(
             gzip.decompress(client.request_large_diff("test/repo", head, child)),
             reported=3001, additions=3001, deletions=0,

@@ -646,7 +646,9 @@ def load_installed_java_guidance() -> str:
         ) from exc
 
 
-def load_installed_contract(home: Path | None = None) -> ReviewContract:
+def load_installed_contract(
+    home: Path | None = None, *, skill_contents: Mapping[str, bytes] | None = None
+) -> ReviewContract:
     """Read and verify the receipt against every installed behavior file."""
     resolved_home = installed_home(home)
     try:
@@ -710,6 +712,12 @@ def load_installed_contract(home: Path | None = None) -> ReviewContract:
         raise ReviewContractError(
             "installed reviewer files or config do not match the receipt"
         )
+    # Verify the exact bytes cached for inference, including any path override.
+    if skill_contents is not None:
+        for name, contents in skill_contents.items():
+            skill = ContractFile(f"profile/skills/{name}/SKILL.md", _digest(contents))
+            if skill not in profile_files:
+                raise ReviewContractError(f"review skill {name} does not match the receipt")
     expected = _build_contract(
         (profile_files, config_files, engine_files),
         profile=contract.profile,

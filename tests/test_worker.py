@@ -36,6 +36,7 @@ from review_agent.postgres.runtime import (
 )
 from review_agent.hermes.chat import (
     HermesChatClient,
+    HermesChatConfigurationError,
     HermesChatSettings,
     parse_usage,
 )
@@ -80,7 +81,7 @@ class WorkerBoundaryTests(unittest.TestCase):
             with self.subTest(frozen=frozen):
                 runtime = Mock(spec=PostgreSQLRuntime)
                 runtime.transaction.side_effect = lambda: nullcontext(Mock())
-                client = Mock(spec=HermesChatClient)
+                client = self._client()
                 client.review.return_value = None
                 claimed = replace(self._claim(generation=1), purpose=ReviewPurpose.DOCUMENTATION)
                 worker = ReviewWorker(runtime, client, self._policy(), lease_owner="worker",
@@ -250,6 +251,9 @@ class WorkerBoundaryTests(unittest.TestCase):
                 HermesChatClient(replace(settings, documentation_skill_path=None)).review(
                     claimed, timeout=self._timeout(),
                 )
+            docs_skill.write_text("---\nname: unclosed\n", encoding="utf-8")
+            with self.assertRaisesRegex(HermesChatConfigurationError, "review-agent-docs"):
+                HermesChatClient(settings)
         self.assertEqual(len(_ChatHandler.requests), 1)
         headers, body = _ChatHandler.requests[0]
         messages = body["messages"]
@@ -262,7 +266,7 @@ class WorkerBoundaryTests(unittest.TestCase):
         connection = Mock()
         connection.execute.side_effect = PostgreSQLUnavailable("database unavailable")
         runtime.transaction.side_effect = lambda: nullcontext(connection)
-        client = Mock(spec=HermesChatClient)
+        client = self._client()
         client.review.return_value = TokenUsage(12, 3, 15)
         claimed = self._claim(generation=1)
         worker = ReviewWorker(
@@ -326,16 +330,19 @@ class WorkerBoundaryTests(unittest.TestCase):
                 "---\nname: review-agent-pr\n---\nFollow the review procedure.\n",
                 encoding="utf-8",
             )
-            client = HermesChatClient(
-                HermesChatSettings(
-                    endpoint=(
-                        f"http://127.0.0.1:{self.server.server_port}"
-                        "/v1/review-agent/review"
-                    ),
-                    bearer_token="test-token",
-                    skill_path=skill_path,
-                )
+            settings = HermesChatSettings(
+                endpoint=f"http://127.0.0.1:{self.server.server_port}/v1/review-agent/review",
+                bearer_token="test-token",
+                skill_path=skill_path,
             )
+
+            def verify(*, skill_contents: dict[str, bytes]) -> review_contract.ReviewContract:
+                self.assertEqual(skill_contents, {"review-agent-pr": skill_path.read_bytes()})
+                skill_path.write_text("Replacement instructions.", encoding="utf-8")
+                return self._contract()
+
+            with patch.object(review_contract, "load_installed_contract", side_effect=verify):
+                client = HermesChatClient(settings)
             first = self._claim(generation=1)
             second = self._claim(generation=2)
             client.review(first, timeout=self._timeout())
@@ -423,7 +430,7 @@ class WorkerBoundaryTests(unittest.TestCase):
     def test_worker_retries_after_a_transient_claim_failure(self) -> None:
         stop = threading.Event()
         runtime = Mock(spec=PostgreSQLRuntime)
-        client = Mock(spec=HermesChatClient)
+        client = self._client()
         worker = ReviewWorker(
             runtime,
             client,
@@ -455,7 +462,7 @@ class WorkerBoundaryTests(unittest.TestCase):
     def test_worker_claims_only_for_available_execution_slots(self) -> None:
         stop = threading.Event()
         runtime = Mock(spec=PostgreSQLRuntime)
-        client = Mock(spec=HermesChatClient)
+        client = self._client()
         worker = ReviewWorker(
             runtime,
             client,
@@ -541,7 +548,7 @@ class WorkerBoundaryTests(unittest.TestCase):
         stop = threading.Event()
         worker = ReviewWorker(
             Mock(spec=PostgreSQLRuntime),
-            Mock(spec=HermesChatClient),
+            self._client(),
             replace(self._policy(), concurrency=2),
             lease_owner="worker-test",
             stop_event=stop,
@@ -600,7 +607,7 @@ class WorkerBoundaryTests(unittest.TestCase):
         stop = threading.Event()
         runtime = Mock(spec=PostgreSQLRuntime)
         runtime.transaction.return_value = nullcontext(Mock())
-        client = Mock(spec=HermesChatClient)
+        client = self._client()
         worker = ReviewWorker(
             runtime,
             client,
@@ -675,7 +682,7 @@ class WorkerBoundaryTests(unittest.TestCase):
                 connection = Mock()
                 runtime = Mock(spec=PostgreSQLRuntime)
                 runtime.transaction.return_value = nullcontext(connection)
-                client = Mock(spec=HermesChatClient)
+                client = self._client()
                 worker = ReviewWorker(
                     runtime,
                     client,
@@ -729,7 +736,7 @@ class WorkerBoundaryTests(unittest.TestCase):
         stop.set()
         worker = ReviewWorker(
             Mock(spec=PostgreSQLRuntime),
-            Mock(spec=HermesChatClient),
+            self._client(),
             self._policy(),
             lease_owner="worker-test",
             stop_event=stop,
@@ -743,7 +750,7 @@ class WorkerBoundaryTests(unittest.TestCase):
     def test_once_executes_only_one_review_at_higher_concurrency(self) -> None:
         worker = ReviewWorker(
             Mock(spec=PostgreSQLRuntime),
-            Mock(spec=HermesChatClient),
+            self._client(),
             replace(self._policy(), concurrency=4),
             lease_owner="worker-test",
             stop_event=threading.Event(),
@@ -764,7 +771,7 @@ class WorkerBoundaryTests(unittest.TestCase):
         stop = threading.Event()
         runtime = Mock(spec=PostgreSQLRuntime)
         runtime.transaction.side_effect = PostgreSQLUnavailable("temporary outage")
-        client = Mock(spec=HermesChatClient)
+        client = self._client()
         worker = ReviewWorker(
             runtime,
             client,
@@ -803,7 +810,7 @@ class WorkerBoundaryTests(unittest.TestCase):
     def test_worker_rejects_a_changed_contract_before_hermes(self) -> None:
         runtime = Mock(spec=PostgreSQLRuntime)
         runtime.transaction.return_value = nullcontext(Mock())
-        client = Mock(spec=HermesChatClient)
+        client = self._client()
         worker = ReviewWorker(
             runtime,
             client,
@@ -832,42 +839,46 @@ class WorkerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(fail_job.call_args.kwargs["retryable"])
 
-    def test_worker_stops_without_terminalizing_when_contract_cannot_be_read(self) -> None:
-        runtime = Mock(spec=PostgreSQLRuntime)
-        runtime.transaction.return_value = nullcontext(Mock())
-        client = Mock(spec=HermesChatClient)
-        stop = threading.Event()
-        worker = ReviewWorker(
-            runtime,
-            client,
-            self._policy(),
-            lease_owner="worker-test",
-            stop_event=stop,
-        )
-
-        with (
-            patch.object(
-                review_contract,
-                "load_installed_contract",
-                side_effect=review_contract.ReviewContractError("receipt unreadable"),
-            ),
-            patch.object(
-                review_runs,
-                "fail_claimed_job_in_transaction",
-            ) as fail_job,
+    def test_worker_returns_unstarted_lease_when_installation_changes_or_is_unreadable(self) -> None:
+        claimed = self._claim(generation=2)
+        claimed = replace(claimed, job=replace(claimed.job, attempt_count=1))
+        for installation in (
+            self._contract(),
+            review_contract.ReviewContractError("receipt unreadable"),
+            PermissionError("skill unreadable"),
+            UnicodeDecodeError("utf-8", bytes([255]), 0, 1, "invalid receipt"),
         ):
-            worker._execute(self._claim(generation=1))
+            with self.subTest(installation=installation):
+                runtime = Mock(spec=PostgreSQLRuntime)
+                connection = Mock()
+                runtime.transaction.return_value = nullcontext(connection)
+                client = self._client()
+                # The queued review matches disk, but this process cached older instructions.
+                client.installed_contract = replace(self._contract(), profile_bundle_sha256="b" * 64)
+                stop = threading.Event()
+                worker = ReviewWorker(
+                    runtime, client, self._policy(), lease_owner="worker-test", stop_event=stop
+                )
+                with (
+                    patch.object(review_contract, "load_installed_contract", side_effect=[installation]),
+                    patch.object(jobs, "requeue_unstarted_job") as requeue,
+                    self.assertLogs("review_agent.cli.worker", level="CRITICAL"),
+                ):
+                    worker._execute(claimed)
 
-        self.assertTrue(stop.is_set())
-        client.review.assert_not_called()
-        fail_job.assert_not_called()
+                self.assertTrue(stop.is_set())
+                client.review.assert_not_called()
+                requeue.assert_called_once_with(
+                    connection, job_id=claimed.job.id,
+                    lease_owner="worker-test", lease_generation=2,
+                )
 
     def test_heartbeat_survives_transient_database_failure(self) -> None:
         runtime = Mock(spec=PostgreSQLRuntime)
         runtime.transaction.return_value = nullcontext(Mock())
         worker = ReviewWorker(
             runtime,
-            Mock(spec=HermesChatClient),
+            self._client(),
             WorkerPolicy(
                 lease_duration=timedelta(seconds=1),
                 heartbeat_interval=timedelta(milliseconds=1),
@@ -944,6 +955,9 @@ class WorkerBoundaryTests(unittest.TestCase):
                 WorkerBoundaryTests._contract()
             ),
         )
+
+    def _client(self) -> Mock:
+        return Mock(spec=HermesChatClient, installed_contract=self._contract())
 
     @staticmethod
     def _contract() -> review_contract.ReviewContract:

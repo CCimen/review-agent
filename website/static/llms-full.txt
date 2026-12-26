@@ -1704,6 +1704,17 @@ profile and skills, and on the next install it removes skills that the previous
 profile installed and the new one does not list. Outside Compose, the installer
 reuses the receipt's profile when `REVIEW_AGENT_PROFILE` is not set.
 
+Drain the queue before replacing the profile. Restart both the Hermes gateway
+and the review workers after installation. Each worker verifies the exact
+skill files it loads at startup. If you set `REVIEW_AGENT_SKILL_PATH`, that
+file must be byte-for-byte identical to the installed code review skill.
+To change the instructions, update the profile and reinstall it.
+
+If a worker detects a changed or unreadable installation before starting a
+review, it stops taking work and returns the unstarted job to the queue.
+This does not migrate reviews queued under an older contract. See the
+[upgrade procedure](./DEPLOYMENT.md) before changing profiles.
+
 ## Changing `SOUL.md` and `AGENTS.md`
 
 A change to `SOUL.md` or `AGENTS.md` affects every repository the deployment

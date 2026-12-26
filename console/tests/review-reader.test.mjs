@@ -1839,5 +1839,8 @@ test("dedicated connection recovery directs the team to the role that can act", 
   for (const maintain of [false, true]) {
     assert.match(summary("needs_attention", maintain), /platform owner must reconcile/);
   }
-  assert.match(summary("disabled", false), /Contact a team maintainer/);
+  const paused = summary("disabled", false);
+  assert.match(paused, /Running jobs can finish/);
+  assert.match(paused, /Queued jobs, including the final job of a split review, wait until this connection is enabled/);
+  assert.match(paused, /Contact a team maintainer/);
 });

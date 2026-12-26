@@ -25,6 +25,8 @@ module.exports = async function verifyPause({ page, touch }) {
   await page.getByText("No teams currently assigned in this view").waitFor();
   await page.getByText("Pauses the whole connection").waitFor();
   await page.getByText(/new requests can still queue/i).waitFor();
+  const splitReview = page.getByText(/final job of a split review/);
+  await splitReview.waitFor();
   await click(btn("Cancel"));
   await afterRender();
   assert.equal(writes.length, 0);
@@ -42,6 +44,7 @@ module.exports = async function verifyPause({ page, touch }) {
   }, { times: 1 });
   await click(pause.nth(1));
   await btn("Enable connection").waitFor();
+  await splitReview.waitFor();
   page.off("request", recordPause);
   assert.equal(pauseRequests.filter(path => path === "/api/model-connections/1/enabled").length, 1);
   assert(pauseRequests.includes("/api/me"));

@@ -18,6 +18,7 @@ import { ConnectionLogin } from "./ConnectionLogin";
 import { PauseConnection } from "./PauseConnection";
 import {
   type Connection,
+  pauseEffect,
   stateNames,
   useConnectionRefresh,
   connectionKey,
@@ -107,11 +108,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
               a runtime restart” below.
             </Text>
           )}
-          {connection.state === "disabled" ? (
-            <Text as="p">
-              New dispatch is paused. Reviews already running can finish.
-            </Text>
-          ) : null}
+          {connection.state === "disabled" && <Text as="p">{pauseEffect}</Text>}
           {connection.queued_jobs ||
           connection.leased_jobs ||
           connection.active_executions ? (

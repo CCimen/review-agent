@@ -12,6 +12,9 @@ export const stateNames: Record<Connection["state"], string> = {
   retired: "Retired",
 };
 
+export const pauseEffect =
+  "Running jobs can finish. Queued jobs, including the final job of a split review, wait until this connection is enabled.";
+
 export function useConnectionRefresh() {
   const client = useQueryClient();
   return () =>

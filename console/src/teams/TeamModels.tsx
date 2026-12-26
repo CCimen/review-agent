@@ -13,7 +13,7 @@ import { APIError, read, write, type Team } from "../api";
 import type { components } from "../api.generated";
 import { IntegerInput, maxJobs } from "../integerInput";
 import { effortLabel, providerNames } from "../modelField";
-import { stateNames } from "../models/connectionQueries";
+import { pauseEffect, stateNames } from "../models/connectionQueries";
 import { isAdmin, ScopedLink as Link, useScope } from "../scope";
 import { Form, Freshness, Saved } from "../ui";
 import { type DraftStatus, useDraftStatus } from "../unsavedChanges";
@@ -673,7 +673,7 @@ function PolicySummary({ policy }: { policy: ModelPolicy }) {
       {connection.state !== "enabled" && (
         <Text as="p">
           {connection.state === "disabled"
-            ? "Queued reviews wait until the connection is enabled. Running reviews can finish."
+            ? pauseEffect
             : "New reviews cannot start on this connection."}{" "}
           {recoveryInstructions(connection)}
         </Text>

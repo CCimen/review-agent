@@ -24,7 +24,6 @@ import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { GitHubConnection } from "./access";
 import type {
   Operations,
   QueueStatus,
@@ -38,6 +37,7 @@ import {
   ProviderHealth,
   StableUpdate,
 } from "./deployment";
+import { GitHubConnection } from "./repositories/GitHubConnection";
 import { useScope } from "./scope";
 import {
   Copy,

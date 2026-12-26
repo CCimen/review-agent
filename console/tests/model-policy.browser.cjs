@@ -377,10 +377,17 @@ async function verify(browser, width) {
     pending: 1, items: [{ id: 8, team_id: 1, team_name: team.name, status: "pending",
       repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" }],
   } }));
+  const repositorySection = page.getByRole("link", { name: "Repositories", exact: true });
+  await page.goto("/repositories/extra");
+  await page.getByRole("heading", { name: "Page not found", level: 1, exact: true }).waitFor();
+  await page.getByText("All teams / Page not found", { exact: true }).waitFor();
+  if (touch) await click(btn("Open navigation"));
+  await repositorySection.waitFor();
+  assert.equal(await page.locator('a[aria-current="page"]').count(), 0);
+
   await page.goto("/repository-requests");
   await approval.waitFor();
   if (touch) await click(btn("Open navigation"));
-  const repositorySection = page.getByRole("link", { name: "Repositories", exact: true });
   await repositorySection.waitFor();
   assert.equal(await repositorySection.getAttribute("aria-current"), "page");
   if (touch) await page.keyboard.press("Escape");

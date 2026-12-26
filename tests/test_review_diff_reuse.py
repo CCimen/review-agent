@@ -768,6 +768,41 @@ class DiffCacheBoundsTests(unittest.TestCase):
         batch = diff.assemble_paths(["a.py"], max_chars=len(text), max_cost=len(text), cost=len)
         self.assertEqual(batch.text, text)
 
+    def test_git_quoted_path_survives_diff_compression(self) -> None:
+        header = r'diff --git "a/\360\237\222\254" "b/\360\237\222\254"'
+        text = header + "\n@@ -0,0 +1 @@\n+" + "x" * 2048 + "\n"
+        diff = tools.domain_diff.prepare_rendered_diff(text)
+        compact = diff.compressed()
+        self.assertLess(compact.retained_bytes, diff.retained_bytes)
+        for snapshot in (diff, compact):
+            self.assertEqual(snapshot.assemble(only_path="💬", max_chars=len(text)).text, text)
+
+    def test_wide_diff_paths_fit_the_cache_without_changing_path_identity(self) -> None:
+        prefix = "src/" + "x" * 180 + "/💬"
+        first, second = prefix + "é", prefix + "e\u0301"
+        paths = ["src/file", first, second, *(prefix + str(i) for i in range(100))]
+
+        def block(path: str) -> str:
+            return f"diff --git a/{path} b/{path}\n@@ -0,0 +1 @@\n+text\n"
+
+        text = "".join(map(block, paths))
+        diff = tools.domain_diff.prepare_rendered_diff(text)
+        key = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, len(paths))
+        # Space for the UTF-8 headers, paths and records, but not four bytes per path character.
+        cache = diff_cache.ReviewDiffCache(max_bytes=128 * 1024)
+        value = tools.DiffSnapshot(diff)
+        cache.put(key, "patches", value)
+        self.assertIs(cache.get(key, "patches"), value)
+        # The blocks alone fit here, the indexed filenames do not.
+        smaller = diff_cache.ReviewDiffCache(max_bytes=84 * 1024)
+        smaller.put(key, "patches", value)
+        self.assertIsNone(smaller.get(key, "patches"))
+        self.assertEqual(diff.assemble(only_path=None, max_chars=len(text)).exposed_paths, paths)
+        batch = diff.assemble_paths([second, first], max_chars=len(text), max_cost=len(text), cost=len)
+        self.assertEqual(batch.text, block(second) + block(first))
+        self.assertEqual(diff.assemble(only_path=first, max_chars=len(text)).text, block(first))
+        self.assertFalse(diff.assemble(only_path=prefix + "\udcc3\udca9", max_chars=len(text)).path_present)
+
     def test_competing_large_diffs_keep_separate_text_and_page_evidence(self) -> None:
         first = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 800)
         second = replace(first, run_id=92, head_sha="c" * 40)

@@ -75,6 +75,8 @@ select = ["E4", "E7", "E9", "F", "B905"]
 [tool.pyright]
 include = [
     "src/review_agent",
+    "tests/test_github_app_processor.py",
+    "tests/test_github_webhook.py",
     "hermes/install.py",
     "scripts/check_trivy_report.py",
     "scripts/generate_admin_openapi.py",

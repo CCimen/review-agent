@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
 import hmac
 from pathlib import Path
@@ -15,14 +16,11 @@ from review_agent.github import webhook as github_webhook
 
 class GitHubWebhookTests(unittest.TestCase):
     def test_documentation_commands_and_only_relevant_pr_actions_are_normalized(self) -> None:
-        from tests.test_github_app_processor import WebhookDeliveryProcessorTests
         for body, expected in (("/review docs", "review"), ("@review DOCS", "review"),
                                ("/review docs extra", "invalid"),
                                ("/review docs false-positive F2 because A current guard proves this.", "finding_feedback")):
-            payload = WebhookDeliveryProcessorTests.review_payload()
-            payload["comment"]["body"] = body
-            normalized = github_webhook.normalize_event("issue_comment", payload)
-            self.assertEqual(normalized.command_kind.value, expected)
+            normalized = github_webhook.normalize_event("issue_comment", self.issue_comment(body))
+            self.assertEqual(normalized.command_kind, github_webhook.CommandKind(expected))
             self.assertEqual(normalized.normalized["purpose"], "documentation")
         base = {"installation": {"id": 7}, "repository": {"id": 42, "full_name": "owner/repo"},
                 "pull_request": {"number": 99, "body": "untrusted content", "head": {"sha": "ignored"}},
@@ -128,7 +126,7 @@ class GitHubWebhookTests(unittest.TestCase):
         self.assertEqual(normalized.normalized["repositories"], [])
 
     def test_installation_repositories_deduplicate_or_reject_conflicts(self) -> None:
-        def normalize(repositories: list[dict[str, object]]) -> list[object]:
+        def normalize(repositories: list[dict[str, object]]) -> Sequence[object]:
             event = github_webhook.normalize_event(
                 "installation",
                 {
@@ -154,7 +152,7 @@ class GitHubWebhookTests(unittest.TestCase):
             assert isinstance(value, list)
             return value
 
-        repository = {"id": 42, "full_name": "CCimen/review-agent"}
+        repository: dict[str, object] = {"id": 42, "full_name": "CCimen/review-agent"}
         self.assertEqual(
             normalize([repository, repository.copy()]),
             [{"full_name": "CCimen/review-agent", "id": 42}],

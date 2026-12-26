@@ -265,13 +265,6 @@ export function ActivityPage() {
   // The seven laptop columns need 870px. Split state and progress
   // once both can fit alongside the request and its timestamps.
   const { ref, compact, condensed } = useTableLayout(880, 1100);
-  // The list and table render different anchors for the same request.
-  const focusedLink = useRef("");
-  useLayoutEffect(() => {
-    if (focusedLink.current && document.activeElement === document.body) {
-      document.getElementById(focusedLink.current)?.focus();
-    }
-  }, [compact]);
   useEffect(() => {
     document.title = "Review Agent · Activity";
   }, []);
@@ -280,6 +273,15 @@ export function ActivityPage() {
     queryFn: ({ signal }) =>
       read<HistoryPage>(scope.path(`/api/history?${queryParams}`), signal),
   });
+  // A layout switch replaces the anchor. A poll can remove it altogether
+  // without a blur event, in which case there is no focus to restore.
+  const focusedLink = useRef("");
+  useLayoutEffect(() => {
+    if (!focusedLink.current) return;
+    const link = document.getElementById(focusedLink.current);
+    if (!link) focusedLink.current = "";
+    else if (document.activeElement === document.body) link.focus();
+  }, [compact, query.data?.items]);
   const overview = useOverview(period, purpose);
   const data = overview.data;
   const columns: TableColumn<HistoryItem>[] = [

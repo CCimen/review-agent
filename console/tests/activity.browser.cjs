@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const { asOwner } = require("./admin.browser.cjs");
 
 module.exports = async function verifyActivity({ page, width, touch }) {
-  const { data } = await asOwner(page, touch);
+  const { data, click, btn } = await asOwner(page, touch);
+  await page.clock.install();
   const start = "2026-01-03T08:15:00Z";
   const heartbeat = "2026-01-03T08:18:00Z";
   data["/api/overview"] = { active_requests: 2, window: { published_reviews: 0, failed_requests: 0 } };
@@ -56,14 +57,33 @@ module.exports = async function verifyActivity({ page, width, touch }) {
     ...data["/api/history"].items[0],
     usage: { started_attempts: 1, reported_attempts: 1, total_tokens: 100 },
   };
+  // A poll can remove the focused row without firing blur. Its later return
+  // outside the active filter must not revive the abandoned focus target.
+  await page.goto("/?status=active");
+  await request.focus();
+  const older = data["/api/history"].items[1];
+  data["/api/history"] = { items: [], total: 0, next_cursor: null };
+  await page.clock.fastForward(10_001);
+  await page.getByText("No matching requests", { exact: true }).waitFor();
+  data["/api/history"] = { items: [{ ...older, state: "failed" }], total: 1, next_cursor: null };
+  await click(btn("Clear filters"));
+  await row.waitFor();
+  assert(await field.evaluate(el => el === document.activeElement));
+  await field.blur();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await item.waitFor();
+  assert(await bodyFocused());
+
   data["/api/pull-requests"] = {
     items: [{ pull_request_id: 1, latest, matching_requests: 2, total_requests: 3 }],
     total: 1, next_cursor: null,
   };
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/history");
   const history = page.getByRole("table", { name: "Pull requests" });
   await history.getByRole("columnheader", { name: "Tokens · latest match" }).waitFor();
   await history.getByText("100 tokens", { exact: true }).waitFor();
+  await history.getByText(/Documentation review ·/).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await history.getByRole("columnheader", { name: "Tokens · latest match" }).waitFor({ state: "hidden" });
   await history.getByText(/Documentation review ·/).waitFor();

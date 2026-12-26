@@ -25,7 +25,7 @@ const emptyMembership = { email: "", role: "" } as const;
 
 export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const scope = useScope();
-  const refresh = useTeamRefresh();
+  const refresh = useTeamRefresh("membership");
   const client = useQueryClient();
   const [offset, setOffset] = useState(0);
   const membersKey = ["team-members", team.id, "scoped", scope.key];
@@ -34,10 +34,11 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const mutationKey = ["membership-write", scope.current.id, team.id];
   const writing = useIsMutating({ mutationKey }) > 0;
   const [removalError, setRemovalError] = useState<Error | null>(null);
-  // Retain only the check result across workspace switches, as long as
-  // the team detail can still supply a cached role. Member pages are evicted.
+  // The detail can retain a cached role while this tab is closed. Keep
+  // the check result until sign-out, independently of the member pages.
   const accessCheck = useQuery({
     queryKey: ["membership-access", team.id, scope.key],
+    gcTime: Infinity,
     enabled: false,
     retry: false,
     networkMode: "always",

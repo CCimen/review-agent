@@ -54,6 +54,7 @@ exports.revocation = async function verifyMembershipRevocation({ page, touch }) 
 
 // A viewer can still read the list. That response alone cannot authorize editing.
 exports.demotion = async function verifyDemotion({ page, touch }) {
+  await page.clock.install();
   const { btn, click, data, owner, selectLast, team } = await openMembers(page, touch, "member");
   await click(btn("Viewer"));
   await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
@@ -82,6 +83,11 @@ exports.demotion = async function verifyDemotion({ page, touch }) {
   access.resolve();
   const retry = btn("Retry access check");
   await retry.waitFor();
+  async function expectRetryOnly() {
+    await retry.or(btn("Add or change a member")).waitFor();
+    assert.equal(await controls.count(), 0);
+    assert(await retry.isVisible());
+  }
 
   // Back can restore the old team role while both access reads still fail.
   const other = { ...team, id: 2, name: "Other workspace" };
@@ -96,9 +102,14 @@ exports.demotion = async function verifyDemotion({ page, touch }) {
   await page.goBack();
   await link.waitFor();
   await page.goBack();
-  await retry.or(btn("Add or change a member")).waitFor();
-  assert.equal(await controls.count(), 0);
-  assert(await retry.isVisible());
+  await expectRetryOnly();
+
+  // The team role stays cached even after five minutes on another tab.
+  await click(btn("Repositories"));
+  await retry.waitFor({ state: "detached" });
+  await page.clock.fastForward(301_000);
+  await click(btn("Members"));
+  await expectRetryOnly();
 
   team.role = "viewer";
   owner.access_revision++;
@@ -169,10 +180,13 @@ exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
   // A concurrent departure makes a stale list visible if the refresh is skipped.
   data[members].items = [];
   const writes = [];
-  let offline = touch;
+  // Isolate the account and list failures. Neither read is optional.
+  let offline = true;
+  if (!touch) await page.route("/api/me", route =>
+    offline ? route.fulfill({ status: 503, json: {} }) : route.fallback());
   await page.route(url => url.pathname === members, route => {
     const request = route.request();
-    if (request.method() !== "PUT") return offline ? route.abort() : route.fallback();
+    if (request.method() !== "PUT") return touch && offline ? route.abort() : route.fallback();
     const update = request.postDataJSON();
     writes.push([update.email, update.role]);
     if (update.email === unknown) return route.fulfill({ status: 404, json: { detail } });
@@ -181,12 +195,10 @@ exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
     return route.fulfill({ json: saved });
   });
   await click(btn("Save membership"));
-  if (touch) {
-    await btn("Retry access check").waitFor({ timeout: 4000 });
-    assert.equal(await btn("Remove member").count(), 0);
-    offline = false;
-    await click(btn("Retry access check"));
-  }
+  await btn("Retry access check").waitFor({ timeout: 4000 });
+  assert.equal(await btn("Remove member").or(btn("Add or change a member")).count(), 0);
+  offline = false;
+  await click(btn("Retry access check"));
   await page.getByText("No members yet", { exact: true }).waitFor({ timeout: 4000 });
   await page.getByRole("alert").filter({ hasText: detail }).waitFor();
   assert.equal(await email.inputValue(), unknown);
@@ -202,6 +214,7 @@ exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
 };
 
 exports.pendingWrites = async function verifyPendingWrites({ page, touch }) {
+  if (!touch) await controlDeadlines(page);
   const { btn, click, selectLast, afterRender } = await openMembers(page, touch, "owner");
   await click(btn("Viewer"));
   await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
@@ -212,15 +225,60 @@ exports.pendingWrites = async function verifyPendingWrites({ page, touch }) {
 
   const held = Promise.withResolvers();
   const target = touch ? members + "/peer/remove" : members;
-  await page.route(target, route => held.promise.then(() => route.fulfill(
-    touch ? { status: 503, json: {} } : { json: { ...member, role: "maintainer" } }
-  )), { times: 1 });
+  let attempts = 0;
+  await page.route(target, async route => {
+    attempts++;
+    await held.promise;
+    await route.fulfill({ status: 503, json: {} });
+  });
   const sending = page.waitForRequest(target);
   await click(touch ? confirm : save);
   assert.equal((await sending).method(), touch ? "POST" : "PUT");
   await afterRender();
-  const blocked = await (touch ? save : confirm).isDisabled();
+  assert(await (touch ? save : confirm).isDisabled());
+  if (touch) {
+    held.resolve();
+    await page.getByText("Could not confirm the action.").waitFor();
+  } else {
+    await page.evaluate(() => window.expire[30_000]());
+    await page.getByText("Could not confirm the membership change").waitFor();
+    assert.match(await page.getByRole("combobox", { name: /^Team role/ }).innerText(), /Maintainer/);
+    held.resolve();
+  }
+  assert(await save.isEnabled());
+  assert.equal(attempts, 1);
+};
+
+exports.afterRemoval = async function verifyAfterRemoval({ page, touch }) {
+  const { btn, click, data, selectLast, team, afterRender } = await asOwner(page, touch);
+  data[members] = { items: [member], next_offset: 50 };
+  await page.goto("/teams/1?team_id=1&tab=members");
+  await click(btn("Add or change a member"));
+  await page.getByRole("textbox", { name: /^Account email/ }).fill("draft@example.test");
+  await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
+  const save = btn("Save membership"), next = btn("Next");
+  assert(await save.isEnabled() && await next.isEnabled());
+  await click(btn("Remove member"));
+
+  const replacement = { ...member, user_id: "other", email: "other@example.test" };
+  await page.route(members + "/peer/remove", route => {
+    data[members].items = [replacement];
+    team.description = "Updated description";
+    return route.fulfill({ status: 204 });
+  });
+  // Each layout holds one required read. Statistics stay pending throughout.
+  const held = Promise.withResolvers();
+  await page.route(touch ? "/api/teams/1" : members + "?offset=0",
+    route => held.promise.then(() => route.fallback()));
+  await page.route("**/api/overview?*", () => {});
+  const overview = page.waitForRequest("**/api/overview?*");
+  await click(btn("Remove member").last());
+  await overview;
+  await page.getByText(touch ? replacement.email : team.description, { exact: true }).waitFor();
+  await afterRender();
+  assert(await save.isDisabled() && await next.isDisabled());
   held.resolve();
-  await page.getByText(touch ? "Could not confirm the action." : "Membership saved.").waitFor();
-  assert(blocked, touch ? "Save remained enabled during removal" : "Removal remained enabled during save");
+  await page.getByText(touch ? team.description : replacement.email, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Next", exact: true, disabled: false }).waitFor({ timeout: 3000 });
+  assert(await save.isEnabled());
 };

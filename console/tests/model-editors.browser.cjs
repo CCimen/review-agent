@@ -21,6 +21,7 @@ async function changeProvider(admin, url, releaseSave) {
     await quota.getByRole("columnheader", { name: touch ? "Quota by window" : "Remaining" }).waitFor();
     const extra = "AdditionalDevelopmentCapacityForTeamReviews";
     const unreported = quota.getByRole("row").filter({ hasText: extra });
+    assert.match(await unreported.innerText(), /Status unknown/);
     assert.doesNotMatch(await unreported.innerText(), /%/);
     const reset = await page.evaluate(seconds =>
       new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
@@ -49,8 +50,16 @@ async function changeProvider(admin, url, releaseSave) {
     await page.route(url => url.pathname === endpoint + "/quota/openai-codex" &&
       url.searchParams.get("refresh") === "true", route => route.fulfill({ status: 503, json: {} }));
     await click(btn("Refresh quota"));
+    // A provider can pause both windows without changing their percentages.
+    const [codex, other] = admin.data[endpoint + "/quota/openai-codex"].snapshot.buckets;
+    codex.allowed = false;
+    other.limit_reached = true;
     await click(btn("Retry quota"));
-    await quota.getByText("37% used").waitFor();
+    for (const used of ["37% used", "100% used"]) {
+      await quota.getByRole("row").filter({ hasText: used }).getByText(/Usage paused/).waitFor();
+    }
+    assert.match(await unreported.innerText(), /Limit reached/);
+    assert.equal(await quota.getByText(/Usage allowed/).count(), 0);
     const suggestions = "**/api/model-connections/1/models";
     assert.equal((await page.requests()).some(r => r.url().endsWith(endpoint + "/models")), false);
     await Promise.all([page.waitForRequest(suggestions), click(editor)]);

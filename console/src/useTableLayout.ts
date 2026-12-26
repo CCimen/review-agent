@@ -1,8 +1,8 @@
 import { useCallback, useState } from "react";
 
 // A collapsible rail changes the space available without a window resize.
-export function useTableLayout(minWidth: number) {
-  const [compact, setCompact] = useState(false);
+export function useTableLayout(minWidth: number, fullWidth = minWidth) {
+  const [layout, setLayout] = useState<"compact" | "condensed" | "full">("full");
   const [textScale, setTextScale] = useState(1);
   const ref = useCallback(
     (element: HTMLDivElement | null) => {
@@ -15,12 +15,20 @@ export function useTableLayout(minWidth: number) {
         );
         const scale = Math.max(1, font / 16);
         setTextScale(scale);
-        setCompact(entry.contentRect.width < minWidth * scale);
+        const width = entry.contentRect.width / scale;
+        setLayout(
+          width < minWidth ? "compact" : width < fullWidth ? "condensed" : "full",
+        );
       });
       observer.observe(element);
       return () => observer.disconnect();
     },
-    [minWidth],
+    [minWidth, fullWidth],
   );
-  return { ref, compact, textScale };
+  return {
+    ref,
+    compact: layout === "compact",
+    condensed: layout === "condensed",
+    textScale,
+  };
 }

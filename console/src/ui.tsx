@@ -523,6 +523,24 @@ export function Period({
   );
 }
 
+/** Pair a heading or result count with its refresh time. Errors need the full row. */
+export function ResultsHeader<T>({
+  query,
+  children,
+}: {
+  query: UseQueryResult<T, Error>;
+  children: ReactNode;
+}) {
+  return (
+    <HStack gap={2} hAlign="between" wrap="wrap" vAlign="center">
+      {children}
+      <VStack width={query.isError ? "100%" : undefined}>
+        <Freshness query={query} />
+      </VStack>
+    </HStack>
+  );
+}
+
 export function Freshness<T>({
   query,
   interval = 10,

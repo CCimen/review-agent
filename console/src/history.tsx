@@ -65,6 +65,7 @@ import {
   failureSentence,
   Freshness,
   Loading,
+  ResultsHeader,
   number,
   time,
 } from "./ui";
@@ -90,7 +91,7 @@ function pullRequestColumns(
     {
       key: "pull_request",
       header: "Pull request",
-      width: proportional(2, { minWidth: compact ? 200 : 280 }),
+      width: proportional(3, { minWidth: compact ? 200 : 260 }),
       renderCell: (group) => (
         <VStack gap={1}>
           <Link to={hrefFor(group)}>
@@ -99,12 +100,13 @@ function pullRequestColumns(
               minHeight={compact ? 44 : undefined}
               vAlign="center"
             >
-              <Text wordBreak="break-word">
+              <Text color="inherit" wordBreak="break-word">
                 {group.latest.repository} PR #{group.latest.pr_number}
               </Text>
             </HStack>
           </Link>
           <Text color="secondary" type="supporting">
+            {!compact && `${reviewPurposeLabel(group.latest.purpose)} · `}
             {number.format(group.matching_requests)} matching request
             {group.matching_requests === 1 ? "" : "s"}
             {group.total_requests !== group.matching_requests
@@ -129,14 +131,17 @@ function pullRequestColumns(
     {
       key: "result",
       header: "Latest matching result",
-      width: proportional(1, { minWidth: 200 }),
+      width: proportional(2, { minWidth: 176 }),
       renderCell: (group) => (
-        <VStack gap={1}>
-          <Text type="supporting">
-            {reviewPurposeLabel(group.latest.purpose)}
-          </Text>
-          <ReviewResult item={group.latest} />
-        </VStack>
+        <ReviewResult item={group.latest} showUsage={false} />
+      ),
+    },
+    {
+      key: "usage",
+      header: "Tokens · latest match",
+      width: pixel(160),
+      renderCell: (group) => (
+        <ReviewUsageSummary usage={group.latest.usage} />
       ),
     },
     {
@@ -808,18 +813,19 @@ export function History() {
           role="region"
           aria-label="Pull request results"
         >
-          <Freshness query={query} />
+          <ResultsHeader query={query}>
+            {query.data && (
+              <Text as="p" role="status" wordBreak="break-word">
+                {params.has("before_id") ? "Older results · " : ""}
+                Showing {number.format(query.data.items.length)} of{" "}
+                {number.format(query.data.total)} pull request
+                {query.data.total === 1 ? "" : "s"}
+                {repository ? ` for ${repository}` : ""}.
+              </Text>
+            )}
+          </ResultsHeader>
           {query.isPending && (
             <Loading label="Loading pull requests" rows={8} />
-          )}
-          {query.data && (
-            <Text as="p" role="status">
-              {params.has("before_id") ? "Older results · " : ""}
-              Showing {number.format(query.data.items.length)} of{" "}
-              {number.format(query.data.total)} pull request
-              {query.data.total === 1 ? "" : "s"}
-              {repository ? ` for ${repository}` : ""}.
-            </Text>
           )}
           {query.data &&
             (query.data.items.length ? (

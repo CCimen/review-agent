@@ -118,17 +118,29 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
   );
 }
 
-export function ReviewResult({ item }: { item: HistoryItem }) {
+export function ReviewState({ item }: { item: HistoryItem }) {
+  return (
+    <HStack gap={2} vAlign="center">
+      <StatusDot
+        variant={reviewStateTone(item)}
+        label={reviewStateLabel(item)}
+        aria-hidden="true"
+      />
+      <Text>{reviewStateLabel(item)}</Text>
+    </HStack>
+  );
+}
+
+export function ReviewResult({
+  item,
+  showUsage = true,
+}: {
+  item: HistoryItem;
+  showUsage?: boolean;
+}) {
   return (
     <VStack gap={1}>
-      <HStack gap={2} vAlign="center">
-        <StatusDot
-          variant={reviewStateTone(item)}
-          label={reviewStateLabel(item)}
-          aria-hidden="true"
-        />
-        <Text>{reviewStateLabel(item)}</Text>
-      </HStack>
+      <ReviewState item={item} />
       {item.posted_at !== null ? (
         <Text type="supporting">
           {item.findings_count === null
@@ -141,7 +153,7 @@ export function ReviewResult({ item }: { item: HistoryItem }) {
       {item.recovered && (
         <Text type="supporting">Later review published</Text>
       )}
-      <ReviewUsageSummary usage={item.usage} />
+      {showUsage && <ReviewUsageSummary usage={item.usage} />}
     </VStack>
   );
 }

@@ -1669,6 +1669,8 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(registry.platform_handler[0], "api_server")
         self.assertTrue(callable(registry.platform_handler[1]))
         self.assertEqual(set(registry.tools), declared)
+        self.assertIs(registry.tools["review_agent_pr_diff"]["handler"], source_tools.pr_diff)
+        self.assertIs(registry.tools["review_agent_pr_files"]["handler"], source_tools.pr_files)
         for name, registration in registry.tools.items():
             self.assertEqual(registration["toolset"], "review_agent")
             schema = registration["schema"]

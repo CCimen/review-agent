@@ -325,7 +325,7 @@ including the actor and reason, in the run history.
 
 Owners and admins open **Administration → Usage** to group requests by team,
 repository or GitHub login. Choose a rolling 7, 30 or 90 days or select **Custom
-dates (UTC)**. Both selected dates are included. Sort by requests, recorded
+dates (UTC)**. Both selected dates are included. Sort by requests, manual starts, recorded
 tokens or published reviews. **Refresh** updates the current report on demand.
 Maintainers, global viewers and integration credentials cannot read it.
 
@@ -339,12 +339,31 @@ transfer, the new owner's report can include requests from the previous team.
 Choose **Show all teams** to remove that filter and compare historical usage
 across teams. Other filters stay in place.
 
-Choosing a GitHub user filters every grouping until cleared. **Reset filters**
-keeps the team and returns to the last 30 days. To compare individual pull
+**GitHub users** shows the recorded login from the original event, which may
+differ from the PR author. Compare total requests with **Manual starts**.
+The latter counts original manual requests and explicit check reruns. An
+automatic review can have a sender. Promoting it later or sharing an existing
+run does not count as another start. **Active days** counts distinct UTC dates
+with any recorded start. The last start uses your local time in the ranking.
+
+Select a login to open **Request log**. Each row links to the review and the
+triggering GitHub comment if recorded, otherwise the pull request. Times in this
+log are UTC. The report period stays fixed while paging. **Usage breakdown**
+keeps the login so you can compare its repositories. **Reset filters** keeps
+the team and returns to the last 30 days. To compare individual pull
 requests, open a repository in **Repositories** and choose **View pull requests**.
 The link keeps the exact reporting period and includes all requesters. Review
 quality also accepts a paired `start` and `end` with time zone offsets for the
 report. The feedback inbox is separate from that period.
+
+For **Grant follow-up**, clear the group search and use current ownership.
+This list shows current explicit repository grants with no retained manual
+start for that login in that repository during the selected period and
+purpose. Checking starts at the later of the grant time or the beginning of
+the period. Select a login to see all starts in that interval, including
+automatic events. This is a prompt to investigate, not an inactivity score.
+GitHub write or admin access may already authorize reviews. Shared runs,
+login changes and deleted history can also affect the match.
 
 - Requests are selected by start time (`[start, end)`). Each accepted request
   counts once; ignored triggers and duplicate deliveries add nothing. Published
@@ -760,7 +779,9 @@ ones.
 | --- | --- | --- |
 | `GET /api/version` | Signed-in users | Release version and full source revision. |
 | `GET /api/overview` | Team reader or global role | Lifetime and period totals, UTC daily publications, publication latency, recent failure reasons, workers and capacity. |
-| `GET /api/usage` | Owner or admin | Grouped usage and totals. Supports `team_id`, `repository`, case-insensitive exact `requester`, `days` or `start`/`end`, `dimension=team\|admission_team\|repository\|requester`, `sort=requests\|total_tokens\|published_requests`, literal `search`, `limit` and `offset`. |
+| `GET /api/usage` | Owner or admin | Grouped usage and totals. Supports `team_id`, `purpose`, `repository`, case-insensitive exact `requester`, `days` or `start`/`end`, `dimension=team\|admission_team\|repository\|requester`, `sort=requests\|manual_requests\|total_tokens\|published_requests`, literal `search`, `limit` and `offset`. |
+| `GET /api/usage/requests` | Owner or admin | Original starts in descending time and ID order. Use the same team, purpose, repository, requester and period filters with `limit` and `cursor`. Pass the returned `next_cursor` and exact window on the next page. |
+| `GET /api/usage/unmatched` | Owner or admin | Current grants without a matching manual start. Same filters and pagination as the request log. The `checked_since` value includes the grant boundary. |
 | `GET /api/repositories` | Team reader or global role | Paginated repositories with documentation modes, `total` and aggregate `totals`. |
 | `GET /api/pull-requests` | Team reader or global role | Paginated PR groups with matching and lifetime request counts and the latest matching request. |
 | `GET /api/history` | Team reader or global role | Paginated requests, `total` before the cursor, token usage and quota waits. |

@@ -128,6 +128,7 @@ const usage = {
   dimension: "repository", sort: "requests", has_more: false,
   totals: {
     groups: 26, requests: 100, published_requests: 80, failed_requests: 5,
+    manual_requests: 74, manual_requester_count: 12, active_days: 6, last_request_at: "2026-09-10T09:00:00Z",
     repository_count: 26, requester_count: 14, unknown_requester_requests: 2,
     started_attempts: 150, reported_attempts: 100,
     model_starts: 110, reported_model_starts: 95,
@@ -137,6 +138,7 @@ const usage = {
     key: "repository:26", label: "example/api", team_id: null,
     repository: "example/api", requester: null,
     requests: 1, published_requests: 0, failed_requests: 0,
+    manual_requests: 1, active_days: 1, last_request_at: "2026-09-09T15:00:00Z",
     repository_count: 1, requester_count: 0, unknown_requester_requests: 1,
     started_attempts: 1, reported_attempts: 0,
     model_starts: 0, reported_model_starts: 0,
@@ -161,6 +163,9 @@ test("custom usage dates replace a rolling period and include the last UTC day",
   ], `/usage?${range}`);
   assert.match(html, /example\/api/);
   assert.match(html, /2 requests have no recorded user/);
+  assert.match(html, /74 manual · 6 active UTC days/);
+  assert.match(html, /12 with manual starts/);
+  assert.match(html, /1 active day · 1 manual/);
 });
 
 test("admin usage keeps totals across pages, unknown tokens and repository drilldown", (t) => {
@@ -182,7 +187,7 @@ test("admin usage keeps totals across pages, unknown tokens and repository drill
       "/usage?days=7&offset=25&requester=alice&sort=total_tokens", role);
     const reports = client.getQueryCache().findAll({ queryKey: ["usage"] });
     assert.deepEqual(reports.map((report) => report.queryKey), [key]);
-    assert.match(html, /Tokens reported for 100 of 150 job attempts/);
+    assert.match(html, /100 of 150 job attempts/);
     assert.match(html, /95 of 110 model starts/);
     assert.match(html, /Not recorded/);
     assert.match(html, /0 of 1 job attempt/);

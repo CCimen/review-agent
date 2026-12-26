@@ -1,5 +1,6 @@
 import { Banner } from "@astryxdesign/core/Banner";
 import { Code } from "@astryxdesign/core/CodeBlock";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import {
@@ -7,6 +8,7 @@ import {
   MetadataListItem,
 } from "@astryxdesign/core/MetadataList";
 import { List, ListItem } from "@astryxdesign/core/List";
+import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { useOverview } from "./activityQueries";
@@ -52,7 +54,7 @@ function dailySeries(
   );
   start.setUTCHours(0, 0, 0, 0);
   const end = Date.parse(windowEnd);
-  const days: { date: string; published_reviews: number }[] = [];
+  const days: ActivityDay[] = [];
   for (
     const cursor = start;
     cursor.getTime() < end && days.length < 400;
@@ -62,6 +64,32 @@ function dailySeries(
     days.push({ date: key, published_reviews: published.get(key) ?? 0 });
   }
   return days;
+}
+
+const publicationDate = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+function PublicationDays({ days }: { days: ActivityDay[] }) {
+  return (
+    <List hasDividers aria-label="Published reviews by UTC date">
+      {days.map((entry) => (
+        <ListItem
+          key={entry.date}
+          label={publicationDate.format(new Date(entry.date))}
+          endContent={
+            <Text hasTabularNumbers>
+              {number.format(entry.published_reviews)}{" "}
+              {entry.published_reviews === 1 ? "review" : "reviews"}
+            </Text>
+          }
+        />
+      ))}
+    </List>
+  );
 }
 
 /** The plot area starts below the top edge so the peak figure printed above
@@ -75,10 +103,11 @@ function Trend({
   days,
   window,
 }: {
-  days: { date: string; published_reviews: number }[];
+  days: ActivityDay[];
   window?: number;
 }) {
   const [hovered, setHovered] = useState<string | null>(null);
+  const [showDays, setShowDays] = useState(false);
   const first = days[0];
   const last = days[days.length - 1];
   if (!first || !last) return null;
@@ -92,7 +121,7 @@ function Trend({
   const shown = days.find((entry) => entry.date === hovered);
   return (
     <VStack gap={3}>
-      <HStack gap={3} wrap="wrap" hAlign="between">
+      <HStack gap={2} wrap="wrap" hAlign="between" vAlign="center">
         <Heading level={3}>Published reviews per day</Heading>
         <Text type="supporting">{`Published on ${number.format(active)} of ${number.format(days.length)} days`}</Text>
       </HStack>
@@ -164,7 +193,7 @@ function Trend({
           <Text type="supporting">{day(last.date)}</Text>
         </HStack>
       </VStack>
-      <Text>
+      <Text aria-hidden="true">
         {shown
           ? `${number.format(shown.published_reviews)} published on ${day(shown.date)}`
           : `${number.format(total)} published · busiest ${day(peak.date)} with ${number.format(peak.published_reviews)}`}
@@ -173,42 +202,44 @@ function Trend({
         <Text type="supporting">{`Records begin ${day(first.date)}, so this covers ${days.length} of the last ${window} days.`}</Text>
       ) : null}
       <VisuallyHidden>{`${number.format(total)} reviews published across ${days.length} days, from ${day(first.date)} to ${day(last.date)}, on ${number.format(active)} of those days. The busiest day was ${day(peak.date)} with ${number.format(peak.published_reviews)}. Days are grouped at UTC midnight.`}</VisuallyHidden>
+      <Collapsible
+        isOpen={showDays}
+        onOpenChange={setShowDays}
+        trigger={
+          <HStack as="span" minHeight={44} vAlign="center">
+            Daily counts (UTC)
+          </HStack>
+        }
+      >
+        {showDays && (
+          <ScrollableArea label="Daily publication counts" height="min(20rem, 50dvh)">
+            <PublicationDays days={days} />
+          </ScrollableArea>
+        )}
+      </Collapsible>
     </VStack>
   );
 }
 
 /** Below a handful of publishing days a time series draws thirty empty columns
  *  to carry one number. The days themselves are the more honest presentation. */
-function SparseTrend({
-  days,
-}: {
-  days: { date: string; published_reviews: number }[];
-}) {
+function SparseTrend({ days }: { days: ActivityDay[] }) {
   const active = days.filter((entry) => entry.published_reviews > 0);
-  const total = days.reduce((sum, entry) => sum + entry.published_reviews, 0);
   return (
-    <VStack gap={4}>
-      <HStack gap={3} wrap="wrap" vAlign="center">
+    <VStack gap={3}>
+      <HStack gap={2} wrap="wrap" hAlign="between" vAlign="center">
         <Heading level={3}>Published reviews per day</Heading>
         <Text type="supporting">
-          {`${number.format(active.length)} of ${number.format(days.length)} days`}
+          {`Published on ${number.format(active.length)} of ${number.format(days.length)} days`}
         </Text>
       </HStack>
-      <List hasDividers>
-        {active.map((entry) => (
-          <ListItem
-            key={entry.date}
-            label={day(entry.date)}
-            endContent={
-              <Text hasTabularNumbers>
-                {number.format(entry.published_reviews)}
-              </Text>
-            }
-          />
-        ))}
-      </List>
-      <Text as="p" color="secondary">
-        {`${number.format(total)} published across ${days.length} days in this period. The remaining days had none.`}
+      {active.length > 0 && <PublicationDays days={active} />}
+      <Text type="supporting">
+        {active.length === 0
+          ? "No reviews reached GitHub in this period."
+          : active.length < days.length
+            ? "Only UTC dates with published reviews are shown."
+            : "Dates are in UTC."}
       </Text>
     </VStack>
   );

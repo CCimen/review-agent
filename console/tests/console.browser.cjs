@@ -13,6 +13,8 @@ after(() => browser?.close());
 
 // Top-level tests run sequentially. Every case gets its own storage, clock and routes.
 for (const [name, verify, options] of [
+  ["usage drilldown and grant periods", require("./usage.browser.cjs")],
+  ["daily publication counts", require("./usage.browser.cjs").dailyCounts, { locale: "en-US", timezoneId: "America/Los_Angeles" }],
   ["run controls", require("./run-controls.browser.cjs"), { locale: "en-US", timezoneId: "UTC" }],
   ["version and upgrades", require("./upgrades.browser.cjs")],
   ["pause preview and conflict recovery", require("./pause-connection.browser.cjs")],

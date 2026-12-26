@@ -70,7 +70,10 @@ can stop before it reaches the model. A missing token count stays unknown.
 Refresh updates that report on demand.
 Users can group by team, repository or GitHub login. The server ranks and
 paginates the results. Percentages use the total across all matching groups.
-The counting rules sit next to the figures.
+Show the selected metric as a horizontal share next to the desktop figures.
+Keep the numbers readable without the bars. Put the counting rules below the
+ranking. Separate manual starts from automatic events with a recorded sender.
+Use UTC days for activity and offer exact daily counts alongside the chart.
 
 Use rolling periods or select whole UTC dates in Usage. The last selected date
 is included. An exact link can also start or end partway through a day.
@@ -87,6 +90,10 @@ clears the filters and returns to 30 days within the current team. Opening a
 repository preserves the requester and sort. A link from Usage to Pull requests
 uses the actual report boundaries. When a requester is selected, the link makes
 clear that Pull requests includes all requesters.
+Open a login's request log using the exact report period. Follow up only on
+current explicit grants, checked from the later of grant time and period start.
+Keep the team, purpose, repository and login across detailed pages. An unmatched
+grant cannot establish that a person never used the service.
 
 Activity and Pull requests share state, PR number and repository filters.
 Those filters affect the list, while the top figures describe the team and

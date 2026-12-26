@@ -4,67 +4,46 @@ import { DateRangeInput } from "@astryxdesign/core/DateRangeInput";
 import { Grid, GridSpan } from "@astryxdesign/core/Grid";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Link } from "@astryxdesign/core/Link";
-import { List, ListItem } from "@astryxdesign/core/List";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Token } from "@astryxdesign/core/Token";
-import {
-  Table,
-  pixel,
-  proportional,
-  type TableColumn,
-} from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { UsageRefresh } from "./usage/UsageRefresh";
+import { useEffect, useRef, type InputHTMLAttributes } from "react";
 import {
-  useEffect,
-  useRef,
-  type RefObject,
-  type InputHTMLAttributes,
-} from "react";
-import { Navigate, useLocation, useNavigationType } from "react-router-dom";
-import type { UsageReport, UsageRow } from "./api";
-import { read } from "./api";
+  Navigate,
+  useLocation,
+  useNavigationType,
+  useSearchParams,
+} from "react-router-dom";
+import type { UsageReport } from "./api";
+import { APIError, isTemporaryFailure, read } from "./api";
 import { ReviewPurposeFilter, selectedReviewPurpose } from "./reviewPurpose";
 import { ScopedAnchor, isAdmin, useScope } from "./scope";
 import {
   Empty,
-  Freshness,
   Loading,
   Period,
   calendarFilter,
   rangeLabel,
   Prose,
   Stat,
-  Unknown,
   number,
   useFilters,
   useLiveSearch,
 } from "./ui";
+import { UsageDetails } from "./usage/UsageDetails";
+import {
+  groupDetails,
+  groupings,
+  TokenReports,
+  UsageRows,
+} from "./usage/UsageRows";
 import { useTableLayout } from "./useTableLayout";
 
-const groupings = [
-  { value: "team", label: "Teams", noun: "teams", column: "Team" },
-  {
-    value: "repository",
-    label: "Repositories",
-    noun: "repositories",
-    column: "Repository",
-  },
-  {
-    value: "requester",
-    label: "GitHub users",
-    noun: "GitHub users",
-    column: "GitHub user",
-  },
-] as const;
-const percent = new Intl.NumberFormat(undefined, {
-  style: "percent",
-  maximumFractionDigits: 1,
-});
 export const usageReset = {
   purpose: "",
   repository: "",
@@ -75,66 +54,21 @@ export const usageReset = {
 const pageSize = 25;
 const maxOffset = 10000;
 
-function TokenReports({
-  row,
-  table = false,
-}: {
-  row: UsageRow | UsageReport["totals"];
-  table?: boolean;
-}) {
-  function coverage(reports: number, total: number, unit: string) {
-    const ratio = `${number.format(reports)} of ${number.format(total)} ${unit}${total === 1 ? "" : "s"}`;
-    return "groups" in row
-      ? `${ratio} (${percent.format(reports / total)})`
-      : ratio;
-  }
-
-  return (
-    <VStack as="span" gap={0.5}>
-      <Text type="supporting" hasTabularNumbers>
-        {row.started_attempts
-          ? (table ? "" : "Tokens reported for ") +
-            coverage(row.reported_attempts, row.started_attempts, "job attempt")
-          : "No job attempts"}
-      </Text>
-      <Text type="supporting" hasTabularNumbers>
-        {row.model_starts
-          ? (table ? "" : "and ") +
-            coverage(row.reported_model_starts, row.model_starts, "model start")
-          : "No model starts recorded"}
-      </Text>
-    </VStack>
-  );
-}
-
-function groupDetails(
-  row: UsageRow | UsageReport["totals"],
-  dimension?: UsageReport["dimension"],
-) {
-  const details = [];
-  if (dimension !== "repository")
-    details.push(
-      `${number.format(row.repository_count)} ${row.repository_count === 1 ? "repository" : "repositories"}`,
-    );
-  if (dimension !== "requester")
-    details.push(
-      `${number.format(row.requester_count)} known GitHub ${row.requester_count === 1 ? "user" : "users"}`,
-    );
-  return details.join(" · ");
-}
-
 export function UsagePage() {
-  return isAdmin(useScope().current.role) ? (
-    <UsageContent />
+  const [params] = useSearchParams();
+  if (!isAdmin(useScope().current.role)) return <Navigate to="/" replace />;
+  const view = params.get("view");
+  return view === "requests" || view === "unmatched" ? (
+    <UsageDetails view={view} />
   ) : (
-    <Navigate to="/" replace />
+    <UsageContent />
   );
 }
 
 function UsageContent() {
   const scope = useScope();
   const { params, period, update } = useFilters();
-  const { ref, compact, textScale } = useTableLayout(840);
+  const { ref, compact, textScale } = useTableLayout(940);
   const dates = calendarFilter(period, update);
   const searchField = useRef<HTMLInputElement>(null);
   const purpose = selectedReviewPurpose(params.get("purpose"));
@@ -147,7 +81,9 @@ function UsageContent() {
   const navigation = useNavigationType();
   const requestedSort = params.get("sort");
   const sort =
-    requestedSort === "total_tokens" || requestedSort === "published_requests"
+    requestedSort === "total_tokens" ||
+    requestedSort === "published_requests" ||
+    requestedSort === "manual_requests"
       ? requestedSort
       : "requests";
   const repository = params.get("repository") ?? "";
@@ -180,17 +116,50 @@ function UsageContent() {
   if (requester) queryParams.set("requester", requester);
   const query = useQuery({
     queryKey: ["usage", queryParams.toString(), "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<UsageReport>(scope.path(`/api/usage?${queryParams}`), signal),
+    queryFn: async ({ signal }) => {
+      const report = (params: URLSearchParams) =>
+        read<UsageReport>(scope.path(`/api/usage?${params}`), signal);
+      try {
+        return await report(queryParams);
+      } catch (error) {
+        // A rolled-back server rejects the new sort before it can return totals.
+        if (
+          sort !== "manual_requests" ||
+          !(error instanceof APIError) ||
+          error.status !== 422
+        )
+          throw error;
+        const fallback = new URLSearchParams(queryParams);
+        fallback.set("sort", "requests");
+        const legacy = await report(fallback);
+        if (legacy.totals.manual_requests != null) throw error;
+        return legacy;
+      }
+    },
     staleTime: 60_000,
     refetchInterval: false,
   });
-  const data = query.data;
+  const data =
+    query.isError && !isTemporaryFailure(query.error) ? undefined : query.data;
   const totals = data?.totals;
+  // A tab can outlive a rollback to the grouped-report-only API.
+  const hasDetails =
+    totals?.manual_requester_count != null &&
+    totals.manual_requests != null &&
+    totals.active_days != null;
   const missingUsers = totals?.unknown_requester_requests ?? 0;
   const missingUserHint = missingUsers
     ? `${number.format(missingUsers)} ${missingUsers === 1 ? "request has" : "requests have"} no recorded user`
     : undefined;
+  const userHint =
+    totals &&
+    [
+      hasDetails &&
+        `${number.format(totals.manual_requester_count)} with manual starts`,
+      missingUserHint,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   const wideFigures =
     Math.max(totals?.requests ?? 0, totals?.total_tokens ?? 0) >= 100_000_000;
   useEffect(() => {
@@ -202,6 +171,18 @@ function UsageContent() {
     if (navigation === "PUSH" && state?.focusUsageTab)
       document.getElementById(`usage-tab-${grouping.value}`)?.focus();
   }, [navigation, state, grouping.value]);
+
+  function detailHref(view: "requests" | "unmatched", report: UsageReport) {
+    const next = new URLSearchParams({
+      view,
+      sort,
+      start: report.window_start,
+      end: report.window_end,
+    });
+    if (repository) next.set("repository", repository);
+    if (requester) next.set("requester", requester);
+    return `/usage?${next}`;
+  }
 
   function clear(filters: Record<string, string>) {
     update(filters);
@@ -221,47 +202,56 @@ function UsageContent() {
   }
 
   return (
-    <VStack gap={4} ref={ref}>
+    <VStack gap={5} ref={ref}>
       <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center">
         <Heading level={1}>Usage</Heading>
-        <HStack gap={3} wrap="wrap" vAlign="center">
-          <Freshness query={query} interval={false} />
-          {!query.isError && (
-            <Button
-              label={query.isFetching ? "Refreshing…" : "Refresh"}
-              icon={<RefreshCw size="1em" aria-hidden="true" />}
-              onClick={() => void query.refetch()}
-              isDisabled={query.isFetching}
-            />
-          )}
-        </HStack>
+        <UsageRefresh query={query} showingData={!!data} />
       </HStack>
-      <Grid
-        columns={{ minWidth: 136 * textScale, max: compact ? 2 : 4 }}
-        maxWidth={840 * textScale}
-        gap={3}
-        align="end"
-      >
-        <Period
-          period={period}
-          showDates={!dates.value}
-          change={(value) => update({ days: value })}
-        />
-        <ReviewPurposeFilter
-          value={purpose}
-          onChange={(value) => update({ purpose: value })}
-        />
-        <GridSpan columns={compact ? "full" : 2}>
-          <DateRangeInput
-            label="Custom dates (UTC)"
-            placeholder="Start and end"
-            width="100%"
-            numberOfMonths={compact ? 1 : 2}
-            maxRangeSpan={366}
-            {...dates}
+      <HStack gap={4} wrap="wrap" hAlign="between" vAlign="end">
+        <Grid
+          columns={{ minWidth: 136 * textScale, max: compact ? 2 : 4 }}
+          width="100%"
+          maxWidth={680 * textScale}
+          gap={3}
+          align="end"
+        >
+          <Period
+            period={period}
+            showDates={!dates.value}
+            change={(value) => update({ days: value })}
           />
-        </GridSpan>
-      </Grid>
+          <ReviewPurposeFilter
+            value={purpose}
+            onChange={(value) => update({ purpose: value })}
+          />
+          <GridSpan columns={compact ? "full" : 2}>
+            <DateRangeInput
+              label="Custom dates (UTC)"
+              placeholder="Start and end"
+              width="100%"
+              numberOfMonths={compact ? 1 : 2}
+              maxRangeSpan={366}
+              {...dates}
+            />
+          </GridSpan>
+        </Grid>
+        {data && hasDetails && !historical && !search && (
+          <HStack gap={2} wrap="wrap" vAlign="center">
+            <Button
+              as={ScopedAnchor}
+              variant="secondary"
+              label="Request log"
+              href={detailHref("requests", data)}
+            />
+            <Button
+              as={ScopedAnchor}
+              variant="secondary"
+              label="Grant follow-up"
+              href={detailHref("unmatched", data)}
+            />
+          </HStack>
+        )}
+      </HStack>
       {(scope.teamId || repository || requester) && (
         <HStack gap={3} wrap="wrap" vAlign="center">
           {scope.teamId && (
@@ -323,7 +313,7 @@ function UsageContent() {
           <Stat
             label="Recorded tokens"
             value={totals?.total_tokens}
-            hint={totals && <TokenReports row={totals} />}
+            hint={totals && <TokenReports row={totals} table />}
           />
           {!compact && (
             <>
@@ -331,86 +321,36 @@ function UsageContent() {
                 label="Repositories"
                 value={totals?.repository_count}
                 hint={
-                  historical ? "Each repository counted once" : "By current team"
+                  historical
+                    ? "Each repository counted once"
+                    : "By current team"
                 }
               />
               <Stat
                 label="Known GitHub users"
                 value={totals?.requester_count}
-                hint={missingUserHint}
+                hint={userHint}
               />
             </>
           )}
         </Grid>
       )}
       {data && (
-        <VStack gap={1}>
+        <VStack gap={2}>
           {compact && totals && totals.requests > 0 && (
             <Text type="supporting">
               {groupDetails(totals)}
-              {missingUserHint && ` · ${missingUserHint}`}
+              {userHint && ` · ${userHint}`}
             </Text>
           )}
           <Text type="supporting">
             Requests started {rangeLabel(data.window_start, data.window_end)}.
+            {hasDetails &&
+              data.totals.requests > 0 &&
+              ` ${number.format(data.totals.manual_requests)} manual · ${number.format(data.totals.active_days)} active UTC ${data.totals.active_days === 1 ? "day" : "days"}.`}
           </Text>
         </VStack>
       )}
-      <Collapsible
-        trigger={
-          <HStack as="span" minHeight={40} vAlign="center">
-            How usage is counted
-          </HStack>
-        }
-        defaultIsOpen={false}
-      >
-        <Prose>
-          <VStack gap={3}>
-            {totals &&
-              totals.prompt_tokens !== null &&
-              totals.completion_tokens !== null && (
-                <Text as="p">
-                  Recorded tokens include {number.format(totals.prompt_tokens)}{" "}
-                  prompt and {number.format(totals.completion_tokens)}{" "}
-                  completion tokens.
-                </Text>
-              )}
-            <Text as="p">
-              Totals cover all matching rows. Each accepted review request
-              counts once. Ignored triggers and duplicate deliveries do not
-              create additional requests. Published and failed counts show the
-              current outcomes.
-            </Text>
-            <Text as="p">
-              Tokens include all reported attempts for matching requests, even
-              after the period ended. Missing reports and deleted history are
-              excluded.
-            </Text>
-            <Text as="p">
-              A job attempt starts when a worker takes a job. It can stop before
-              reaching the model. Each model start counts one registered session.
-              A token report matches only the session for that attempt. Older
-              reports can lack a recorded start. The two counts overlap.
-            </Text>
-            <Text as="p">
-              By default, usage follows the repository’s current owner. Select
-              “At request time” to see the team recorded when each request was
-              accepted. Missing team records stay unknown.
-            </Text>
-            <Text as="p">
-              GitHub users are grouped by login, ignoring letter case. Login
-              changes may appear as separate users.
-            </Text>
-            <Text as="p">
-              <Link as={ScopedAnchor} href="/overview">
-                Statistics
-              </Link>{" "}
-              shows delivery times and daily activity using different reporting
-              rules.
-            </Text>
-          </VStack>
-        </Prose>
-      </Collapsible>
       <TabList
         role="tablist"
         aria-label="Group usage by"
@@ -442,7 +382,13 @@ function UsageContent() {
           tabIndex={0}
         >
           {grouping.value === item.value && (
-            <VStack gap={3}>
+            <VStack gap={4}>
+              {hasDetails && item.value === "requester" && (
+                <Text as="p" color="secondary">
+                  Select a login to see dated requests. Token totals include
+                  automatic events associated with that login.
+                </Text>
+              )}
               {item.value === "team" && (
                 <VStack gap={2}>
                   <RadioList
@@ -486,12 +432,20 @@ function UsageContent() {
                 />
                 <Selector
                   label="Sort by"
-                  value={sort}
+                  value={data?.sort ?? sort}
                   onChange={(value) => update({ sort: value })}
                   width="100%"
                   presentation="adaptive"
                   options={[
                     { value: "requests", label: "Requests" },
+                    ...(hasDetails || (!data && sort === "manual_requests")
+                      ? [
+                          {
+                            value: "manual_requests",
+                            label: compact ? "Manual" : "Manual starts",
+                          },
+                        ]
+                      : []),
                     {
                       value: "total_tokens",
                       label: compact ? "Tokens" : "Recorded tokens",
@@ -512,6 +466,7 @@ function UsageContent() {
                 <>
                   <UsageRows
                     data={data}
+                    hasDetails={hasDetails}
                     grouping={grouping}
                     compact={compact}
                     offset={offset}
@@ -576,189 +531,64 @@ function UsageContent() {
           )}
         </section>
       ))}
+      <Collapsible
+        trigger={
+          <HStack as="span" minHeight={40} vAlign="center">
+            How usage is counted
+          </HStack>
+        }
+        defaultIsOpen={false}
+      >
+        <Prose>
+          <VStack gap={3}>
+            {totals &&
+              totals.prompt_tokens !== null &&
+              totals.completion_tokens !== null && (
+                <Text as="p">
+                  Recorded tokens include {number.format(totals.prompt_tokens)}{" "}
+                  prompt and {number.format(totals.completion_tokens)}{" "}
+                  completion tokens.
+                </Text>
+              )}
+            <Text as="p">
+              Totals cover all matching rows. Each accepted review request
+              counts once. Ignored triggers and duplicate deliveries do not
+              create additional requests. Published and failed counts show the
+              current outcomes.
+            </Text>
+            <Text as="p">
+              Tokens include all reported attempts for matching requests, even
+              after the period ended. Missing reports and deleted history are
+              excluded.
+            </Text>
+            <Text as="p">
+              A job attempt starts when a worker takes a job. It can stop before
+              reaching the model. Each model start counts one registered
+              session. A token report matches only the session for that attempt.
+              Older reports can lack a recorded start. The two counts overlap.
+            </Text>
+            <Text as="p">
+              By default, usage follows the repository’s current owner. Select
+              “At request time” to see the team recorded when each request was
+              accepted. Missing team records stay unknown.
+            </Text>
+            <Text as="p">
+              GitHub users are grouped by the original event login, ignoring
+              letter case. Login changes may appear as separate users. Automatic
+              events can carry a login. Only manual requests and explicit check
+              reruns count as manual starts. A later command can share a run
+              without creating a new start.
+            </Text>
+            <Text as="p">
+              <Link as={ScopedAnchor} href="/overview">
+                Statistics
+              </Link>{" "}
+              shows delivery times and daily activity using different reporting
+              rules.
+            </Text>
+          </VStack>
+        </Prose>
+      </Collapsible>
     </VStack>
-  );
-}
-
-function UsageRows({
-  data,
-  grouping,
-  compact,
-  offset,
-  params,
-}: {
-  data: UsageReport;
-  grouping: (typeof groupings)[number];
-  compact: boolean;
-  offset: number;
-  params: URLSearchParams;
-}) {
-  const { dimension } = data;
-  function groupHref(row: UsageRow) {
-    const next = new URLSearchParams();
-    if (dimension === "team" && row.team_id !== null) {
-      next.set("dimension", "repository");
-      next.set("team_id", String(row.team_id));
-    } else if (dimension === "repository" && row.repository) {
-      next.set("dimension", "requester");
-      next.set("repository", row.repository);
-    } else if (dimension === "requester" && row.requester) {
-      next.set("dimension", "repository");
-      next.set("requester", row.requester);
-    } else {
-      return undefined;
-    }
-    for (const key of ["repository", "requester", "sort"]) {
-      const current = params.get(key);
-      if (current && !next.has(key)) next.set(key, current);
-    }
-    return `/usage?${next}`;
-  }
-
-  function share(row: UsageRow) {
-    return percent.format(row.requests / data.totals.requests);
-  }
-
-  if (compact)
-    return (
-      <List hasDividers aria-label={`${grouping.label} ranked by usage`}>
-        {data.items.map((row) => (
-          <UsageItem
-            key={row.key}
-            row={row}
-            dimension={dimension}
-            href={groupHref(row)}
-            share={share(row)}
-          />
-        ))}
-      </List>
-    );
-  const columns: TableColumn<UsageRow>[] = [
-    {
-      key: "label",
-      header:
-        dimension === "admission_team" ? "Team at request time" : grouping.column,
-      width: proportional(2, { minWidth: 220 }),
-      renderCell: (row) => (
-        <VStack gap={1}>
-          <GroupName row={row} href={groupHref(row)} />
-          <Text type="supporting">{groupDetails(row, dimension)}</Text>
-        </VStack>
-      ),
-    },
-    {
-      key: "requests",
-      header: "Requests",
-      width: pixel(120),
-      renderCell: (row) => (
-        <VStack gap={1}>
-          <Text weight="medium" hasTabularNumbers>
-            {number.format(row.requests)}
-          </Text>
-          <Text type="supporting">{share(row)} of total</Text>
-        </VStack>
-      ),
-    },
-    {
-      key: "total_tokens",
-      header: "Recorded tokens",
-      width: pixel(145),
-      renderCell: (row) =>
-        row.total_tokens === null ? (
-          <Unknown />
-        ) : (
-          <Text hasTabularNumbers>{number.format(row.total_tokens)}</Text>
-        ),
-    },
-    {
-      key: "reported_attempts",
-      header: "Token reporting",
-      width: pixel(155),
-      renderCell: (row) => <TokenReports row={row} table />,
-    },
-    {
-      key: "published_requests",
-      header: "Published",
-      width: pixel(105),
-      renderCell: (row) => <Text>{number.format(row.published_requests)}</Text>,
-    },
-    {
-      key: "failed_requests",
-      header: "Failed",
-      width: pixel(85),
-      renderCell: (row) => <Text>{number.format(row.failed_requests)}</Text>,
-    },
-  ];
-
-  return (
-    <Table
-      aria-label={`${grouping.label} ranked by usage`}
-      data={data.items}
-      columns={columns}
-      idKey="key"
-      rowCount={data.totals.groups}
-      rowIndexStart={offset + 1}
-    />
-  );
-}
-
-function GroupName({
-  row,
-  href,
-  link,
-}: {
-  row: UsageRow;
-  href: string | undefined;
-  link?: RefObject<HTMLAnchorElement | null>;
-}) {
-  return href ? (
-    <Link as={ScopedAnchor} ref={link} href={href} maxLines={6}>
-      {row.label}
-    </Link>
-  ) : (
-    <Text weight="medium" maxLines={6}>
-      {row.label}
-    </Text>
-  );
-}
-
-function UsageItem({
-  row,
-  href,
-  share,
-  dimension,
-}: {
-  row: UsageRow;
-  href: string | undefined;
-  share: string;
-  dimension: UsageReport["dimension"];
-}) {
-  const link = useRef<HTMLAnchorElement>(null);
-  return (
-    <ListItem
-      interactiveRef={href ? link : undefined}
-      label={
-        <VStack as="span">
-          <GroupName row={row} href={href} link={link} />
-        </VStack>
-      }
-      description={
-        <VStack gap={1}>
-          <Text type="supporting">{groupDetails(row, dimension)}</Text>
-          <Text hasTabularNumbers maxLines={6}>
-            {number.format(row.requests)}{" "}
-            {row.requests === 1 ? "request" : "requests"} ({share}) ·{" "}
-            {row.total_tokens === null
-              ? "Tokens not recorded"
-              : `${number.format(row.total_tokens)} tokens`}
-          </Text>
-          <TokenReports row={row} />
-          <Text type="supporting">
-            {number.format(row.published_requests)} published ·{" "}
-            {number.format(row.failed_requests)} failed
-          </Text>
-        </VStack>
-      }
-    />
   );
 }

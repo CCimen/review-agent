@@ -2150,7 +2150,7 @@
     "/api/usage": {
       "get": {
         "summary": "Usage",
-        "description": "Usage for owners and admins, grouped by team, repository or GitHub login.\n\nA requester narrows every grouping to the reviews one GitHub login asked\nfor, so a team or repository breakdown can be read for one person.\nThe period selects retained requests by start time. Outcomes and all\nreported attempt tokens reflect the current snapshot, including retries\nand later reports. Team scope always selects currently owned repositories.\nThe team grouping uses current ownership. The admission_team grouping uses\nthe team ID recorded at admission and its current name, with an unknown\ngroup for missing IDs. Null token totals mean no usage was reported.\nJob attempts count worker leases. Model starts count registered sessions.\nA reported model start has a token report for the same job and lease.\nOlder reports may lack a recorded start.",
+        "description": "Usage for owners and admins, grouped by team, repository or GitHub login.\n\nA requester filters by the original GitHub event sender, including\nautomatic events. Manual requests count original comments and check\nreruns. Active days count distinct UTC dates with a retained start.\nThe period selects retained requests by start time. Outcomes and all\nreported attempt tokens reflect the current snapshot, including retries\nand later reports. Team scope always selects currently owned repositories.\nThe team grouping uses current ownership. The admission_team grouping uses\nthe team ID recorded at admission and its current name, with an unknown\ngroup for missing IDs. Null token totals mean no usage was reported.\nJob attempts count worker leases. Model starts count registered sessions.\nA reported model start has a token report for the same job and lease.\nOlder reports may lack a recorded start.",
         "operationId": "usage_api_usage_get",
         "security": [
           {
@@ -2243,6 +2243,7 @@
             "schema": {
               "enum": [
                 "requests",
+                "manual_requests",
                 "total_tokens",
                 "published_requests"
               ],
@@ -2347,6 +2348,366 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UsageReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/usage/requests": {
+      "get": {
+        "summary": "Usage Requests",
+        "description": "Retained starts, newest first. Shared runs count once under the original trigger.",
+        "operationId": "usage_requests_api_usage_requests_get",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9223372036854775807,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Team Id"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 90,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ReviewPurpose"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Purpose"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200,
+                  "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repository"
+            }
+          },
+          {
+            "name": "requester",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Requester"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageRequestPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/usage/unmatched": {
+      "get": {
+        "summary": "Unmatched Grants",
+        "description": "Current grants without a matching explicit start by repository and login.\n\nCounts only time after the grant in this window. GitHub write or admin\naccess can also authorize requests without an explicit grant.",
+        "operationId": "unmatched_grants_api_usage_unmatched_get",
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9223372036854775807,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Team Id"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 90,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ReviewPurpose"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Purpose"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "name": "repository",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200,
+                  "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repository"
+            }
+          },
+          {
+            "name": "requester",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Requester"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmatchedGrantPage"
                 }
               }
             }
@@ -16907,6 +17268,87 @@
         ],
         "title": "TriggerMode"
       },
+      "UnmatchedGrant": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
+          "requester": {
+            "type": "string",
+            "title": "Requester"
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "checked_since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked Since"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "repository",
+          "requester",
+          "granted_at",
+          "checked_since"
+        ],
+        "title": "UnmatchedGrant"
+      },
+      "UnmatchedGrantPage": {
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window Start"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window End"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedGrant"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "generated_at",
+          "window_start",
+          "window_end",
+          "items",
+          "next_cursor"
+        ],
+        "title": "UnmatchedGrantPage"
+      },
       "UsageReport": {
         "properties": {
           "generated_at": {
@@ -16938,6 +17380,7 @@
             "type": "string",
             "enum": [
               "requests",
+              "manual_requests",
               "total_tokens",
               "published_requests"
             ],
@@ -16970,6 +17413,151 @@
           "has_more"
         ],
         "title": "UsageReport"
+      },
+      "UsageRequest": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "repository": {
+            "type": "string",
+            "title": "Repository"
+          },
+          "pr_number": {
+            "type": "integer",
+            "title": "Pr Number"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/ReviewPurpose"
+          },
+          "run_status": {
+            "$ref": "#/components/schemas/ReviewStatus"
+          },
+          "requester": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requester"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "trigger_kind": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "automatic",
+              "check_rerun",
+              "unknown"
+            ],
+            "title": "Trigger Kind"
+          },
+          "promoted": {
+            "type": "boolean",
+            "title": "Promoted"
+          },
+          "trigger_comment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger Comment Id"
+          },
+          "total_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Tokens"
+          },
+          "started_attempts": {
+            "type": "integer",
+            "title": "Started Attempts"
+          },
+          "reported_attempts": {
+            "type": "integer",
+            "title": "Reported Attempts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "repository",
+          "pr_number",
+          "purpose",
+          "run_status",
+          "requester",
+          "started_at",
+          "trigger_kind",
+          "promoted",
+          "trigger_comment_id",
+          "total_tokens",
+          "started_attempts",
+          "reported_attempts"
+        ],
+        "title": "UsageRequest"
+      },
+      "UsageRequestPage": {
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window Start"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Window End"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRequest"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "generated_at",
+          "window_start",
+          "window_end",
+          "items",
+          "next_cursor"
+        ],
+        "title": "UsageRequestPage"
       },
       "UsageRow": {
         "properties": {
@@ -17017,6 +17605,26 @@
           "requests": {
             "type": "integer",
             "title": "Requests"
+          },
+          "manual_requests": {
+            "type": "integer",
+            "title": "Manual Requests"
+          },
+          "active_days": {
+            "type": "integer",
+            "title": "Active Days"
+          },
+          "last_request_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Request At"
           },
           "published_requests": {
             "type": "integer",
@@ -17096,6 +17704,9 @@
           "completion_tokens",
           "total_tokens",
           "requests",
+          "manual_requests",
+          "active_days",
+          "last_request_at",
           "published_requests",
           "failed_requests",
           "repository_count",
@@ -17158,6 +17769,26 @@
             "type": "integer",
             "title": "Requests"
           },
+          "manual_requests": {
+            "type": "integer",
+            "title": "Manual Requests"
+          },
+          "active_days": {
+            "type": "integer",
+            "title": "Active Days"
+          },
+          "last_request_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Request At"
+          },
           "published_requests": {
             "type": "integer",
             "title": "Published Requests"
@@ -17189,6 +17820,10 @@
           "groups": {
             "type": "integer",
             "title": "Groups"
+          },
+          "manual_requester_count": {
+            "type": "integer",
+            "title": "Manual Requester Count"
           }
         },
         "type": "object",
@@ -17199,6 +17834,9 @@
           "completion_tokens",
           "total_tokens",
           "requests",
+          "manual_requests",
+          "active_days",
+          "last_request_at",
           "published_requests",
           "failed_requests",
           "repository_count",
@@ -17206,7 +17844,8 @@
           "unknown_requester_requests",
           "model_starts",
           "reported_model_starts",
-          "groups"
+          "groups",
+          "manual_requester_count"
         ],
         "title": "UsageTotals"
       },

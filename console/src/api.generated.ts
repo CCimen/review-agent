@@ -549,8 +549,9 @@ export interface paths {
          * Usage
          * @description Usage for owners and admins, grouped by team, repository or GitHub login.
          *
-         *     A requester narrows every grouping to the reviews one GitHub login asked
-         *     for, so a team or repository breakdown can be read for one person.
+         *     A requester filters by the original GitHub event sender, including
+         *     automatic events. Manual requests count original comments and check
+         *     reruns. Active days count distinct UTC dates with a retained start.
          *     The period selects retained requests by start time. Outcomes and all
          *     reported attempt tokens reflect the current snapshot, including retries
          *     and later reports. Team scope always selects currently owned repositories.
@@ -562,6 +563,49 @@ export interface paths {
          *     Older reports may lack a recorded start.
          */
         get: operations["usage_api_usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Usage Requests
+         * @description Retained starts, newest first. Shared runs count once under the original trigger.
+         */
+        get: operations["usage_requests_api_usage_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage/unmatched": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Unmatched Grants
+         * @description Current grants without a matching explicit start by repository and login.
+         *
+         *     Counts only time after the grant in this window. GitHub write or admin
+         *     access can also authorize requests without an explicit grant.
+         */
+        get: operations["unmatched_grants_api_usage_unmatched_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4712,6 +4756,47 @@ export interface components {
          * @enum {string}
          */
         TriggerMode: "manual" | "automatic";
+        /** UnmatchedGrant */
+        UnmatchedGrant: {
+            /** Key */
+            key: string;
+            /** Repository */
+            repository: string;
+            /** Requester */
+            requester: string;
+            /**
+             * Granted At
+             * Format: date-time
+             */
+            granted_at: string;
+            /**
+             * Checked Since
+             * Format: date-time
+             */
+            checked_since: string;
+        };
+        /** UnmatchedGrantPage */
+        UnmatchedGrantPage: {
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /**
+             * Window Start
+             * Format: date-time
+             */
+            window_start: string;
+            /**
+             * Window End
+             * Format: date-time
+             */
+            window_end: string;
+            /** Items */
+            items: components["schemas"]["UnmatchedGrant"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
         /** UsageReport */
         UsageReport: {
             /**
@@ -4738,12 +4823,67 @@ export interface components {
              * Sort
              * @enum {string}
              */
-            sort: "requests" | "total_tokens" | "published_requests";
+            sort: "requests" | "manual_requests" | "total_tokens" | "published_requests";
             totals: components["schemas"]["UsageTotals"];
             /** Items */
             items: components["schemas"]["UsageRow"][];
             /** Has More */
             has_more: boolean;
+        };
+        /** UsageRequest */
+        UsageRequest: {
+            /** Id */
+            id: number;
+            /** Repository */
+            repository: string;
+            /** Pr Number */
+            pr_number: number;
+            purpose: components["schemas"]["ReviewPurpose"];
+            run_status: components["schemas"]["ReviewStatus"];
+            /** Requester */
+            requester: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Trigger Kind
+             * @enum {string}
+             */
+            trigger_kind: "manual" | "automatic" | "check_rerun" | "unknown";
+            /** Promoted */
+            promoted: boolean;
+            /** Trigger Comment Id */
+            trigger_comment_id: string | null;
+            /** Total Tokens */
+            total_tokens: number | null;
+            /** Started Attempts */
+            started_attempts: number;
+            /** Reported Attempts */
+            reported_attempts: number;
+        };
+        /** UsageRequestPage */
+        UsageRequestPage: {
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /**
+             * Window Start
+             * Format: date-time
+             */
+            window_start: string;
+            /**
+             * Window End
+             * Format: date-time
+             */
+            window_end: string;
+            /** Items */
+            items: components["schemas"]["UsageRequest"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /** UsageRow */
         UsageRow: {
@@ -4759,6 +4899,12 @@ export interface components {
             total_tokens: number | null;
             /** Requests */
             requests: number;
+            /** Manual Requests */
+            manual_requests: number;
+            /** Active Days */
+            active_days: number;
+            /** Last Request At */
+            last_request_at: string | null;
             /** Published Requests */
             published_requests: number;
             /** Failed Requests */
@@ -4798,6 +4944,12 @@ export interface components {
             total_tokens: number | null;
             /** Requests */
             requests: number;
+            /** Manual Requests */
+            manual_requests: number;
+            /** Active Days */
+            active_days: number;
+            /** Last Request At */
+            last_request_at: string | null;
             /** Published Requests */
             published_requests: number;
             /** Failed Requests */
@@ -4814,6 +4966,8 @@ export interface components {
             reported_model_starts: number;
             /** Groups */
             groups: number;
+            /** Manual Requester Count */
+            manual_requester_count: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -6155,7 +6309,7 @@ export interface operations {
                 start?: string | null;
                 end?: string | null;
                 dimension?: "team" | "admission_team" | "repository" | "requester";
-                sort?: "requests" | "total_tokens" | "published_requests";
+                sort?: "requests" | "manual_requests" | "total_tokens" | "published_requests";
                 repository?: string | null;
                 requester?: string | null;
                 search?: string;
@@ -6176,6 +6330,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UsageReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    usage_requests_api_usage_requests_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+                team_id?: number | null;
+                days?: number;
+                purpose?: components["schemas"]["ReviewPurpose"] | null;
+                start?: string | null;
+                end?: string | null;
+                repository?: string | null;
+                requester?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageRequestPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unmatched_grants_api_usage_unmatched_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+                team_id?: number | null;
+                days?: number;
+                purpose?: components["schemas"]["ReviewPurpose"] | null;
+                start?: string | null;
+                end?: string | null;
+                repository?: string | null;
+                requester?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnmatchedGrantPage"];
                 };
             };
             /** @description Validation Error */

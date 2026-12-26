@@ -7,8 +7,10 @@ import psycopg
 
 from tests import support
 from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
+from tests.review_scenario import ReviewScenario
 
-from review_agent.postgres.runtime import PostgreSQLUnavailable
+from review_agent.postgres.runtime import PostgreSQLRuntime, PostgreSQLUnavailable
+from review_agent.settings import PostgresDatabaseUrl
 
 
 class AdminAPITests(AdminAPITestCase):
@@ -105,6 +107,8 @@ class AdminAPITests(AdminAPITestCase):
             "/api/pull-requests",
             "/api/overview",
             "/api/usage",
+            "/api/usage/requests",
+            "/api/usage/unmatched",
             "/api/operations",
             "/api/operations/events",
             "/api/users",
@@ -237,6 +241,23 @@ class AdminAPITests(AdminAPITestCase):
                 self.client.get(f"/api/overview?{query}").status_code, 422, query
             )
 
+    def test_usage_requests_filter_by_exact_case_insensitive_login(self) -> None:
+        self.login()
+        reviews = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
+        reviews.runtime.open()
+        self.addCleanup(reviews.runtime.close)
+        alice = reviews.start(pr_number=1, request_suffix="alice").run
+        bot = reviews.start(pr_number=2, request_suffix="alice-bot").run
+        with reviews.runtime.transaction() as connection:
+            for run, login in ((alice, "Alice"), (bot, "Alice-bot")):
+                connection.execute(
+                    "UPDATE review_agent.review_runs SET trigger_user = %s WHERE id = %s",
+                    (login, run.id),
+                )
+        response = self.client.get("/api/usage/requests", params={"requester": "aLiCe"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([row["id"] for row in response.json()["items"]], [alice.id])
+
     def test_usage_requires_current_platform_admin_access_and_bounded_filters(
         self,
     ) -> None:
@@ -271,6 +292,14 @@ class AdminAPITests(AdminAPITestCase):
         )
         self.assertEqual(created.status_code, 201, created.text)
         self.login("usage-admin@example.com")
+        for path in ("/api/usage/requests", "/api/usage/unmatched"):
+            result = self.client.get(path)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            self.assertEqual(result.json()["items"], [])
+            self.assertIsNone(result.json()["next_cursor"])
+            for query in ("cursor=bad", "cursor=1%7C9223372036854775808", "limit=101", "start=2026-01-01T00:00:00Z"):
+                self.assertEqual(self.client.get(f"{path}?{query}").status_code, 422, query)
         for dimension in ("requester", "admission_team"):
             response = self.client.get(f"/api/usage?dimension={dimension}")
             self.assertEqual(response.status_code, 200, response.text)
@@ -281,10 +310,8 @@ class AdminAPITests(AdminAPITestCase):
                 "UPDATE review_agent.admin_users SET is_superuser = false WHERE id = %s",
                 (created.json()["id"],),
             )
-        self.assertEqual(self.client.get("/api/usage").status_code, 403)
-        self.assertEqual(
-            self.client.get("/api/usage?dimension=admission_team").status_code, 403
-        )
+        for path in ("/api/usage", "/api/usage?dimension=admission_team", "/api/usage/requests", "/api/usage/unmatched"):
+            self.assertEqual(self.client.get(path).status_code, 403, path)
 
     def test_disabling_or_resetting_account_revokes_sessions_and_preserves_last_admin(
         self,

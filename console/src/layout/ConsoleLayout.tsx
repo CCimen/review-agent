@@ -2,13 +2,7 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
-import { useMediaQuery } from "@astryxdesign/core/hooks";
-import {
-  HStack,
-  Layout,
-  LayoutContent,
-  VStack,
-} from "@astryxdesign/core/Layout";
+import { HStack, Layout, LayoutContent, VStack } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { Section } from "@astryxdesign/core/Section";
@@ -22,6 +16,7 @@ import {
 } from "@astryxdesign/core/SideNav";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -41,11 +36,10 @@ import {
   Sun,
   Users,
 } from "lucide-react";
-import type { ReactNode, RefObject } from "react";
-import { createContext, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { Account, RepositoryPage } from "./api";
-import { read } from "./api";
+import { useOverview } from "../activityQueries";
+import { type Account, type RepositoryPage, read } from "../api";
 import {
   ScopeSelector,
   ScopedAnchor,
@@ -53,16 +47,9 @@ import {
   isAdmin,
   roleLabels,
   useScope,
-} from "./scope";
-import { number, useBuildInfo } from "./ui";
-import { useOverview } from "./activityQueries";
-
-// Sign out bypasses the router. A dirty editor can confirm this explicit
-// action without intercepting permission changes or session expiry.
-type ConfirmSignOut = (signOut: () => void) => void;
-export const SignOutGuard = createContext<RefObject<ConfirmSignOut | null> | null>(
-  null,
-);
+} from "../scope";
+import { type ConfirmSignOut, SignOutGuard } from "../shared/signOutGuard";
+import { number, useBuildInfo } from "../ui";
 
 const sections = [
   { path: "/", label: "Activity", icon: Activity, group: "Workspace" },

@@ -6,7 +6,7 @@ The [interactive preview](preview/README.md) is the visual reference. The upstre
 component appearance. Figtree is served locally; code uses the theme's system monospace
 stack. The separate API reference retains its bundled IBM Plex assets.
 
-`src/console.tsx` uses Astryx AppShell and SideNav for the collapsible rail and
+`src/layout/ConsoleLayout.tsx` uses Astryx AppShell and SideNav for the collapsible rail and
 mobile drawer. Page content starts beside the rail and stops growing at 1440 CSS
 pixels. The page scrolls normally so route scroll restoration and review anchors
 retain their existing behavior. Search, team context, account access, and build

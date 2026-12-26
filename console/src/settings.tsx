@@ -26,7 +26,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { SettingsTabs } from "./accounts";
+import { SettingsTabs } from "./layout/SettingsTabs";
 import { APIError, isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { DeploymentLink } from "./deployment";

@@ -52,7 +52,7 @@ before(async () => {
     await server.ssrLoadModule("/src/scope.tsx"));
   ({ ReviewPage } = await server.ssrLoadModule("/src/history.tsx"));
   ({ APIError } = await server.ssrLoadModule("/src/api.ts"));
-  ({ Users } = await server.ssrLoadModule("/src/accounts.tsx"));
+  ({ Users } = await server.ssrLoadModule("/src/accounts/Users.tsx"));
   ({ Access } = await server.ssrLoadModule("/src/access.tsx"));
   ({ SettingsPage } = await server.ssrLoadModule("/src/settings.tsx"));
   ({ QualityPage } = await server.ssrLoadModule("/src/quality.tsx"));
@@ -63,8 +63,9 @@ before(async () => {
   ({ IntegrationsPage } = await server.ssrLoadModule("/src/integrations.tsx"));
   ({ OperationsPage } = await server.ssrLoadModule("/src/operations.tsx"));
   ({ UsagePage } = await server.ssrLoadModule("/src/usage.tsx"));
-  ({ TeamDocumentationSection, RepositoryDocumentationSection } = await server.ssrLoadModule("/src/documentation.tsx"));
-  ({ RepositoryRequests } = await server.ssrLoadModule("/src/teams.tsx"));
+  ({ TeamDocumentationSection } = await server.ssrLoadModule("/src/documentation/TeamDocumentation.tsx"));
+  ({ RepositoryDocumentationSection } = await server.ssrLoadModule("/src/documentation/RepositoryDocumentation.tsx"));
+  ({ RepositoryRequests } = await server.ssrLoadModule("/src/teams/RepositoryRequests.tsx"));
   ({ RepositoryReviewRequestersSection } = await server.ssrLoadModule("/src/reviewRequesters.tsx"));
   const contract = JSON.parse(
     await readFile(new URL("../openapi.json", import.meta.url), "utf8"),
@@ -1192,7 +1193,8 @@ test("navigation keeps team and reporting period while leaving page filters loca
 });
 
 test("assignment links leave an empty team scope but keep period and purpose", async () => {
-  const { TeamsPage, TeamDetail } = await server.ssrLoadModule("/src/teams.tsx");
+  const { TeamsPage } = await server.ssrLoadModule("/src/teams/TeamsPage.tsx");
+  const { TeamDetail } = await server.ssrLoadModule("/src/teams/TeamDetail.tsx");
   const team = { id: 12, name: "Platform", repository_count: 0 };
   const scope = "test-account:owner:0:12:";
   const cache = [
@@ -1371,7 +1373,7 @@ test("signed-out account remains stable during refetch and can become signed in"
 });
 
 test("login retains native validation and password manager attributes", async () => {
-  const { Login } = await server.ssrLoadModule("/src/accounts.tsx");
+  const { Login } = await server.ssrLoadModule("/src/accounts/Login.tsx");
   const html = renderConsolePage(createElement(Login), []);
   for (const [type, autocomplete, maxLength] of [
     ["email", "username", 320],
@@ -1389,7 +1391,8 @@ test("login retains native validation and password manager attributes", async ()
 });
 
 test("organization sign-in appears only for the configured provider", async () => {
-  const { Login, MyAccount } = await server.ssrLoadModule("/src/accounts.tsx");
+  const { Login } = await server.ssrLoadModule("/src/accounts/Login.tsx");
+  const { MyAccount } = await server.ssrLoadModule("/src/accounts/MyAccount.tsx");
   const disabled = renderConsolePage(createElement(Login), [[['identity-provider'], { name: null }]]);
   assert.doesNotMatch(disabled, /Continue with/);
   const enabled = renderConsolePage(createElement(Login), [[['identity-provider'], { name: 'Organization SSO' }]]);
@@ -1405,7 +1408,7 @@ test("organization sign-in appears only for the configured provider", async () =
 });
 
 test("registration uses an email step and a password step only after a verification link", async () => {
-  const { Login } = await server.ssrLoadModule("/src/accounts.tsx");
+  const { Login } = await server.ssrLoadModule("/src/accounts/Login.tsx");
   const cache = [
     [["registration-availability"], { enabled: true, email_configured: true }],
     [["identity-provider"], { name: null, registration_enabled: false }],
@@ -1445,7 +1448,7 @@ test("registration settings explain allowlist matching and mail configuration wi
 });
 
 test("console shell preserves role-based navigation without browser globals", async () => {
-  const { ConsoleLayout } = await server.ssrLoadModule("/src/console.tsx");
+  const { ConsoleLayout } = await server.ssrLoadModule("/src/layout/ConsoleLayout.tsx");
   for (const role of ["owner", "admin", "viewer"]) {
     const html = renderConsolePage(
       createElement(
@@ -1791,7 +1794,7 @@ test("documentation reader distinguishes incomplete assessment and links the rec
 });
 
 test("new model choices prefer the last choice, then a verified account, then the default", async () => {
-  const { nextModelProvider } = await server.ssrLoadModule("/src/modelConnections.tsx");
+  const { nextModelProvider } = await server.ssrLoadModule("/src/models/ConnectionEditor.tsx");
   const anthropic = { provider: "anthropic", verified: false };
   const codex = { provider: "openai-codex", verified: false };
   const codexOnly = [anthropic, { ...codex, verified: true }];
@@ -1802,7 +1805,7 @@ test("new model choices prefer the last choice, then a verified account, then th
 });
 
 test("team capacity uses the newest revision of the assigned connection", async () => {
-  const { TeamModels } = await server.ssrLoadModule("/src/teamModels.tsx");
+  const { TeamModels } = await server.ssrLoadModule("/src/teams/TeamModels.tsx");
   const older = { id: 1, name: "Shared", state: "enabled", allowed_routes: [], revision: 3, max_concurrency: 4 };
   const newer = { ...older, revision: 4, max_concurrency: 1 };
   const other = { ...older, id: 2, name: "Dedicated", revision: 5, max_concurrency: 8 };

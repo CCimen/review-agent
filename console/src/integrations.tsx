@@ -20,7 +20,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InputHTMLAttributes } from "react";
 import { useEffect, useState } from "react";
-import { SettingsTabs } from "./accounts";
+import { SettingsTabs } from "./layout/SettingsTabs";
 import type { TeamPage } from "./api";
 import { read, write } from "./api";
 import type { components } from "./api.generated";

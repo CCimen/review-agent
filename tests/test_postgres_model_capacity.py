@@ -7,27 +7,27 @@ from threading import Barrier
 import unittest
 from uuid import uuid4
 
-from tests import test_postgres_jobs
+from tests import support
+from tests.job_scenario import PRIORITY_AGING_INTERVAL, JobScenario
 from review_agent.domain import failure_codes
 from review_agent.review import (
     contract as review_contract,
     runs as review_runs,
 )
 from review_agent.deployment_settings import DeploymentSettings
-from review_agent.domain.review import ReviewPurpose, resolve_review_subject
+from review_agent.domain.review import ReviewPurpose
 from review_agent.domain.model_execution import QuotaCheck
 from review_agent.postgres import deployment_settings, jobs, registry
 
 
-@unittest.skipUnless(
-    os.environ.get("REVIEW_AGENT_POSTGRES_DSN"), "requires isolated PostgreSQL"
-)
+DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
+
+
+@unittest.skipUnless(DSN, "requires isolated PostgreSQL")
 class ModelCapacityTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.fixture = test_postgres_jobs.PostgreSQLJobTests("runTest")
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        self.runtime = self.fixture.runtime
+        self.runtime = support.reset_postgres_runtime(self, DSN)
+        self.fixture = JobScenario(self.runtime)
         self.sequence = 0
         with self.runtime.transaction() as connection:
             self.teams = [
@@ -50,19 +50,12 @@ class ModelCapacityTests(unittest.TestCase):
         pr = pull or self.fixture.pull_request(
             provider_id=8000 + self.sequence, number=1
         )
-        definition = resolve_review_subject(
-            base_sha="b" * 40,
-            head_sha="a" * 40,
-            policy_revision="profile@1",
+        subject = self.fixture.subject(
+            pr,
+            head_character="a",
             purpose=purpose,
-            resolved_config_schema_version=2,
-            resolved_config=review_contract.resolved_config(
-                test_postgres_jobs.TEST_REVIEW_CONTRACT,
-                model_route=review_contract.ModelRoute(team_id, connection_id, 1, 1),
-            ),
+            model_route=review_contract.ModelRoute(team_id, connection_id, 1, 1),
         )
-        with self.runtime.transaction() as connection:
-            subject = registry.create_or_get_subject(connection, pr.id, definition)
         _, result = self.fixture.accept_job(
             pr, subject, request_key=f"capacity-{self.sequence}", priority=priority
         )
@@ -74,7 +67,7 @@ class ModelCapacityTests(unittest.TestCase):
                 connection,
                 lease_owner="capacity-test",
                 lease_duration=timedelta(minutes=2),
-                priority_aging_interval=test_postgres_jobs.PRIORITY_AGING_INTERVAL,
+                priority_aging_interval=PRIORITY_AGING_INTERVAL,
                 runtime_key=runtime_key,
             )
 

@@ -13,7 +13,8 @@ from aiohttp.test_utils import TestClient, TestServer
 import jwt
 import psycopg
 
-from tests import test_postgres_jobs
+from tests import support
+from tests.job_scenario import JobScenario
 from review_agent.hermes import (
     quota as hermes_quota,
     runtime_api as hermes_runtime_api,
@@ -32,6 +33,9 @@ from review_agent.domain.model_connections import (
 )
 from review_agent.hermes.accounts import account_identity
 from review_agent.postgres import history as postgres_history, jobs
+
+
+DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 
 
 class AccountIdentityTests(unittest.TestCase):
@@ -69,14 +73,10 @@ class AccountIdentityTests(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(
-    os.environ.get("REVIEW_AGENT_POSTGRES_DSN"), "requires isolated PostgreSQL"
-)
+@unittest.skipUnless(DSN, "requires isolated PostgreSQL")
 class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.fixture = test_postgres_jobs.PostgreSQLJobTests("runTest")
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
+        runtime = support.reset_postgres_runtime(self, DSN)
         contract = review_contract.load_packaged_contract(
             "default-standard",
             environment={
@@ -85,9 +85,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.contract = contract
-        self.enterContext(
-            patch.object(test_postgres_jobs, "TEST_REVIEW_CONTRACT", contract)
-        )
+        self.fixture = JobScenario(runtime, contract)
         self.enterContext(
             patch.object(
                 hermes_runtime_api.review_contract,
@@ -580,11 +578,10 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     jobs.get_job(connection, self.session.job_id).attempt_count, 1
                 )
-                self.assertIsNone(
-                    connection.execute(
-                        "SELECT quota_wait_until FROM review_agent.model_accounts WHERE provider = 'openai-codex'"
-                    ).fetchone()[0]
-                )
+                quota = connection.execute(
+                    "SELECT quota_wait_until FROM review_agent.model_accounts WHERE provider = 'openai-codex'"
+                ).fetchone()
+                self.assertEqual(quota, (None,))
 
     async def test_slow_quota_refresh_does_not_hold_review_startup(self) -> None:
         release = threading.Event()

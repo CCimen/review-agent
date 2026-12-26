@@ -40,7 +40,6 @@ from review_agent.domain.review import (
     ReviewPurpose,
     ReviewRunId,
     ReviewStatus,
-    resolve_review_subject,
 )
 from review_agent.postgres import (
     github_app,
@@ -53,7 +52,6 @@ from review_agent.postgres.runtime import (
     PostgreSQLRuntime,
     PostgreSQLRuntimeRole,
 )
-from review_agent.postgres.migrations import runner
 from review_agent.settings import PostgresDatabaseUrl
 from review_agent.hermes.chat import HermesChatClient
 from review_agent.review.turn import ReviewTurnError
@@ -62,29 +60,23 @@ from review_agent.cli.worker import (
     WorkerPolicy,
 )
 from tests import support
+from tests.job_scenario import ACTIVE_JOB_LIMIT, PRIORITY_AGING_INTERVAL, JobScenario
 from tests.review_scenario import TEST_REVIEW_CONTRACT
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
-ACTIVE_JOB_LIMIT = 100
-PRIORITY_AGING_INTERVAL = timedelta(minutes=15)
 
 
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
 class PostgreSQLJobTests(unittest.TestCase):
     def setUp(self) -> None:
-        with psycopg.connect(DSN, autocommit=True) as connection:
-            connection.execute("DROP SCHEMA IF EXISTS review_agent CASCADE")
-        with psycopg.connect(DSN) as connection:
-            runner.apply_migrations(connection)
-        self.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
-        self.runtime.open()
-        self.addCleanup(self.runtime.close)
+        self.runtime = support.reset_postgres_runtime(self, DSN)
+        self.fixture = JobScenario(self.runtime)
 
     def documentation_worker(self, number: int):
-        pull = self.pull_request(provider_id=935, number=number)
-        subject = self.subject(pull, head_character="a", purpose=ReviewPurpose.DOCUMENTATION)
-        self.accept_job(pull, subject, request_key=f"docs:preflight:{number}")
+        pull = self.fixture.pull_request(provider_id=935, number=number)
+        subject = self.fixture.subject(pull, head_character="a", purpose=ReviewPurpose.DOCUMENTATION)
+        self.fixture.accept_job(pull, subject, request_key=f"docs:preflight:{number}")
         source = Mock()
         client = Mock(spec=HermesChatClient)
         stop = threading.Event()
@@ -112,9 +104,9 @@ class PostgreSQLJobTests(unittest.TestCase):
             state="ok", truncated=False, headers={},
             body=json.dumps([{"filename": path, "status": "modified"}]).encode(),
         )
-        pull = self.pull_request(provider_id=935, number=2)
-        following, _ = self.accept_job(
-            pull, self.subject(pull, head_character="a"), request_key="code:next"
+        pull = self.fixture.pull_request(provider_id=935, number=2)
+        following, _ = self.fixture.accept_job(
+            pull, self.fixture.subject(pull, head_character="a"), request_key="code:next"
         )
         with (
             patch.object(review_contract, "load_installed_contract", return_value=TEST_REVIEW_CONTRACT),
@@ -165,24 +157,16 @@ class PostgreSQLJobTests(unittest.TestCase):
                                      jobs.ReviewJobStatus.FAILED if status is ReviewStatus.FAILED
                                      else jobs.ReviewJobStatus.SUPERSEDED)
 
-    @staticmethod
-    def shared_reservations(connection: psycopg.Connection) -> int:
-        return connection.execute(
-            """SELECT count(*) FROM review_agent.model_executions
-               WHERE connection_id = %s AND finished_at IS NULL""",
-            (review_contract.SHARED_CONNECTION_ID,),
-        ).fetchone()[0]
-
     def test_remote_execution_keeps_account_busy_after_worker_lease_expires(
         self,
     ) -> None:
-        pr = self.pull_request(provider_id=934, number=1)
-        subject = self.subject(pr, head_character="a")
-        run, _ = self.accept_job(pr, subject, request_key="remote-execution")
-        newer = self.subject(pr, head_character="c")
+        pr = self.fixture.pull_request(provider_id=934, number=1)
+        subject = self.fixture.subject(pr, head_character="a")
+        run, _ = self.fixture.accept_job(pr, subject, request_key="remote-execution")
+        newer = self.fixture.subject(pr, head_character="c")
         instance = uuid4()
         with self.runtime.transaction() as connection:
-            claimed = self.claim_job(
+            claimed = self.fixture.claim_job(
                 connection, lease_owner="worker", lease_duration=timedelta(minutes=2)
             )
             self.assertIsNotNone(claimed)
@@ -218,17 +202,17 @@ class PostgreSQLJobTests(unittest.TestCase):
             )
         with self.runtime.transaction() as connection:
             jobs.recover_expired_leases(connection, limit=10)
-            self.assertEqual(self.shared_reservations(connection), 1)
+            self.assertEqual(self.fixture.shared_reservations(connection), 1)
             self.assertIsNone(
-                self.claim_job(
+                self.fixture.claim_job(
                     connection, lease_owner="retry", lease_duration=timedelta(minutes=2)
                 )
             )
             jobs.finish_model_execution(
                 connection, session=session, runtime_instance=instance
             )
-            self.assertEqual(self.shared_reservations(connection), 0)
-            retry = self.claim_job(
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
+            retry = self.fixture.claim_job(
                 connection, lease_owner="retry", lease_duration=timedelta(minutes=2)
             )
             self.assertEqual(retry.review_run_id if retry else None, run.run.id)
@@ -246,38 +230,6 @@ class PostgreSQLJobTests(unittest.TestCase):
                     quota=None,
                 )
 
-    def pull_request(self, *, provider_id: int, number: int) -> registry.PullRequest:
-        with self.runtime.transaction() as connection:
-            repository = registry.ensure_repository(
-                connection,
-                registry.RepositoryDefinition(
-                    provider="github",
-                    provider_repository_id=provider_id,
-                    full_name=f"team/service-{provider_id}",
-                ),
-            )
-            return registry.ensure_pull_request(connection, repository.id, number)
-
-    def subject(
-        self,
-        pull_request: registry.PullRequest,
-        *,
-        head_character: str,
-        purpose: ReviewPurpose = ReviewPurpose.CODE,
-    ) -> registry.ReviewSubject:
-        definition = resolve_review_subject(
-            base_sha="b" * 40,
-            head_sha=head_character * 40,
-            policy_revision="profile@1",
-            resolved_config_schema_version=2,
-            resolved_config=review_contract.resolved_config(TEST_REVIEW_CONTRACT),
-            purpose=purpose,
-        )
-        with self.runtime.transaction() as connection:
-            return registry.create_or_get_subject(
-                connection, pull_request.id, definition
-            )
-
     def start_run(
         self,
         pull_request: registry.PullRequest,
@@ -292,45 +244,6 @@ class PostgreSQLJobTests(unittest.TestCase):
                 review_subject_id=subject.id,
                 request_key=request_key,
             )
-
-    def accept_job(
-        self,
-        pull_request: registry.PullRequest,
-        subject: registry.ReviewSubject,
-        *,
-        request_key: str,
-        priority: int = 0,
-        max_attempts: int = 3,
-    ) -> tuple[postgres_review_runs.RunStart, jobs.JobEnqueue]:
-        with self.runtime.transaction() as connection:
-            run = review_runs.start_run_in_transaction(
-                connection,
-                pull_request_id=pull_request.id,
-                review_subject_id=subject.id,
-                request_key=request_key,
-            )
-            job = jobs.enqueue_run(
-                connection,
-                review_run_id=run.run.id,
-                priority=priority,
-                max_attempts=max_attempts,
-                active_job_limit=ACTIVE_JOB_LIMIT,
-            )
-        return run, job
-
-    def claim_job(
-        self,
-        connection: psycopg.Connection[tuple[object, ...]],
-        *,
-        lease_owner: str,
-        lease_duration: timedelta,
-    ) -> jobs.ReviewJob | None:
-        return jobs.claim_next_job(
-            connection,
-            lease_owner=lease_owner,
-            lease_duration=lease_duration,
-            priority_aging_interval=PRIORITY_AGING_INTERVAL,
-        )
 
     @staticmethod
     def admission_request(
@@ -350,13 +263,13 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
 
     def test_run_identity_makes_concurrent_enqueue_idempotent(self) -> None:
-        pull_request = self.pull_request(provider_id=1001, number=11)
-        subject = self.subject(pull_request, head_character="a")
+        pull_request = self.fixture.pull_request(provider_id=1001, number=11)
+        subject = self.fixture.subject(pull_request, head_character="a")
         start = Barrier(2)
 
         def accept_once(_: int) -> tuple[postgres_review_runs.RunStart, jobs.JobEnqueue]:
             start.wait(timeout=5)
-            return self.accept_job(
+            return self.fixture.accept_job(
                 pull_request,
                 subject,
                 request_key="github:issue-comment:7001",
@@ -370,7 +283,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         duplicate = next(
             job for _, job in concurrent if isinstance(job, jobs.DuplicateJob)
         )
-        _, same_subject = self.accept_job(
+        _, same_subject = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:issue-comment:7002",
@@ -389,8 +302,8 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(counts, (1, 1))
 
     def test_database_rejects_an_unfenced_lease(self) -> None:
-        pull_request = self.pull_request(provider_id=1006, number=16)
-        subject = self.subject(pull_request, head_character="a")
+        pull_request = self.fixture.pull_request(provider_id=1006, number=16)
+        subject = self.fixture.subject(pull_request, head_character="a")
         started = self.start_run(
             pull_request,
             subject,
@@ -419,9 +332,9 @@ class PostgreSQLJobTests(unittest.TestCase):
     def test_unstarted_requeue_is_attempt_neutral_and_keeps_lease_fencing(
         self,
     ) -> None:
-        pull_request = self.pull_request(provider_id=1011, number=21)
-        subject = self.subject(pull_request, head_character="a")
-        _, accepted = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1011, number=21)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        _, accepted = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:requeue-fence",
@@ -429,7 +342,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
         assert isinstance(accepted, jobs.EnqueuedJob)
         with self.runtime.transaction() as connection:
-            first_lease = self.claim_job(
+            first_lease = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-one",
                 lease_duration=timedelta(minutes=2),
@@ -443,7 +356,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 lease_owner="worker-one",
                 lease_generation=first_lease.lease_generation,
             )
-            second_lease = self.claim_job(
+            second_lease = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-two",
                 lease_duration=timedelta(minutes=2),
@@ -458,17 +371,17 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(second_lease.attempt_count, 1)
 
     def test_new_subject_supersedes_queued_run_and_job(self) -> None:
-        pull_request = self.pull_request(provider_id=1002, number=12)
-        old_subject = self.subject(pull_request, head_character="a")
-        new_subject = self.subject(pull_request, head_character="c")
-        old_run, first = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1002, number=12)
+        old_subject = self.fixture.subject(pull_request, head_character="a")
+        new_subject = self.fixture.subject(pull_request, head_character="c")
+        old_run, first = self.fixture.accept_job(
             pull_request,
             old_subject,
             request_key="github:issue-comment:7101",
         )
         assert isinstance(first, jobs.EnqueuedJob)
 
-        new_run, second = self.accept_job(
+        new_run, second = self.fixture.accept_job(
             pull_request,
             new_subject,
             request_key="github:issue-comment:7102",
@@ -486,24 +399,24 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(current_job.status, jobs.ReviewJobStatus.QUEUED)
 
     def test_new_subject_terminalizes_a_leased_old_head_job(self) -> None:
-        pull_request = self.pull_request(provider_id=1003, number=13)
-        old_subject = self.subject(pull_request, head_character="a")
-        new_subject = self.subject(pull_request, head_character="c")
-        _, first = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1003, number=13)
+        old_subject = self.fixture.subject(pull_request, head_character="a")
+        new_subject = self.fixture.subject(pull_request, head_character="c")
+        _, first = self.fixture.accept_job(
             pull_request,
             old_subject,
             request_key="github:issue-comment:7201",
         )
         assert isinstance(first, jobs.EnqueuedJob)
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-one",
                 lease_duration=timedelta(minutes=2),
             )
         assert leased is not None
 
-        _, second = self.accept_job(
+        _, second = self.fixture.accept_job(
             pull_request,
             new_subject,
             request_key="github:issue-comment:7202",
@@ -536,17 +449,17 @@ class PostgreSQLJobTests(unittest.TestCase):
     def test_new_subject_supersedes_requeued_job_without_resetting_fence(
         self,
     ) -> None:
-        pull_request = self.pull_request(provider_id=1014, number=24)
-        old_subject = self.subject(pull_request, head_character="a")
-        new_subject = self.subject(pull_request, head_character="c")
-        _, first = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1014, number=24)
+        old_subject = self.fixture.subject(pull_request, head_character="a")
+        new_subject = self.fixture.subject(pull_request, head_character="c")
+        _, first = self.fixture.accept_job(
             pull_request,
             old_subject,
             request_key="github:manual:requeued-old-head",
         )
         assert isinstance(first, jobs.EnqueuedJob)
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-requeue",
                 lease_duration=timedelta(minutes=2),
@@ -562,7 +475,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             )
         assert leased is not None
 
-        _, second = self.accept_job(
+        _, second = self.fixture.accept_job(
             pull_request,
             new_subject,
             request_key="github:manual:new-head-after-requeue",
@@ -577,26 +490,26 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertIsNone(superseded.lease_owner)
 
     def test_request_key_cannot_be_reused_for_another_subject(self) -> None:
-        pull_request = self.pull_request(provider_id=1004, number=14)
-        first_subject = self.subject(pull_request, head_character="a")
-        second_subject = self.subject(pull_request, head_character="c")
-        self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1004, number=14)
+        first_subject = self.fixture.subject(pull_request, head_character="a")
+        second_subject = self.fixture.subject(pull_request, head_character="c")
+        self.fixture.accept_job(
             pull_request,
             first_subject,
             request_key="github:issue-comment:7301",
         )
 
         with self.assertRaises(postgres_review_runs.DuplicateReviewRequest):
-            self.accept_job(
+            self.fixture.accept_job(
                 pull_request,
                 second_subject,
                 request_key="github:issue-comment:7301",
             )
 
     def test_terminal_run_is_not_claimed(self) -> None:
-        pull_request = self.pull_request(provider_id=1012, number=22)
-        subject = self.subject(pull_request, head_character="a")
-        started, accepted = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1012, number=22)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        started, accepted = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:terminal-run",
@@ -610,7 +523,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 failure_code="stale_timeout",
             )
         with self.runtime.transaction() as connection:
-            claimed = self.claim_job(
+            claimed = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-terminal",
                 lease_duration=timedelta(minutes=2),
@@ -631,16 +544,16 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(repeated.job.id, retained.id)
 
     def test_heartbeat_extends_only_a_live_exact_lease(self) -> None:
-        pull_request = self.pull_request(provider_id=1015, number=25)
-        subject = self.subject(pull_request, head_character="a")
-        _, accepted = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1015, number=25)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        _, accepted = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:heartbeat",
         )
         assert isinstance(accepted, jobs.EnqueuedJob)
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-heartbeat",
                 lease_duration=timedelta(minutes=2),
@@ -702,16 +615,16 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
 
     def test_retry_and_terminal_failure_release_the_run_deterministically(self) -> None:
-        pull_request = self.pull_request(provider_id=1016, number=26)
-        subject = self.subject(pull_request, head_character="a")
-        started, accepted = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1016, number=26)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        started, accepted = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:retry-then-terminal",
         )
         assert isinstance(accepted, jobs.EnqueuedJob)
         with self.runtime.transaction() as connection:
-            first = self.claim_job(
+            first = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-retry",
                 lease_duration=timedelta(minutes=2),
@@ -734,7 +647,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 "WHERE id = %s",
                 (first.id,),
             )
-            second = self.claim_job(
+            second = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-terminal",
                 lease_duration=timedelta(minutes=2),
@@ -780,16 +693,16 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
 
     def test_worker_tool_fence_requires_the_current_live_generation(self) -> None:
-        pull_request = self.pull_request(provider_id=1024, number=34)
-        subject = self.subject(pull_request, head_character="a")
-        started, accepted = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1024, number=34)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        started, accepted = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:worker-tool-fence",
         )
         assert isinstance(accepted, jobs.EnqueuedJob)
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-tool-fence",
                 lease_duration=timedelta(minutes=2),
@@ -825,17 +738,17 @@ class PostgreSQLJobTests(unittest.TestCase):
             jobs.WorkerLeaseSession.parse("review-agent-job-invalid")
 
     def test_worker_stop_does_not_claim_another_job(self) -> None:
-        first_pull = self.pull_request(provider_id=1025, number=35)
-        first_subject = self.subject(first_pull, head_character="a")
-        first_run, _ = self.accept_job(
+        first_pull = self.fixture.pull_request(provider_id=1025, number=35)
+        first_subject = self.fixture.subject(first_pull, head_character="a")
+        first_run, _ = self.fixture.accept_job(
             first_pull,
             first_subject,
             request_key="github:manual:stop-first",
             priority=10,
         )
-        second_pull = self.pull_request(provider_id=1026, number=36)
-        second_subject = self.subject(second_pull, head_character="c")
-        second_run, second_job = self.accept_job(
+        second_pull = self.fixture.pull_request(provider_id=1026, number=36)
+        second_subject = self.fixture.subject(second_pull, head_character="c")
+        second_run, second_job = self.fixture.accept_job(
             second_pull,
             second_subject,
             request_key="github:manual:stop-second",
@@ -883,12 +796,12 @@ class PostgreSQLJobTests(unittest.TestCase):
     def test_worker_executes_only_its_bounded_cross_repository_slots(self) -> None:
         accepted = []
         for offset in range(4):
-            pull_request = self.pull_request(
+            pull_request = self.fixture.pull_request(
                 provider_id=1100 + offset, number=40 + offset
             )
-            subject = self.subject(pull_request, head_character=chr(ord("c") + offset))
+            subject = self.fixture.subject(pull_request, head_character=chr(ord("c") + offset))
             accepted.append(
-                self.accept_job(
+                self.fixture.accept_job(
                     pull_request,
                     subject,
                     request_key=f"github:manual:concurrent-worker-{offset}",
@@ -981,16 +894,16 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(statuses, (jobs.ReviewJobStatus.FAILED,) * 4)
 
     def test_exhausted_retry_dead_letters_and_releases_the_active_run(self) -> None:
-        pull_request = self.pull_request(provider_id=1017, number=27)
-        subject = self.subject(pull_request, head_character="a")
-        started, _ = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1017, number=27)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        started, _ = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:dead-letter",
             max_attempts=1,
         )
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-last-attempt",
                 lease_duration=timedelta(minutes=2),
@@ -1017,15 +930,15 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(failure_status.delivery_status, "pending")
 
     def test_claimed_failure_reports_lease_loss_after_run_terminalization(self) -> None:
-        pull_request = self.pull_request(provider_id=1023, number=33)
-        subject = self.subject(pull_request, head_character="a")
-        started, _ = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1023, number=33)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        started, _ = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:terminal-before-job-failure",
         )
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-terminal-run",
                 lease_duration=timedelta(minutes=2),
@@ -1052,28 +965,28 @@ class PostgreSQLJobTests(unittest.TestCase):
     def test_expiry_recovery_consumes_attempts_and_reconciles_terminal_runs(
         self,
     ) -> None:
-        retry_pull = self.pull_request(provider_id=1018, number=28)
-        retry_subject = self.subject(retry_pull, head_character="a")
-        retry_run, _ = self.accept_job(
+        retry_pull = self.fixture.pull_request(provider_id=1018, number=28)
+        retry_subject = self.fixture.subject(retry_pull, head_character="a")
+        retry_run, _ = self.fixture.accept_job(
             retry_pull,
             retry_subject,
             request_key="github:manual:expiry-retry",
             max_attempts=2,
         )
-        terminal_pull = self.pull_request(provider_id=1019, number=29)
-        terminal_subject = self.subject(terminal_pull, head_character="c")
-        terminal_run, _ = self.accept_job(
+        terminal_pull = self.fixture.pull_request(provider_id=1019, number=29)
+        terminal_subject = self.fixture.subject(terminal_pull, head_character="c")
+        terminal_run, _ = self.fixture.accept_job(
             terminal_pull,
             terminal_subject,
             request_key="github:manual:expiry-terminal-run",
         )
         with self.runtime.transaction() as connection:
-            first = self.claim_job(
+            first = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-expiry-one",
                 lease_duration=timedelta(minutes=2),
             )
-            second = self.claim_job(
+            second = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-expiry-two",
                 lease_duration=timedelta(minutes=2),
@@ -1113,7 +1026,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 "WHERE id = %s",
                 (requeued.id,),
             )
-            reclaimed = self.claim_job(
+            reclaimed = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-expiry-three",
                 lease_duration=timedelta(minutes=2),
@@ -1147,15 +1060,15 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
 
     def test_completed_run_atomically_succeeds_its_leased_job(self) -> None:
-        pull_request = self.pull_request(provider_id=1020, number=30)
-        subject = self.subject(pull_request, head_character="a")
-        started, _ = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1020, number=30)
+        subject = self.fixture.subject(pull_request, head_character="a")
+        started, _ = self.fixture.accept_job(
             pull_request,
             subject,
             request_key="github:manual:run-completes-job",
         )
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-complete",
                 lease_duration=timedelta(minutes=2),
@@ -1179,23 +1092,23 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertIsNone(job.failure_code)
 
     def test_stale_sweep_leaves_job_recovery_to_the_job_owner(self) -> None:
-        queued_pull = self.pull_request(provider_id=1021, number=31)
-        queued_subject = self.subject(queued_pull, head_character="a")
-        queued_run, queued_accepted = self.accept_job(
+        queued_pull = self.fixture.pull_request(provider_id=1021, number=31)
+        queued_subject = self.fixture.subject(queued_pull, head_character="a")
+        queued_run, queued_accepted = self.fixture.accept_job(
             queued_pull,
             queued_subject,
             request_key="github:manual:queued-stale",
         )
-        leased_pull = self.pull_request(provider_id=1022, number=32)
-        leased_subject = self.subject(leased_pull, head_character="c")
-        leased_run, _ = self.accept_job(
+        leased_pull = self.fixture.pull_request(provider_id=1022, number=32)
+        leased_subject = self.fixture.subject(leased_pull, head_character="c")
+        leased_run, _ = self.fixture.accept_job(
             leased_pull,
             leased_subject,
             request_key="github:manual:leased-live",
             priority=10,
         )
         with self.runtime.transaction() as connection:
-            leased = self.claim_job(
+            leased = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-live",
                 lease_duration=timedelta(minutes=5),
@@ -1234,8 +1147,8 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(recovered_job.status, jobs.ReviewJobStatus.QUEUED)
 
     def test_enqueue_translates_pull_request_lock_timeout(self) -> None:
-        pull_request = self.pull_request(provider_id=1005, number=15)
-        subject = self.subject(pull_request, head_character="a")
+        pull_request = self.fixture.pull_request(provider_id=1005, number=15)
+        subject = self.fixture.subject(pull_request, head_character="a")
         started = self.start_run(
             pull_request,
             subject,
@@ -1260,8 +1173,8 @@ class PostgreSQLJobTests(unittest.TestCase):
                         )
 
     def test_enqueue_translates_review_run_lock_timeout(self) -> None:
-        pull_request = self.pull_request(provider_id=1013, number=23)
-        subject = self.subject(pull_request, head_character="a")
+        pull_request = self.fixture.pull_request(provider_id=1013, number=23)
+        subject = self.fixture.subject(pull_request, head_character="a")
         started = self.start_run(
             pull_request,
             subject,
@@ -1285,18 +1198,18 @@ class PostgreSQLJobTests(unittest.TestCase):
                         )
 
     def test_concurrent_claimers_receive_distinct_fenced_leases(self) -> None:
-        first_pull = self.pull_request(provider_id=1007, number=17)
-        second_pull = self.pull_request(provider_id=1008, number=18)
-        first_subject = self.subject(first_pull, head_character="a")
-        second_subject = self.subject(second_pull, head_character="c")
-        self.accept_job(first_pull, first_subject, request_key="github:manual:7501")
-        self.accept_job(second_pull, second_subject, request_key="github:manual:7502")
+        first_pull = self.fixture.pull_request(provider_id=1007, number=17)
+        second_pull = self.fixture.pull_request(provider_id=1008, number=18)
+        first_subject = self.fixture.subject(first_pull, head_character="a")
+        second_subject = self.fixture.subject(second_pull, head_character="c")
+        self.fixture.accept_job(first_pull, first_subject, request_key="github:manual:7501")
+        self.fixture.accept_job(second_pull, second_subject, request_key="github:manual:7502")
         start = Barrier(2)
 
         def claim(worker: str) -> jobs.ReviewJob | None:
             with self.runtime.transaction() as connection:
                 start.wait(timeout=5)
-                return self.claim_job(
+                return self.fixture.claim_job(
                     connection,
                     lease_owner=worker,
                     lease_duration=timedelta(minutes=2),
@@ -1321,7 +1234,7 @@ class PostgreSQLJobTests(unittest.TestCase):
 
         with self.runtime.transaction() as connection:
             self.assertIsNone(
-                self.claim_job(
+                self.fixture.claim_job(
                     connection,
                     lease_owner="worker-three",
                     lease_duration=timedelta(minutes=2),
@@ -1329,17 +1242,17 @@ class PostgreSQLJobTests(unittest.TestCase):
             )
 
     def test_higher_priority_ready_job_is_claimed_first(self) -> None:
-        first_pull = self.pull_request(provider_id=1009, number=19)
-        second_pull = self.pull_request(provider_id=1010, number=20)
-        first_subject = self.subject(first_pull, head_character="a")
-        second_subject = self.subject(second_pull, head_character="c")
-        _, lower = self.accept_job(
+        first_pull = self.fixture.pull_request(provider_id=1009, number=19)
+        second_pull = self.fixture.pull_request(provider_id=1010, number=20)
+        first_subject = self.fixture.subject(first_pull, head_character="a")
+        second_subject = self.fixture.subject(second_pull, head_character="c")
+        _, lower = self.fixture.accept_job(
             first_pull,
             first_subject,
             request_key="github:manual:7601",
             priority=1,
         )
-        _, higher = self.accept_job(
+        _, higher = self.fixture.accept_job(
             second_pull,
             second_subject,
             request_key="github:manual:7602",
@@ -1349,7 +1262,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         assert isinstance(higher, jobs.EnqueuedJob)
 
         with self.runtime.transaction() as connection:
-            claimed = self.claim_job(
+            claimed = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-priority",
                 lease_duration=timedelta(minutes=2),
@@ -1393,16 +1306,16 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(counts, (1, 1))
 
     def test_one_repository_cannot_hold_two_live_leases(self) -> None:
-        first_pull = self.pull_request(provider_id=1200, number=61)
-        second_pull = self.pull_request(provider_id=1200, number=62)
-        self.accept_job(
+        first_pull = self.fixture.pull_request(provider_id=1200, number=61)
+        second_pull = self.fixture.pull_request(provider_id=1200, number=62)
+        self.fixture.accept_job(
             first_pull,
-            self.subject(first_pull, head_character="a"),
+            self.fixture.subject(first_pull, head_character="a"),
             request_key="github:manual:repo-fairness-one",
         )
-        self.accept_job(
+        self.fixture.accept_job(
             second_pull,
-            self.subject(second_pull, head_character="c"),
+            self.fixture.subject(second_pull, head_character="c"),
             request_key="github:manual:repo-fairness-two",
         )
         start = Barrier(2)
@@ -1410,7 +1323,7 @@ class PostgreSQLJobTests(unittest.TestCase):
         def claim(worker: str) -> jobs.ReviewJob | None:
             with self.runtime.transaction() as connection:
                 start.wait(timeout=5)
-                return self.claim_job(
+                return self.fixture.claim_job(
                     connection,
                     lease_owner=worker,
                     lease_duration=timedelta(minutes=2),
@@ -1429,14 +1342,14 @@ class PostgreSQLJobTests(unittest.TestCase):
         parts: int,
         max_attempts: int = 3,
     ) -> tuple[postgres_review_runs.RunStart, tuple[jobs.ReviewJob, ...]]:
-        run, _ = self.accept_job(
+        run, _ = self.fixture.accept_job(
             pull_request,
-            self.subject(pull_request, head_character="a"),
+            self.fixture.subject(pull_request, head_character="a"),
             request_key=request_key,
             max_attempts=max_attempts,
         )
         with self.runtime.transaction() as connection:
-            main = self.claim_job(
+            main = self.fixture.claim_job(
                 connection, lease_owner="planner", lease_duration=timedelta(minutes=2)
             )
             assert main is not None and main.part == 0
@@ -1455,13 +1368,13 @@ class PostgreSQLJobTests(unittest.TestCase):
                 "UPDATE review_agent.model_connections SET max_concurrency = 1"
             )
         run, _ = self.split_into_parts(
-            self.pull_request(provider_id=1320, number=80),
+            self.fixture.pull_request(provider_id=1320, number=80),
             request_key="github:manual:large", parts=12,
         )
         first, _ = self.claim_lease("large")
-        pull = self.pull_request(provider_id=1321, number=81)
-        other, _ = self.accept_job(
-            pull, self.subject(pull, head_character="c"), request_key="github:manual:small"
+        pull = self.fixture.pull_request(provider_id=1321, number=81)
+        other, _ = self.fixture.accept_job(
+            pull, self.fixture.subject(pull, head_character="c"), request_key="github:manual:small"
         )
         with self.runtime.transaction() as connection:
             review_runs.fail_claimed_job_in_transaction(
@@ -1492,16 +1405,16 @@ class PostgreSQLJobTests(unittest.TestCase):
 
     def test_expired_parts_yield_but_returning_an_unstarted_retry_does_not(self) -> None:
         run, _ = self.split_into_parts(
-            self.pull_request(provider_id=1322, number=82),
+            self.fixture.pull_request(provider_id=1322, number=82),
             request_key="github:manual:expiry", parts=3,
         )
         self.claim_lease("first")
         self.claim_lease("second")
 
         def enqueue(number: int) -> ReviewRunId:
-            pull = self.pull_request(provider_id=1300 + number, number=number)
-            other, _ = self.accept_job(
-                pull, self.subject(pull, head_character="c"),
+            pull = self.fixture.pull_request(provider_id=1300 + number, number=number)
+            other, _ = self.fixture.accept_job(
+                pull, self.fixture.subject(pull, head_character="c"),
                 request_key=f"github:manual:other:{number}",
             )
             return other.run.id
@@ -1539,21 +1452,21 @@ class PostgreSQLJobTests(unittest.TestCase):
 
     def test_review_parts_run_side_by_side_while_the_main_job_waits(self) -> None:
         run, part_jobs = self.split_into_parts(
-            self.pull_request(provider_id=1300, number=70),
+            self.fixture.pull_request(provider_id=1300, number=70),
             request_key="github:manual:parts",
             parts=4,
         )
         self.assertEqual([job.part for job in part_jobs], [1, 2, 3, 4])
-        other_pull = self.pull_request(provider_id=1301, number=71)
-        other_run, _ = self.accept_job(
+        other_pull = self.fixture.pull_request(provider_id=1301, number=71)
+        other_run, _ = self.fixture.accept_job(
             other_pull,
-            self.subject(other_pull, head_character="c"),
+            self.fixture.subject(other_pull, head_character="c"),
             request_key="github:manual:beside-parts",
         )
 
         def claim(owner: str) -> jobs.ReviewJob | None:
             with self.runtime.transaction() as connection:
-                return self.claim_job(
+                return self.fixture.claim_job(
                     connection, lease_owner=owner, lease_duration=timedelta(minutes=2)
                 )
 
@@ -1590,13 +1503,13 @@ class PostgreSQLJobTests(unittest.TestCase):
             connection.execute(
                 "UPDATE review_agent.model_connections SET max_concurrency = 2"
             )
-        pull = self.pull_request(provider_id=1310, number=80)
-        run, _ = self.accept_job(
-            pull, self.subject(pull, head_character="a"), request_key="github:manual:handoff"
+        pull = self.fixture.pull_request(provider_id=1310, number=80)
+        run, _ = self.fixture.accept_job(
+            pull, self.fixture.subject(pull, head_character="a"), request_key="github:manual:handoff"
         )
         instance = uuid4()
         with self.runtime.transaction() as connection:
-            main = self.claim_job(
+            main = self.fixture.claim_job(
                 connection, lease_owner="planner", lease_duration=timedelta(minutes=2)
             )
             assert main is not None
@@ -1619,21 +1532,21 @@ class PostgreSQLJobTests(unittest.TestCase):
                 lease_owner="planner",
                 lease_generation=main.lease_generation,
             )
-        other_pull = self.pull_request(provider_id=1311, number=81)
-        other_run, _ = self.accept_job(
+        other_pull = self.fixture.pull_request(provider_id=1311, number=81)
+        other_run, _ = self.fixture.accept_job(
             other_pull,
-            self.subject(other_pull, head_character="c"),
+            self.fixture.subject(other_pull, head_character="c"),
             request_key="github:manual:beside-handoff",
         )
         with self.runtime.transaction() as connection:
             # The planning session still runs, so the second slot is not a part's.
-            beside = self.claim_job(
+            beside = self.fixture.claim_job(
                 connection, lease_owner="beside", lease_duration=timedelta(minutes=2)
             )
             jobs.finish_model_execution(
                 connection, session=session, runtime_instance=instance
             )
-            part = self.claim_job(
+            part = self.fixture.claim_job(
                 connection, lease_owner="part", lease_duration=timedelta(minutes=2)
             )
         self.assertEqual(beside.review_run_id if beside else None, other_run.run.id)
@@ -1643,13 +1556,13 @@ class PostgreSQLJobTests(unittest.TestCase):
         for number, expire in enumerate((False, True), start=73):
             with self.subTest(expired_lease=expire):
                 run, _ = self.split_into_parts(
-                    self.pull_request(provider_id=1300 + number, number=number),
+                    self.fixture.pull_request(provider_id=1300 + number, number=number),
                     request_key=f"github:manual:part-dead:{number}",
                     parts=2,
                     max_attempts=1,
                 )
                 with self.runtime.transaction() as connection:
-                    part = self.claim_job(
+                    part = self.fixture.claim_job(
                         connection,
                         lease_owner="worker-last-attempt",
                         lease_duration=timedelta(minutes=2),
@@ -1692,10 +1605,10 @@ class PostgreSQLJobTests(unittest.TestCase):
         self, *, provider_id: int
     ) -> tuple[ReviewRunId, jobs.WorkerLeaseSession, review_runs.RunSubject]:
         """A leased main job whose changed files are registered and not yet split."""
-        pull = self.pull_request(provider_id=provider_id, number=90)
-        run, _ = self.accept_job(
+        pull = self.fixture.pull_request(provider_id=provider_id, number=90)
+        run, _ = self.fixture.accept_job(
             pull,
-            self.subject(pull, head_character="a"),
+            self.fixture.subject(pull, head_character="a"),
             request_key=f"github:manual:split:{provider_id}",
         )
         support.register_changed_files(
@@ -1710,7 +1623,7 @@ class PostgreSQLJobTests(unittest.TestCase):
             registration_complete=True,
         )
         with self.runtime.transaction() as connection:
-            main = self.claim_job(
+            main = self.fixture.claim_job(
                 connection, lease_owner="planner", lease_duration=timedelta(minutes=2)
             )
             assert main is not None
@@ -1725,7 +1638,7 @@ class PostgreSQLJobTests(unittest.TestCase):
 
     def claim_lease(self, owner: str) -> tuple[jobs.ReviewJob, jobs.WorkerLeaseSession]:
         with self.runtime.transaction() as connection:
-            job = self.claim_job(
+            job = self.fixture.claim_job(
                 connection, lease_owner=owner, lease_duration=timedelta(minutes=2)
             )
         assert job is not None
@@ -1766,9 +1679,9 @@ class PostgreSQLJobTests(unittest.TestCase):
     def test_beginning_a_large_review_splits_it_from_the_changed_files_it_registers(
         self,
     ) -> None:
-        pull = self.pull_request(provider_id=1330, number=91)
-        run, _ = self.accept_job(
-            pull, self.subject(pull, head_character="a"), request_key="github:manual:begin-split"
+        pull = self.fixture.pull_request(provider_id=1330, number=91)
+        run, _ = self.fixture.accept_job(
+            pull, self.fixture.subject(pull, head_character="a"), request_key="github:manual:begin-split"
         )
         _, lease = self.claim_lease("main")
         client = Mock()
@@ -2091,17 +2004,17 @@ class PostgreSQLJobTests(unittest.TestCase):
         )
 
     def test_priority_aging_prevents_an_old_ready_job_from_starving(self) -> None:
-        old_pull = self.pull_request(provider_id=1300, number=71)
-        new_pull = self.pull_request(provider_id=1301, number=72)
-        _, old_job = self.accept_job(
+        old_pull = self.fixture.pull_request(provider_id=1300, number=71)
+        new_pull = self.fixture.pull_request(provider_id=1301, number=72)
+        _, old_job = self.fixture.accept_job(
             old_pull,
-            self.subject(old_pull, head_character="a"),
+            self.fixture.subject(old_pull, head_character="a"),
             request_key="github:manual:aging-old",
             priority=0,
         )
-        self.accept_job(
+        self.fixture.accept_job(
             new_pull,
-            self.subject(new_pull, head_character="c"),
+            self.fixture.subject(new_pull, head_character="c"),
             request_key="github:manual:aging-new",
             priority=5,
         )
@@ -2114,7 +2027,7 @@ class PostgreSQLJobTests(unittest.TestCase):
                 "WHERE id = %s",
                 (old_job.job.id,),
             )
-            claimed = self.claim_job(
+            claimed = self.fixture.claim_job(
                 connection,
                 lease_owner="worker-aging",
                 lease_duration=timedelta(minutes=2),
@@ -2124,10 +2037,10 @@ class PostgreSQLJobTests(unittest.TestCase):
         self.assertEqual(claimed.id, old_job.job.id)
 
     def test_operator_can_inspect_release_and_cancel_active_work(self) -> None:
-        pull_request = self.pull_request(provider_id=1400, number=81)
-        started, accepted = self.accept_job(
+        pull_request = self.fixture.pull_request(provider_id=1400, number=81)
+        started, accepted = self.fixture.accept_job(
             pull_request,
-            self.subject(pull_request, head_character="a"),
+            self.fixture.subject(pull_request, head_character="a"),
             request_key="github:manual:operator-control",
         )
         assert isinstance(accepted, jobs.EnqueuedJob)

@@ -20,6 +20,7 @@ from review_agent.domain.review import (
 )
 from review_agent.postgres import (
     coverage as postgres_coverage,
+    github_app,
     review_runs as postgres_review_runs,
 )
 from review_agent.postgres.migrations import runner
@@ -43,6 +44,24 @@ def reset_postgres_runtime(case: unittest.TestCase, dsn: str) -> PostgreSQLRunti
     runtime.open()
     case.addCleanup(runtime.close)
     return runtime
+
+
+def installation_definition() -> github_app.InstallationDefinition:
+    return github_app.InstallationDefinition(
+        provider_installation_id=7001,
+        account_id=8001,
+        account_login="CCimen",
+        account_type=github_app.AccountType.USER,
+        repository_selection=github_app.RepositorySelection.SELECTED,
+        contents_permission=github_app.PermissionLevel.READ,
+        issues_permission=github_app.PermissionLevel.WRITE,
+        pull_requests_permission=github_app.PermissionLevel.WRITE,
+    )
+
+
+def install_github_app(dsn: str) -> github_app.GitHubAppInstallation:
+    with psycopg.connect(dsn) as connection, connection.transaction():
+        return github_app.sync_installation(connection, installation_definition())
 
 
 def start_review(

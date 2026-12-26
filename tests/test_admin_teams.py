@@ -1,31 +1,22 @@
 from __future__ import annotations
 
-import os
-import unittest
 from datetime import datetime, timedelta
+from unittest.mock import Mock, patch
 
 import psycopg
 
-from tests import test_admin_api
-from tests.review_scenario import ReviewScenario
-from unittest.mock import Mock, patch
-
-from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.postgres import github_app
+from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.settings import PostgresDatabaseUrl
+from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
+from tests.job_scenario import JobScenario
+from tests.review_scenario import ReviewScenario
 
 
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
-
-
-@unittest.skipUnless(DSN, "requires an isolated PostgreSQL test database")
-class AdminTeamTests(unittest.TestCase):
+class AdminTeamTests(AdminAPITestCase):
     def setUp(self) -> None:
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.client = self.fixture.client
-        self.fixture.login()
+        super().setUp()
+        self.login()
 
     def test_repository_review_requesters_can_be_added_and_revoked(self) -> None:
         helper = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
@@ -72,22 +63,22 @@ class AdminTeamTests(unittest.TestCase):
         self.assertEqual([item["github_login"] for item in listed["items"]], ["CCimen"])
         team_id = self.client.post("/api/teams", json={"name": "Payments", "reason": "Test team"}).json()["id"]
         for email, role in (("maintainer@example.com", "maintainer"), ("reader@example.com", "viewer")):
-            self.client.post("/api/users", json={"email": email, "password": test_admin_api.PASSWORD})
+            self.client.post("/api/users", json={"email": email, "password": PASSWORD})
             self.client.put(f"/api/teams/{team_id}/members", json={"email": email, "role": role, "reason": "Test membership"})
-        self.client.post("/api/users", json={"email": "outsider@example.com", "password": test_admin_api.PASSWORD})
+        self.client.post("/api/users", json={"email": "outsider@example.com", "password": PASSWORD})
         actor_id = self.client.get("/api/me").json()["id"]
         with helper.runtime.transaction() as connection:
             connection.execute("""INSERT INTO review_agent.team_repositories
                 (repository_id, team_id, assigned_by) VALUES (%s, %s, %s)""", (repository_id, team_id, actor_id))
-        self.fixture.login("outsider@example.com")
+        self.login("outsider@example.com")
         self.assertEqual(self.client.get(path).status_code, 404)
         self.assertEqual(self.client.post(f"{path}/5001/revoke").status_code, 404)
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         self.assertFalse(self.client.get(path).json()["can_manage"])
         self.assertEqual(self.client.post(f"{path}/5001/revoke").status_code, 403)
         with patch("review_agent.console.api.repository_requests.readiness.github_app_authenticator", return_value=authenticator):
             self.assertEqual(self.client.post(path, json={"login": "CCimen"}).status_code, 403)
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         self.assertEqual(self.client.post(f"{path}/5001/revoke").status_code, 204)
         self.assertEqual(self.client.get(path).json()["items"], [])
         with helper.runtime.transaction() as connection:
@@ -101,7 +92,7 @@ class AdminTeamTests(unittest.TestCase):
         ).json()
         user = self.client.post(
             "/api/users",
-            json={"email": "reader@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "reader@example.com", "password": PASSWORD},
         ).json()
         self.client.put(
             f"/api/teams/{team['id']}/members",
@@ -125,7 +116,7 @@ class AdminTeamTests(unittest.TestCase):
                 "INSERT INTO review_agent.team_repositories (repository_id, team_id, assigned_by) SELECT id, %s, %s FROM review_agent.repositories WHERE full_name = 'example/payments'",
                 (team["id"], user["id"]),
             )
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         repositories = self.client.get("/api/repositories").json()
         self.assertEqual(
             [item["repository"] for item in repositories["items"]], ["example/payments"]
@@ -170,7 +161,7 @@ class AdminTeamTests(unittest.TestCase):
         for email in ("maintainer@example.com", "reader@example.com"):
             response = self.client.post(
                 "/api/users",
-                json={"email": email, "password": test_admin_api.PASSWORD},
+                json={"email": email, "password": PASSWORD},
             )
             self.assertEqual(response.status_code, 201, response.text)
             self.assertEqual(response.json()["role"], "member")
@@ -185,7 +176,7 @@ class AdminTeamTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
 
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         teams = self.client.get("/api/teams").json()["items"]
         self.assertEqual(
             [(item["id"], item["role"]) for item in teams], [(team_id, "maintainer")]
@@ -207,7 +198,7 @@ class AdminTeamTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
 
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         self.assertEqual(
             self.client.get(f"/api/teams/{team_id}").json()["role"], "viewer"
         )
@@ -224,7 +215,7 @@ class AdminTeamTests(unittest.TestCase):
             403,
         )
         reader_cookie = self.client.cookies.get("__Host-review_agent_session")
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         response = self.client.post(
             f"/api/teams/{team_id}/members/{users[1]}/remove",
             json={"reason": "Access no longer needed"},
@@ -258,7 +249,7 @@ class AdminTeamTests(unittest.TestCase):
         ).json()
         user = self.client.post(
             "/api/users",
-            json={"email": "reader@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "reader@example.com", "password": PASSWORD},
         ).json()
         owner_cookie = self.client.cookies.get("__Host-review_agent_session")
         owner_headers = {"Cookie": f"__Host-review_agent_session={owner_cookie}"}
@@ -297,7 +288,7 @@ class AdminTeamTests(unittest.TestCase):
                 "INSERT INTO review_agent.team_repositories (repository_id, team_id, assigned_by) SELECT id, %s, %s FROM review_agent.repositories WHERE full_name = 'example/payments'",
                 (team["id"], user["id"]),
             )
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         report = self.client.get("/api/quality")
         self.assertEqual(report.status_code, 200, report.text)
         self.assertEqual(report.json()["completed_reviews"], 1)
@@ -467,11 +458,11 @@ class AdminTeamTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "admin2@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
                 "role": "admin",
             },
         ).json()
-        self.fixture.login("admin2@example.com")
+        self.login("admin2@example.com")
         for target in (owner, admin):
             response = self.client.patch(
                 f"/api/users/{target['id']}",
@@ -483,7 +474,7 @@ class AdminTeamTests(unittest.TestCase):
                 "/api/users",
                 json={
                     "email": "escalated@example.com",
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                     "role": "owner",
                 },
             ).status_code,
@@ -491,7 +482,7 @@ class AdminTeamTests(unittest.TestCase):
         )
         member = self.client.post(
             "/api/users",
-            json={"email": "member@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "member@example.com", "password": PASSWORD},
         ).json()
         self.assertEqual(member["role"], "member")
         self.assertEqual(
@@ -506,7 +497,7 @@ class AdminTeamTests(unittest.TestCase):
             ).status_code,
             200,
         )
-        self.fixture.login()
+        self.login()
         self.assertEqual(
             self.client.patch(
                 f"/api/users/{owner['id']}", json={"role": "admin"}
@@ -531,19 +522,19 @@ class AdminTeamTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "admin2@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
                 "role": "admin",
             },
         ).json()
         team = self.client.post(
             "/api/teams", json={"name": "Payments", "reason": "Onboard payment reviews"}
         ).json()
-        self.fixture.login("admin2@example.com")
+        self.login("admin2@example.com")
         member = self.client.post(
             "/api/users",
-            json={"email": "member@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "member@example.com", "password": PASSWORD},
         ).json()
-        self.fixture.authorize_audit()
+        self.authorize_audit()
         result = self.client.get("/api/audit")
         self.assertEqual(result.status_code, 200, result.text)
         events = result.json()["items"]
@@ -566,8 +557,8 @@ class AdminTeamTests(unittest.TestCase):
         self.assertFalse(
             any(event["subject"] in (owner["id"], admin["id"]) for event in events)
         )
-        self.fixture.login()
-        self.fixture.authorize_audit()
+        self.login()
+        self.authorize_audit()
         own = self.client.get("/api/audit?limit=1").json()
         self.assertIsNotNone(own["next_before_id"])
         older = self.client.get(f"/api/audit?before_id={own['next_before_id']}").json()
@@ -575,8 +566,8 @@ class AdminTeamTests(unittest.TestCase):
             own["items"][0]["id"], [event["id"] for event in older["items"]]
         )
         self.assertTrue(any(event["owner_only"] for event in older["items"]))
-        self.assertNotIn(test_admin_api.PASSWORD, self.client.get("/api/audit").text)
-        self.fixture.login("member@example.com")
+        self.assertNotIn(PASSWORD, self.client.get("/api/audit").text)
+        self.login("member@example.com")
         self.assertEqual(self.client.get("/api/audit").status_code, 403)
         self.assertEqual(
             self.client.get(f"/api/teams/{team['id']}/events").status_code, 403
@@ -599,7 +590,7 @@ class AdminTeamTests(unittest.TestCase):
             "action": "team_created",
             "actor_id": owner["id"],
         }
-        self.fixture.authorize_audit()
+        self.authorize_audit()
         response = self.client.get("/api/audit", params=filters)
         self.assertEqual(response.status_code, 200, response.text)
         items = response.json()["items"]
@@ -756,7 +747,7 @@ class AdminTeamTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "audit-admin@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
                 "role": "admin",
             },
         )
@@ -776,9 +767,9 @@ class AdminTeamTests(unittest.TestCase):
         self.assertEqual(
             self.client.get("/api/audit/export", headers=headers).status_code, 403
         )
-        self.fixture.login("audit-admin@example.com")
+        self.login("audit-admin@example.com")
         self.assertEqual(self.client.get(path, headers=headers).status_code, 403)
-        self.fixture.login()
+        self.login()
         changed = self.client.patch(
             f"/api/users/{owner['id']}",
             json={"active": True, "reason": "Reconfirm owner account access"},
@@ -787,7 +778,7 @@ class AdminTeamTests(unittest.TestCase):
         self.assertEqual(
             changed.json()["access_revision"], owner["access_revision"] + 1
         )
-        self.fixture.login()
+        self.login()
         self.assertEqual(self.client.get(path, headers=headers).status_code, 403)
         grant = self.client.post("/api/audit/access", json=reason).json()
         headers = {"X-Audit-Access-ID": grant["id"]}
@@ -805,26 +796,26 @@ class AdminTeamTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "admin2@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
                 "role": "admin",
             },
         )
         self.client.post(
             "/api/users",
-            json={"email": "member@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "member@example.com", "password": PASSWORD},
         )
         self.client.post(
             "/api/teams", json={"name": "Payments", "reason": "Team access"}
         )
-        self.fixture.login("admin2@example.com")
-        self.fixture.authorize_audit()
+        self.login("admin2@example.com")
+        self.authorize_audit()
         result = self.client.get("/api/audit/export?format=json")
         self.assertEqual(result.status_code, 200, result.text)
         self.assertTrue(result.json()["items"])
         self.assertTrue(
             all(not event["owner_only"] for event in result.json()["items"])
         )
-        self.fixture.login("member@example.com")
+        self.login("member@example.com")
         self.assertEqual(
             self.client.get("/api/audit/export?format=otlp").status_code, 403
         )
@@ -833,6 +824,7 @@ class AdminTeamTests(unittest.TestCase):
         self,
     ) -> None:
         from unittest.mock import Mock, patch
+
         from review_agent.github import app_auth, app_inventory
         from review_agent.postgres import github_app
 
@@ -846,7 +838,7 @@ class AdminTeamTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "maintainer@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
             },
         )
         self.client.put(
@@ -857,7 +849,7 @@ class AdminTeamTests(unittest.TestCase):
                 "reason": "Team owner",
             },
         )
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         body = {
             "repository": "https://github.com/example/payments",
             "reason": "Review payment changes",
@@ -904,7 +896,7 @@ class AdminTeamTests(unittest.TestCase):
             ),
             github_app.InstallationRepositoryDefinition(9001, "example/payments"),
         )
-        self.fixture.login()
+        self.login()
         url = f"/api/repository-requests/{request['id']}/approve"
         with (
             patch("review_agent.operations.readiness.github_app_authenticator", side_effect=ValueError),
@@ -980,7 +972,7 @@ class AdminTeamTests(unittest.TestCase):
                 ],
                 1,
             )
-        self.fixture.authorize_audit(team["id"])
+        self.authorize_audit(team["id"])
         events = self.client.get(f"/api/teams/{team['id']}/events").json()["items"]
         self.assertEqual(
             sum(event["action"] == "request_approved" for event in events), 1
@@ -997,6 +989,7 @@ class AdminTeamTests(unittest.TestCase):
         self,
     ) -> None:
         from unittest.mock import Mock, patch
+
         from review_agent.github import app_inventory
         from review_agent.postgres import github_app
 
@@ -1079,8 +1072,6 @@ class AdminTeamTests(unittest.TestCase):
     def test_maintainer_run_actions_are_scoped_and_use_the_authenticated_actor(
         self,
     ) -> None:
-        from tests import test_admin_run_actions
-
         owner_cookie = self.client.cookies.get("__Host-review_agent_session")
         owner_headers = {"Cookie": f"__Host-review_agent_session={owner_cookie}"}
         team = self.client.post(
@@ -1091,7 +1082,7 @@ class AdminTeamTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "maintainer@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
             },
         ).json()
         self.client.put(
@@ -1102,12 +1093,12 @@ class AdminTeamTests(unittest.TestCase):
                 "reason": "Initial read access",
             },
         )
-        helper = test_admin_run_actions.AdminRunActionTests("runTest")
-        helper.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
-        helper.runtime.open()
-        self.addCleanup(helper.runtime.close)
-        own, foreign = (helper.queued_job(suffix=index) for index in (1, 2))
-        with helper.runtime.transaction() as connection:
+        runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
+        runtime.open()
+        self.addCleanup(runtime.close)
+        fixture = JobScenario(runtime)
+        own, foreign = (fixture.queued_job(suffix=index) for index in (1, 2))
+        with runtime.transaction() as connection:
             repository_id = connection.execute(
                 "SELECT pr.repository_id FROM review_agent.pull_requests pr JOIN review_agent.review_runs run ON run.pull_request_id = pr.id WHERE run.id = %s",
                 (own.review_run_id,),
@@ -1123,7 +1114,7 @@ class AdminTeamTests(unittest.TestCase):
             ).status_code,
             204,
         )
-        self.fixture.login(user["email"])
+        self.login(user["email"])
         self.assertFalse(
             self.client.get(f"/api/history/{own.review_run_id}").json()["can_maintain"]
         )
@@ -1168,8 +1159,8 @@ class AdminTeamTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(f"/api/teams/{team['id']}/events").status_code, 403
         )
-        self.fixture.login()
-        self.fixture.authorize_audit(team["id"])
+        self.login()
+        self.authorize_audit(team["id"])
         events = self.client.get(f"/api/teams/{team['id']}/events").json()["items"]
         action = next(event for event in events if event["action"] == "run_action")
         self.assertEqual(action["actor_id"], user["id"])
@@ -1178,9 +1169,9 @@ class AdminTeamTests(unittest.TestCase):
 
         admin = self.client.post(
             "/api/users",
-            json={"email": "recovery@example.com", "password": test_admin_api.PASSWORD, "role": "admin"},
+            json={"email": "recovery@example.com", "password": PASSWORD, "role": "admin"},
         ).json()
-        with helper.runtime.transaction() as connection:
+        with runtime.transaction() as connection:
             recovered_repository = connection.execute(
                 "UPDATE review_agent.review_runs AS run "
                 "SET started_at = statement_timestamp() - interval '31 minutes', "
@@ -1194,7 +1185,7 @@ class AdminTeamTests(unittest.TestCase):
             json={"team_id": team["id"], "expected_team_id": None, "reason": "Investigate the run"},
         )
         self.assertEqual(assigned.status_code, 204)
-        self.fixture.login(admin["email"])
+        self.login(admin["email"])
         path = f"/api/history/{foreign.review_run_id}"
         reason = "Investigated an interrupted deployment"
         recovered = self.client.post(
@@ -1208,16 +1199,17 @@ class AdminTeamTests(unittest.TestCase):
         self.assertEqual(recovered.status_code, 200, recovered.text)
         self.assertEqual(recovered.json()["audit"], [])
         self.assertEqual(self.client.get(f"{path}/controls").json()["audit"], [])
-        self.fixture.login(user["email"])
+        self.login(user["email"])
         self.assertEqual(self.client.get(f"{path}/controls").json()["audit"], [])
         visible = self.client.get(f"/api/history/{own.review_run_id}/controls").json()["audit"]
         self.assertEqual([event["reason"] for event in visible], ["No longer needed"])
-        self.fixture.login()
+        self.login()
         self.assertEqual(self.client.get(f"{path}/controls").json()["audit"][0]["reason"], reason)
 
     def test_console_pool_can_serve_concurrent_page_queries(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
+
         from review_agent.postgres.runtime import PostgreSQLRuntimeRole
 
         runtime = PostgreSQLRuntime(

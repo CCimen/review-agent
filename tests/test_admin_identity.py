@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import json
 import time
-import unittest
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
@@ -12,18 +11,16 @@ import httpx2
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from tests import test_admin_api
+from tests.admin_api import AdminAPITestCase, DSN, ORIGIN, PASSWORD
 
 
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 SCIM_TOKEN = "local-scim-test-credential-with-32-characters"
 ISSUER = "https://identity.example.test"
 USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 
 
-@unittest.skipUnless(DSN, "requires an isolated PostgreSQL test database")
-class IdentityAPITests(unittest.TestCase):
+class IdentityAPITests(AdminAPITestCase):
     def setUp(self) -> None:
         self.enterContext(
             patch.dict(
@@ -36,10 +33,7 @@ class IdentityAPITests(unittest.TestCase):
                 },
             )
         )
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.client = self.fixture.client
+        super().setUp()
 
     def mock_provider(self, email: str, subject: str = "directory-subject-123") -> None:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -111,7 +105,7 @@ class IdentityAPITests(unittest.TestCase):
         query = parse_qs(urlsplit(response.json()["authorization_url"]).query)
         self.assertEqual(query["code_challenge_method"], ["S256"])
         self.assertEqual(
-            query["redirect_uri"], [test_admin_api.ORIGIN + "/api/auth/oidc/callback"]
+            query["redirect_uri"], [ORIGIN + "/api/auth/oidc/callback"]
         )
         self.nonce = query["nonce"][0]
         return query["state"][0]
@@ -127,7 +121,7 @@ class IdentityAPITests(unittest.TestCase):
         self,
     ) -> None:
         self.assertEqual(self.client.get("/api/registration").status_code, 401)
-        self.fixture.login()
+        self.login()
         current = self.client.get("/api/registration")
         self.assertEqual(current.status_code, 200, current.text)
         self.assertEqual(
@@ -162,20 +156,20 @@ class IdentityAPITests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "member@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
                 "role": "admin",
             },
         )
         self.assertEqual(member.status_code, 201, member.text)
         self.client.post("/api/auth/logout")
-        self.fixture.login("member@example.com")
+        self.login("member@example.com")
         self.assertEqual(self.client.get("/api/registration").status_code, 403)
         self.assertEqual(
             self.client.put("/api/registration", json=settings).status_code, 403
         )
 
     def enable_registration(self) -> None:
-        self.fixture.login()
+        self.login()
         response = self.client.put(
             "/api/registration",
             json={
@@ -264,7 +258,7 @@ class IdentityAPITests(unittest.TestCase):
         self.enable_registration()
         self.mock_provider("new@example.org")
         state = self.start_oidc(register=True)
-        self.fixture.login()
+        self.login()
         response = self.client.put(
             "/api/registration",
             json={
@@ -295,7 +289,7 @@ class IdentityAPITests(unittest.TestCase):
         self.assertEqual(refused.status_code, 303, refused.text)
         self.assertIn("sso_error=account", refused.headers["location"])
         self.assertEqual(self.client.get("/api/me").status_code, 401)
-        self.fixture.login()
+        self.login()
         self.claim_changes["email_verified"] = False
         state = self.start_oidc(link=True)
         self.assertEqual(
@@ -406,8 +400,8 @@ class IdentityAPITests(unittest.TestCase):
         self.assertEqual(result.json()["totalResults"], 1)
         self.assertEqual(result.json()["Resources"][0]["id"], resource["id"])
         self.assertEqual(self.client.get("/api/me", headers=headers).status_code, 401)
-        self.client.headers["Origin"] = test_admin_api.ORIGIN
-        self.fixture.login()
+        self.client.headers["Origin"] = ORIGIN
+        self.login()
         accounts = self.client.get("/api/users").json()["items"]
         account = next(row for row in accounts if row["id"] == resource["id"])
         self.assertEqual(account["role"], "member")
@@ -431,14 +425,14 @@ class IdentityAPITests(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.text)
         user_id = created.json()["id"]
         path = f"/scim/v2/Users/{user_id}"
-        self.fixture.login()
+        self.login()
         self.assertEqual(
             self.client.patch(
-                f"/api/users/{user_id}", json={"password": test_admin_api.PASSWORD}
+                f"/api/users/{user_id}", json={"password": PASSWORD}
             ).status_code,
             200,
         )
-        self.fixture.login("managed@example.com")
+        self.login("managed@example.com")
         revision = self.client.get("/api/me").json()["access_revision"]
         self.client.headers.pop("Origin")
         invalid = self.client.patch(
@@ -497,8 +491,8 @@ class IdentityAPITests(unittest.TestCase):
             ).status_code,
             200,
         )
-        self.client.headers["Origin"] = test_admin_api.ORIGIN
-        self.fixture.login()
+        self.client.headers["Origin"] = ORIGIN
+        self.login()
         owner_id = self.client.get("/api/me").json()["id"]
         self.assertEqual(
             self.client.delete(

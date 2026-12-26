@@ -1,25 +1,17 @@
 from __future__ import annotations
 
 import os
-import sys
 import time
 import unittest
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path
 
 import psycopg
 
-
-ROOT = Path(__file__).resolve().parents[1]
-PACKAGE_ROOT = ROOT / "src"
-sys.path.insert(0, str(PACKAGE_ROOT))
-
 from review_agent.postgres import github_app
-from review_agent.postgres.migrations import runner
-
+from tests import support
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 
@@ -38,29 +30,10 @@ def access_events(
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
 class PostgreSQLGitHubAppTests(unittest.TestCase):
     def setUp(self) -> None:
-        with psycopg.connect(DSN, autocommit=True) as connection:
-            connection.execute("DROP SCHEMA IF EXISTS review_agent CASCADE")
-        with psycopg.connect(DSN) as connection:
-            runner.apply_migrations(connection)
-
-    def definition(self) -> github_app.InstallationDefinition:
-        return github_app.InstallationDefinition(
-            provider_installation_id=7001,
-            account_id=8001,
-            account_login="CCimen",
-            account_type=github_app.AccountType.USER,
-            repository_selection=github_app.RepositorySelection.SELECTED,
-            contents_permission=github_app.PermissionLevel.READ,
-            issues_permission=github_app.PermissionLevel.WRITE,
-            pull_requests_permission=github_app.PermissionLevel.WRITE,
-        )
-
-    def installation(self) -> github_app.GitHubAppInstallation:
-        with psycopg.connect(DSN) as connection, connection.transaction():
-            return github_app.sync_installation(connection, self.definition())
+        support.reset_postgres_schema(DSN)
 
     def test_first_onboarding_cannot_reverse_a_removal_during_verification(self) -> None:
-        self.installation()
+        support.install_github_app(DSN)
         name = "ccimen/new"
         with psycopg.connect(DSN) as db, db.transaction():
             before = github_app.observe_repository_access(db, repository=name)
@@ -72,7 +45,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         with psycopg.connect(DSN) as db:
             with self.assertRaises(github_app.RepositoryAccessChanged), db.transaction():
                 github_app.accept_verified_repository(
-                    db, definition=self.definition(), observation=before,
+                    db, definition=support.installation_definition(), observation=before,
                     status=github_app.InstallationStatus.ACTIVE,
                     repository=github_app.InstallationRepositoryDefinition(9002, name),
                     profile="standard", actor="admin", reason="onboard",
@@ -81,7 +54,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                 self.assertEqual(github_app.list_repository_access(db, limit=1), ())
 
     def test_old_inventory_cannot_undo_a_new_grant_or_suspension(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as db:
             for change in ("grant", "suspend"):
                 with db.transaction():
@@ -99,7 +72,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                         )
                 with self.assertRaises(github_app.RepositoryAccessChanged), db.transaction():
                     github_app.reconcile_selected_installation(
-                        db, definition=self.definition(), observation=before, repositories=(),
+                        db, definition=support.installation_definition(), observation=before, repositories=(),
                         status=github_app.InstallationStatus.ACTIVE, actor="admin", reason="sync",
                     )
             with db.transaction():
@@ -107,10 +80,10 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
             self.assertEqual(access.access_state, github_app.RepositoryAccess.INSTALLATION_SUSPENDED)
 
     def test_explicit_onboarding_after_reinstall_with_all_repositories(self) -> None:
-        old = self.installation()
+        old = support.install_github_app(DSN)
         name = "CCimen/new"
         replacement = replace(
-            self.definition(), provider_installation_id=7002, repository_selection=github_app.RepositorySelection.ALL
+            support.installation_definition(), provider_installation_id=7002, repository_selection=github_app.RepositorySelection.ALL
         )
         with psycopg.connect(DSN) as db, db.transaction():
             github_app.grant_repository_access(
@@ -133,7 +106,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(access.installation_id, current.id)
 
     def test_selected_repository_starts_available_and_disabled(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
 
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
@@ -232,7 +205,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(health.automatic_installations, 1)
 
     def test_activation_policy_audit_is_all_or_nothing(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
 
         with psycopg.connect(DSN) as connection:
             with self.assertRaises(psycopg.errors.CheckViolation):
@@ -478,7 +451,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
     def test_complete_inventory_reconciliation_is_atomic_safe_and_idempotent(
         self,
     ) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 retained = github_app.grant_repository_access(
@@ -506,7 +479,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
                     reason="repository selected",
                 )
 
-        definition = self.definition()
+        definition = support.installation_definition()
         repositories = (
             github_app.InstallationRepositoryDefinition(
                 provider_repository_id=9001,
@@ -567,7 +540,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
     def test_inventory_reconciliation_rejects_another_installation_owner(
         self,
     ) -> None:
-        original = self.installation()
+        original = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 replacement = github_app.sync_installation(
@@ -633,7 +606,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(stored.installation_id, replacement.id)
 
     def test_review_read_authorization_requires_current_enabled_access(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -679,7 +652,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(authorization.provider_installation_id, 7001)
 
     def test_review_publication_requires_current_write_permissions(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -728,7 +701,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(authorization.provider_installation_id, 7001)
 
     def test_final_review_authorization_locks_exact_installation_and_profile(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -767,7 +740,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(authorized.full_name, "CCimen/review-agent")
 
     def test_stale_repository_removal_cannot_fence_new_installation(self) -> None:
-        original = self.installation()
+        original = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 first = github_app.grant_repository_access(
@@ -825,7 +798,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(stale_add.installation_id, replacement.id)
 
     def test_suspension_fences_an_enabled_repository_until_reenabled(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -900,7 +873,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         )
 
     def test_enabled_repository_can_be_disabled_and_reenabled(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -957,7 +930,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         )
 
     def test_unavailable_repository_cannot_be_enabled(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -1023,7 +996,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         )
 
     def test_deletion_preserves_when_installation_was_suspended(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 suspended = github_app.set_installation_status(
@@ -1046,7 +1019,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertIsNotNone(deleted.deleted_at)
 
     def test_repository_rename_retains_access_by_provider_id(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 original = github_app.grant_repository_access(
@@ -1081,7 +1054,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(renamed.enabled_at, enabled.enabled_at)
 
     def test_operator_inventory_lists_stable_installations_and_repositories(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 second = github_app.sync_installation(
@@ -1162,7 +1135,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
         self.assertEqual(by_name, second_repository)
 
     def test_concurrent_suspend_cannot_overwrite_terminal_deletion(self) -> None:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(
@@ -1247,7 +1220,7 @@ class PostgreSQLGitHubAppTests(unittest.TestCase):
     ) -> Iterator[
         tuple[psycopg.Connection, github_app.RepositoryAccessState, Future[github_app.RepositoryAccessState]]
     ]:
-        installation = self.installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection:
             with connection.transaction():
                 access = github_app.grant_repository_access(

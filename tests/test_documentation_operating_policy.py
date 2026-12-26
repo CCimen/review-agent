@@ -6,15 +6,12 @@ from unittest.mock import patch
 
 import psycopg
 
-from tests import test_admin_api
+from tests.admin_api import AdminAPITestCase, DSN, PASSWORD
 from review_agent.domain.documentation_operating_policy import (
     DocumentationMode,
     resolve_mode,
 )
 from review_agent.postgres import registry
-
-
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 
 
 class DocumentationModeTests(unittest.TestCase):
@@ -39,18 +36,14 @@ class DocumentationModeTests(unittest.TestCase):
         self.assertEqual(paused.effective_mode, DocumentationMode.OFF)
 
 
-@unittest.skipUnless(DSN, "requires an isolated PostgreSQL test database")
-class DocumentationPolicyAPITests(unittest.TestCase):
+class DocumentationPolicyAPITests(AdminAPITestCase):
     def setUp(self) -> None:
         # A deployment always names its review model.
         environment = patch.dict(os.environ, {"REVIEW_AGENT_MODEL": "test-review-model"})
         environment.start()
         self.addCleanup(environment.stop)
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.fixture.login()
-        self.client = self.fixture.client
+        super().setUp()
+        self.login()
         self.team = self.client.post(
             "/api/teams", json={"name": "Platform", "reason": "Create"}
         ).json()["id"]
@@ -229,7 +222,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             ("other@example.com", self.other, "maintainer"),
         ):
             self.client.post(
-                "/api/users", json={"email": email, "password": test_admin_api.PASSWORD}
+                "/api/users", json={"email": email, "password": PASSWORD}
             )
             self.client.put(
                 f"/api/teams/{team_id}/members",
@@ -238,7 +231,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
         repository_id = self.repositories[0]
         owner_snapshot = self.repository(repository_id)
         for email, status in (("reader@example.com", 403), ("other@example.com", 404)):
-            self.fixture.login(email)
+            self.login(email)
             response = self.client.put(
                 f"/api/repositories/{repository_id}/documentation",
                 json={
@@ -247,7 +240,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 },
             )
             self.assertEqual(response.status_code, status, response.text)
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         self.save_team("manual")
         self.assertTrue(self.save_repository(repository_id, "manual")["can_manage"])
         self.assertEqual(
@@ -257,7 +250,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
             404,
         )
         self.assertEqual(self.client.get("/api/settings").status_code, 403)
-        self.fixture.login()
+        self.login()
         self.client.put(
             f"/api/repository-ownership/{repository_id}",
             json={
@@ -266,7 +259,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
                 "reason": "Transfer",
             },
         )
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         response = self.client.put(
             f"/api/repositories/{repository_id}/documentation",
             json={"mode": "automatic", "expected_revision": owner_snapshot["revision"]},
@@ -349,7 +342,7 @@ class DocumentationPolicyAPITests(unittest.TestCase):
 
         user = self.client.post(
             "/api/users",
-            json={"email": "race@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "race@example.com", "password": PASSWORD},
         ).json()
         self.client.put(
             f"/api/teams/{self.team}/members",

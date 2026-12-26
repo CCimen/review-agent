@@ -20,14 +20,16 @@ class JobScenario:
     runtime: PostgreSQLRuntime
     contract: review_contract.ReviewContract = TEST_REVIEW_CONTRACT
 
-    def pull_request(self, *, provider_id: int, number: int) -> registry.PullRequest:
+    def pull_request(
+        self, *, provider_id: int, number: int, full_name: str | None = None,
+    ) -> registry.PullRequest:
         with self.runtime.transaction() as connection:
             repository = registry.ensure_repository(
                 connection,
                 registry.RepositoryDefinition(
                     provider="github",
                     provider_repository_id=provider_id,
-                    full_name=f"team/service-{provider_id}",
+                    full_name=full_name or f"team/service-{provider_id}",
                 ),
             )
             return registry.ensure_pull_request(connection, repository.id, number)
@@ -79,6 +81,15 @@ class JobScenario:
                 active_job_limit=ACTIVE_JOB_LIMIT,
             )
         return run, job
+
+    def queued_job(self, *, suffix: int) -> jobs.ReviewJob:
+        pull = self.pull_request(
+            provider_id=9000 + suffix, number=suffix, full_name=f"team/run-actions-{suffix}",
+        )
+        subject = self.subject(pull, head_character="c")
+        _, enqueued = self.accept_job(pull, subject, request_key=f"github:manual:run-actions-{suffix}")
+        assert isinstance(enqueued, jobs.EnqueuedJob)
+        return enqueued.job
 
     @staticmethod
     def claim_job(

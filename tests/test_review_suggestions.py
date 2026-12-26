@@ -126,6 +126,22 @@ class SuggestionSelectionTests(unittest.TestCase):
         self.assertFalse(result.selected)
         self.assertEqual(result.statuses[0], "suggestion_expected_text_mismatch")
 
+    def test_multiline_edit_must_match_and_hash_every_target_line(self) -> None:
+        incomplete = self.select(self.candidate(end_line=3))
+        self.assertFalse(incomplete.selected)
+        self.assertEqual(incomplete.statuses[0], "suggestion_expected_text_mismatch")
+
+        expected = "safe = False\nafter"
+        candidate = self.candidate(
+            end_line=3, expected_text=expected, replacement_text="safe = True\nafter",
+        )
+        result = self.select(candidate)
+        self.assertEqual(result.statuses[0], "recorded")
+        self.assertEqual(result.selected[0]["end_line"], 3)
+        self.assertEqual(
+            result.selected[0]["expected_hash"], hashlib.sha256(expected.encode()).hexdigest(),
+        )
+
     def test_rejects_context_only_range(self) -> None:
         candidate = self.candidate(
             finding_line=1, start_line=1, end_line=1,

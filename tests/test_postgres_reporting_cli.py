@@ -2072,6 +2072,19 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
             coverage.coverage_hash, "sha256:" + hashlib.sha256(material.encode()).hexdigest()
         )
 
+        unavailable = (paths[0], paths[-2])
+        truncated = (paths[1], paths[-1])
+        support.record_postgres_diff_observation(
+            self.runtime, run_id=started.run.id, paths=unavailable,
+            state=DiffState.UNAVAILABLE, unavailable_reason="patch_unavailable",
+        )
+        support.record_postgres_diff_observation(
+            self.runtime, run_id=started.run.id, paths=truncated, state=DiffState.TRUNCATED,
+        )
+        updated = inspection.coverage(self.runtime, run_id=int(started.run.id))
+        self.assertEqual(updated.unavailable_paths, unavailable)
+        self.assertEqual(updated.truncated_paths, truncated)
+
     def test_failure_status_delivery_exhaustion_is_visible_to_operator(self) -> None:
         started = self.start(pr_number=43, request_suffix="4301")
         with self.runtime.transaction() as connection:

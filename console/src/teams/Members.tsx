@@ -1,3 +1,4 @@
+import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Grid } from "@astryxdesign/core/Grid";
@@ -6,7 +7,7 @@ import { Selector } from "@astryxdesign/core/Selector";
 import { Table, pixel, proportional, type TableColumn } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type InputHTMLAttributes, useLayoutEffect, useRef, useState } from "react";
 import { type Team, type TeamMemberPage, read, write } from "../api";
 import type { components } from "../api.generated";
@@ -14,6 +15,7 @@ import { isAdmin, ScopedLink as Link, useScope } from "../scope";
 import { ConfirmAction } from "../shared/ConfirmAction";
 import { Empty, Form, Freshness } from "../ui";
 import { useTableLayout } from "../useTableLayout";
+import { teamAccessDenied } from "./TeamEditor";
 import { useTeamRefresh } from "./useTeamRefresh";
 
 type TeamRole = components["schemas"]["TeamRole"];
@@ -24,7 +26,25 @@ const emptyMembership = { email: "", role: "" } as const;
 export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const scope = useScope();
   const refresh = useTeamRefresh();
+  const client = useQueryClient();
   const [offset, setOffset] = useState(0);
+  const membersKey = ["team-members", team.id, "scoped", scope.key];
+  const pageKey = [...membersKey, offset];
+  const [accessCheck, setAccessCheck] = useState<"checking" | "retry" | null>(null);
+  const [removalError, setRemovalError] = useState<Error | null>(null);
+  async function checkAccess() {
+    // A 404 can mean the target disappeared. Drop stale member pages, but
+    // keep the account and team mounted so unrelated drafts survive.
+    setAccessCheck("checking");
+    const keys = [["me"], scope.teamKey];
+    await Promise.all([
+      ...keys.map(queryKey => client.invalidateQueries({ queryKey, exact: true })),
+      client.resetQueries({ queryKey: membersKey }),
+    ]);
+    const verified = keys.every(key => client.getQueryState(key)?.isInvalidated === false) &&
+      client.getQueryState(pageKey)?.status === "success";
+    setAccessCheck(verified ? null : "retry");
+  }
   const emailField = useRef<HTMLInputElement>(null);
   type Member = TeamMemberPage["items"][number];
   const [draft, setDraft] = useState<{
@@ -45,11 +65,11 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
     }
   }, [addOpen]);
   const query = useQuery({
-    queryKey: ["team-members", team.id, offset, "scoped", scope.key],
+    queryKey: pageKey,
     queryFn: ({ signal }) =>
       read<TeamMemberPage>(
         `/api/teams/${team.id}/members?offset=${offset}`,
-        signal,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       ),
   });
   const { compact, ref } = useTableLayout(maintain ? 720 : 560);
@@ -95,6 +115,13 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         label="Remove member"
         path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
         description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
+        onOpenChange={() => setRemovalError(null)}
+        onError={error => {
+          if (!teamAccessDenied(error)) return;
+          // The access check unmounts the confirmation along with its row.
+          setRemovalError(error);
+          return checkAccess();
+        }}
         onConfirmed={() => {
           setDraft(latest =>
             latest.selected?.user_id === member.user_id ? emptyMembership : latest
@@ -141,11 +168,28 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         ...member,
         reason: "Team membership updated",
       } satisfies components["schemas"]["TeamMemberUpdate"]),
+    onError: error => {
+      if (teamAccessDenied(error)) return checkAccess();
+    },
     onSuccess: async () => {
+      setRemovalError(null);
       setDraft(emptyMembership);
       await refresh();
     },
   });
+  if (accessCheck === "checking") return <Text role="status">Checking team access…</Text>;
+  if (accessCheck === "retry") {
+    return (
+      <Banner
+        status="error"
+        title="Membership change not saved"
+        description="Check your team access before managing members again."
+        collapsible={false}
+      >
+        <Button label="Retry access check" variant="secondary" size="lg" onClick={checkAccess} />
+      </Banner>
+    );
+  }
   const canSave = !!email.trim() && role !== "" && !unchanged && !save.isPending;
   return (
     <>
@@ -260,6 +304,7 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
           Membership saved.
         </Text>
       )}
+      {removalError && <Text as="p" role="alert">{removalError.message}</Text>}
       <Freshness query={query} />
       {query.data?.items.length ? (
         <VStack gap={4} ref={ref}>

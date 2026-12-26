@@ -21,6 +21,8 @@ for (const [name, verify, options] of [
   ["review settings and history", require("./model-editors.browser.cjs").settings],
   ["connection configuration", require("./model-editors.browser.cjs").connection],
   ["finding decisions", require("./findings.browser.cjs")],
+  ["membership revocation", require("./membership.browser.cjs").revocation],
+  ["membership refresh after a missing target", require("./membership.browser.cjs").missingTarget],
   ["team membership, policy drafts and access", require("./model-policy.browser.cjs")],
   ["team directory and navigation", require("./team-directory.browser.cjs")],
   ["repository ownership", require("./ownership.browser.cjs")],

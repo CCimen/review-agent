@@ -1,6 +1,7 @@
 import { Button } from "@astryxdesign/core/Button";
 import { Center } from "@astryxdesign/core/Center";
 import { ComplexSelector } from "@astryxdesign/core/ComplexSelector";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { VStack } from "@astryxdesign/core/Layout";
 import { Link as AstryxLink } from "@astryxdesign/core/Link";
 import { List, ListItem } from "@astryxdesign/core/List";
@@ -120,6 +121,8 @@ export function teamTab(params: URLSearchParams, role: Account["role"]) {
     : "repositories";
 }
 
+const teamSelectorKey = (identity: string) => ["teams", "selector", identity] as const;
+
 function teamDetailKey(id: string | null, identity: string) {
   return ["team", id, identity] as const;
 }
@@ -139,7 +142,7 @@ export function ScopeProvider({
   const account = `${current.id}:${current.role}`;
   const identity = `${account}:${current.access_revision}`;
   const teams = useQuery({
-    queryKey: ["teams", "selector", identity],
+    queryKey: teamSelectorKey(identity),
     queryFn: ({ signal }) => read<TeamPage>("/api/teams?limit=100", signal),
   });
   const onlyTeam =
@@ -231,6 +234,16 @@ export function ScopeProvider({
     "/operations",
     "/access",
   ].some((route) => pathname === route || pathname.startsWith(`${route}/`));
+  // Returning to the directory must not auto-select a stale sole membership.
+  useEffect(() => {
+    if (denied && routeTeamId !== null && current.role === "member") {
+      void client.resetQueries({ queryKey: teamSelectorKey(identity), exact: true });
+    }
+  }, [client, current.role, denied, identity, routeTeamId]);
+  const showDenied = denied && (routeTeamId !== null || !globalPage);
+  useLayoutEffect(() => {
+    if (showDenied) document.title = "Review Agent · Team access is unavailable";
+  }, [showDenied]);
   return (
     <ScopeContext
       value={{
@@ -273,13 +286,23 @@ export function ScopeProvider({
         path,
       }}
     >
-      {denied && (routeTeamId || !globalPage) ? (
+      {showDenied ? (
         <main>
-          <Center minHeight="100dvh" padding={6}>
-            <Empty title="Team access is unavailable">
-              This team is no longer available to your account.{" "}
-              <Link to="/teams">Choose an available team</Link>.
-            </Empty>
+          <Center minHeight="100dvh" padding={6} role="status">
+            <EmptyState
+              headingLevel={1}
+              title="Team access is unavailable"
+              description="Your account can no longer open this team."
+              actions={
+                <Button
+                  as={Link}
+                  href="/teams"
+                  label="Choose an available team"
+                  size="lg"
+                  variant="primary"
+                />
+              }
+            />
           </Center>
         </main>
       ) : teamId && !selected.data && !globalPage ? (

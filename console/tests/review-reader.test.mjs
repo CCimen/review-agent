@@ -28,6 +28,7 @@ let OperationsPage;
 let UsagePage;
 let TeamDocumentationSection;
 let RepositoryDocumentationSection;
+let Members;
 let RepositoryRequests;
 let RepositoryReviewRequestersSection;
 const account = (role = "owner", access_revision = 0) => ({
@@ -67,6 +68,7 @@ before(async () => {
   ({ UsagePage } = await server.ssrLoadModule("/src/usage.tsx"));
   ({ TeamDocumentationSection } = await server.ssrLoadModule("/src/documentation/TeamDocumentation.tsx"));
   ({ RepositoryDocumentationSection } = await server.ssrLoadModule("/src/documentation/RepositoryDocumentation.tsx"));
+  ({ Members } = await server.ssrLoadModule("/src/teams/Members.tsx"));
   ({ RepositoryRequests } = await server.ssrLoadModule("/src/teams/RepositoryRequests.tsx"));
   ({ RepositoryReviewRequestersSection } = await server.ssrLoadModule("/src/reviewRequesters.tsx"));
   const contract = JSON.parse(
@@ -581,6 +583,28 @@ test("access distinguishes GitHub scope from review activation and preserves dis
   assert.match(html, /Add repository/);
   assert.match(html, /value="default-standard"/);
   assert.match(html, /Check live GitHub status/);
+});
+
+test("a successful membership retry waits for the parent to render the confirmed access", () => {
+  const identity = "test-account:member:0";
+  const teamKey = ["team", "3", identity];
+  const team = { id: 3, name: "Platform", role: "maintainer" };
+  // Render the previous props against the fresh cache, before React updates the parent.
+  const renderRetry = (revision, role) => renderConsolePage(
+    createElement(Members, { team, maintain: true }),
+    [
+      [["me"], account("member", revision)],
+      [["teams", "selector", identity], { total: 1, items: [team] }],
+      [teamKey, { ...team, role }],
+      [["membership-access", ...teamKey], true],
+    ],
+    "/teams/3?tab=members", "member",
+  );
+  for (const html of [renderRetry(1, "maintainer"), renderRetry(0, "viewer")]) {
+    assert.match(html, /Checking team access/);
+    assert.equal(button(html, "Add or change a member"), "");
+  }
+  assert.ok(button(renderRetry(0, "maintainer"), "Add or change a member"));
 });
 
 test("teams follow requests to their outcome while the platform queue starts with pending work", () => {

@@ -9,7 +9,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type InputHTMLAttributes, useLayoutEffect, useRef, useState } from "react";
-import { type Team, type TeamMemberPage, isTemporaryFailure, read, write } from "../api";
+import { type Account, type Team, type TeamMemberPage, isTemporaryFailure, read, write } from "../api";
 import type { components } from "../api.generated";
 import { isAdmin, ScopedLink as Link, useScope } from "../scope";
 import { ConfirmAction } from "../shared/ConfirmAction";
@@ -195,7 +195,16 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       await refresh();
     },
   });
-  if (accessCheck.isFetching) return <Text role="status">Checking team access…</Text>;
+  // The access query can finish before the parent renders the refreshed roles.
+  // Never restore editing from that previous render, even for one frame.
+  const current = client.getQueryData<Account | null>(["me"]);
+  const refreshed = client.getQueryData<Team | null>(scope.teamKey);
+  const awaitingScope = maintain && accessCheck.data === true && (
+    current?.id !== scope.current.id || current.role !== scope.current.role ||
+    current.access_revision !== scope.current.access_revision || refreshed?.role !== team.role
+  );
+  if (accessCheck.isFetching || awaitingScope)
+    return <Text role="status">Checking team access…</Text>;
   if (accessCheck.isError || accessCheck.data === false) {
     return (
       <Banner

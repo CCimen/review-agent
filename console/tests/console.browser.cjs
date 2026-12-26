@@ -13,9 +13,9 @@ after(() => browser?.close());
 
 // Top-level tests run sequentially. Every case gets its own storage, clock and routes.
 for (const [name, verify, options] of [
-  ["activity comparison and focus", require("./activity.browser.cjs")],
   ["run controls", require("./run-controls.browser.cjs"), { locale: "en-US", timezoneId: "UTC" }],
   ["version and upgrades", require("./upgrades.browser.cjs")],
+  ["activity comparison and focus", require("./activity.browser.cjs")],
   ["pause preview and conflict recovery", require("./pause-connection.browser.cjs")],
   ["repository requests", require("./access.browser.cjs").requests],
   ["installation and repository access", require("./access.browser.cjs").activation],

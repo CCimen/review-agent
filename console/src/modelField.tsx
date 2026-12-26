@@ -141,7 +141,7 @@ export function ModelField({
   );
   // Keep the label and instructions stable while the user is typing.
   // Astryx links the warning below the control to the input.
-  const unavailable = state === "unavailable" || (state === "listed" && models.length === 0);
+  const showWarning = state === "unavailable" || (state === "listed" && models.length === 0);
   const pending = useMemo(pendingBootstrap, [provider]);
   useLayoutEffect(() => {
     if (isDisabled || state === "unavailable") pending.finish();
@@ -179,12 +179,14 @@ export function ModelField({
         isRequired={true}
         isDisabled={isDisabled}
         description="Type the exact name and press Enter or select Use. The provider checks access when a review runs."
-        status={unavailable ? {
+        status={showWarning ? {
           type: "warning",
-          message: "No suggestions for this provider.",
+          message: models.length > 0
+            ? "Suggestions may be outdated."
+            : "No suggestions for this provider.",
         } : undefined}
       />
-      {!unavailable && (
+      {!showWarning && (
         <VStack padding={2}>
           <Text type="supporting">
             {state === "loading"

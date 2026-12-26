@@ -534,11 +534,25 @@ exports.connection = async function verifyConnection({ page, touch }) {
   assert.equal(await page.getByRole("spinbutton").inputValue(), "6");
   assert(await btn("replacement").isVisible());
   assert.equal(writes.length, 0);
+  // Saving refreshes the same account. A failed refresh retains its old list.
+  const catalog = endpoint + "/models";
+  await page.route(catalog, route => route.fulfill({ status: 503, json: {} }));
   await click(submit);
   await page.getByText("Connection saved.").waitFor();
   assert.deepEqual(writes.splice(0), [
     { name: "Shared", allowed_routes, expected_revision: 3, max_concurrency: 6 },
   ]);
+
+  const editor = page.getByRole("main");
+  await editor.getByText("Suggestions may be outdated.").waitFor();
+  await click(btn("Add a model choice"));
+  const added = page.getByRole("group", { name: "Model 2", exact: true });
+  const model = added.getByRole("combobox", { name: /^Model\b/ });
+  if (touch) await model.tap();
+  else await model.focus();
+  await page.getByRole("option", { name: "replacement", exact: true }).waitFor();
+  await added.getByText("Suggestions may be outdated.").waitFor();
+  await page.unroute(catalog);
 
   // A successful runtime response may still require manual model names.
   admin.data[endpoint + "/runtime"] = { configured: false, accounts: [] };

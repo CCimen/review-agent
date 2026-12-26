@@ -5,7 +5,7 @@ import type {
   SearchableItem,
   SearchSource,
 } from "@astryxdesign/core/Typeahead";
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import type { components } from "./api.generated";
 
 type ProviderModel = components["schemas"]["ProviderModel"];
@@ -95,6 +95,23 @@ function modelOption(option: SearchableItem) {
   );
 }
 
+// Astryx asks once on focus. Replacing an empty catalog later does not
+// restart that request. Only an untouched, focused field should wait.
+function pendingBootstrap() {
+  let resolve: ((items: SearchableItem[]) => void) | undefined;
+  function finish(items: SearchableItem[] = []) {
+    resolve?.(items);
+    resolve = undefined;
+  }
+  return {
+    wait() {
+      finish();
+      return new Promise<SearchableItem[]>((done) => { resolve = done; });
+    },
+    finish,
+  };
+}
+
 /**
  * Choose a review model by exact name, suggesting the models Hermes lists.
  *
@@ -130,15 +147,28 @@ export function ModelField({
     ],
     [listed, provider],
   );
+  const pending = useMemo(pendingBootstrap, [provider]);
+  useLayoutEffect(() => {
+    if (isDisabled || state === "unavailable") pending.finish();
+    else if (state === "listed") pending.finish(modelSuggestions(models, ""));
+  }, [pending, state, models, isDisabled]);
   const source = useMemo<SearchSource>(
     () => ({
       search: (query) => modelSuggestions(models, query),
-      bootstrap: () => modelSuggestions(models, ""),
+      bootstrap: () =>
+        state === "loading" ? pending.wait() : modelSuggestions(models, ""),
+      cancel: pending.finish,
     }),
-    [models],
+    [models, pending, state],
   );
   return (
-    <VStack gap={2}>
+    <VStack
+      gap={2}
+      onBlurCapture={() => pending.finish()}
+      onKeyDownCapture={(event) => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) pending.finish();
+      }}
+    >
       <Typeahead
         key={provider}
         label={label}

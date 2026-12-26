@@ -656,14 +656,15 @@ exports.connection = async function verifyConnection({ page, touch }) {
 };
 
 // The first choice can become visible before the runtime check finishes.
-exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
+async function focusBeforeModelsArrive({ page, touch }) {
   const { btn, click, data, afterRender } = await asOwner(page, touch);
   const path = "/api/model-connections/1";
   const provider = "openai-codex";
   data[path] = { ...editableConnection(), allowed_routes: [], accounts: [{ provider, verified: false }] };
   data[path + "/runtime"].accounts = [{ provider, availability: "disconnected" }];
-  const runtime = Promise.withResolvers();
-  if (touch) await page.route(path + "/runtime", route => runtime.promise.then(() => route.fallback()));
+  const response = Promise.withResolvers();
+  await page.route(path + (touch ? "/runtime" : "/models"), route =>
+    response.promise.then(() => route.fallback()));
   const lookupCount = async () => (await page.requests()).filter(
     request => new URL(request.url()).pathname === path + "/models",
   ).length;
@@ -673,15 +674,34 @@ exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
   await afterRender();
   assert.equal(await lookupCount(), 0);
   await click(btn("Add a model choice"));
-  if (touch) {
-    await page.getByText("Loading the models Hermes lists for this account.").waitFor();
-    assert.equal(await lookupCount(), 0);
-    runtime.resolve();
-  }
-  await page.getByText(/^Suggestions are the models/).waitFor();
+  await page.getByText("Loading the models Hermes lists for this account.").waitFor();
+  if (touch) assert.equal(await lookupCount(), 0);
   const model = page.getByRole("combobox", { name: /^Model\b/ });
   if (touch) await model.tap();
   else await model.focus();
+  assert(await model.evaluate(el => el === document.activeElement));
+  return async () => {
+    response.resolve();
+    await page.getByText(/^Suggestions are the models/).waitFor();
+    await afterRender();
+    assert.equal(await lookupCount(), 1);
+  };
+}
+
+exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
+  const deliver = await focusBeforeModelsArrive({ page, touch });
+  await deliver();
   await page.getByRole("option", { name: /original/ }).waitFor();
-  assert.equal(await lookupCount(), 1);
+};
+
+exports.dismissedChoice = async function verifyDismissedChoice({ page, touch }) {
+  const deliver = await focusBeforeModelsArrive({ page, touch });
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  if (touch) await page.getByRole("heading", { name: "Allowed team choices" }).tap();
+  else await page.keyboard.press("Escape");
+  await deliver();
+  assert.equal(await model.getAttribute("aria-expanded"), "false");
+  if (touch) await model.tap();
+  else await page.keyboard.press("ArrowDown");
+  await page.getByRole("option", { name: /original/ }).waitFor();
 };

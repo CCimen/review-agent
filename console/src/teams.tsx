@@ -16,7 +16,6 @@ import {
 } from "@astryxdesign/core/Table";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import {
   useMutation,
@@ -24,7 +23,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { InputHTMLAttributes, ReactNode, RefObject } from "react";
+import type { InputHTMLAttributes, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type {
@@ -53,208 +52,14 @@ import {
   teamTab,
   useScope,
 } from "./scope";
+import { ConfirmAction } from "./shared/ConfirmAction";
+import { useTeamRefresh } from "./teams/useTeamRefresh";
 import { TeamModels } from "./teamModels";
 import { type DraftStatus, UnsavedChanges, useDraftStatus } from "./unsavedChanges";
 import { useTableLayout } from "./useTableLayout";
 import { Empty, Form, Freshness, time, useLiveSearch } from "./ui";
 
 type TeamRole = components["schemas"]["TeamRole"];
-
-function useTeamRefresh(resetKey?: readonly unknown[]) {
-  const client = useQueryClient();
-  return () => {
-    // Invalidation alone can reuse an initial read started before the write.
-    if (resetKey) void client.resetQueries({ queryKey: resetKey });
-    return Promise.all(
-      [
-        "access",
-        "teams",
-        "team",
-        "team-members",
-        "team-repositories",
-        "repository-requests",
-        "audit",
-        "me",
-        "repositories",
-        "overview",
-      ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-    );
-  };
-}
-
-export function ConfirmAction({
-  label,
-  path,
-  body,
-  description,
-  done,
-  resetKey,
-  method = "POST",
-  danger = false,
-  width,
-  variant = "secondary",
-  size,
-  children,
-  reasonLabel,
-  onOpenChange,
-  canConfirm = true,
-  conflict,
-  onError,
-  recovery = "Check the current status before trying again.",
-}: {
-  label: string;
-  path: string;
-  body?: Record<string, unknown>;
-  description: string;
-  done?: () => void;
-  resetKey?: readonly unknown[];
-  method?: "POST" | "PUT";
-  danger?: boolean;
-  /** Set when the trigger shares a column with another button, so the two
-   *  take the same width instead of each sizing to its own label. */
-  width?: string;
-  /** Quiet in a table row, where a filled button per row is louder than the
-   *  rows it acts on; the confirmation step keeps its own weight. */
-  variant?: "secondary" | "ghost";
-  size?: "sm" | "md" | "lg";
-  children?: ReactNode;
-  /** Ask for a written explanation and record it as the reason, for a
-   *  decision someone else reads, instead of the button label. */
-  reasonLabel?: string;
-  onOpenChange?: (open: boolean) => void;
-  canConfirm?: boolean;
-  conflict?: string;
-  onError?: (error: Error) => void;
-  recovery?: string;
-}) {
-  const refresh = useTeamRefresh(resetKey);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setVisible] = useState(false);
-  function setOpen(value: boolean) {
-    setVisible(value);
-    onOpenChange?.(value);
-  }
-  const [reason, setReason] = useState("");
-  const action = useMutation({
-    // Never replay a confirmation when a connection or session returns.
-    networkMode: "always",
-    retry: false,
-    onError: (error) => {
-      // A repository removal may have committed even if the reply was lost.
-      if (resetKey && isTemporaryFailure(error)) void refresh();
-      onError?.(error);
-    },
-    mutationFn: () =>
-      write(
-        path,
-        method,
-        { ...body, reason: reasonLabel ? reason.trim() : label },
-        AbortSignal.timeout(30_000),
-      ),
-    onSuccess: () => {
-      setOpen(false);
-      const refreshing = refresh();
-      done?.();
-      return refreshing;
-    },
-  });
-  const denied =
-    action.error instanceof APIError &&
-    [401, 403, 404].includes(action.error.status);
-  const temporary = action.isError && isTemporaryFailure(action.error);
-  const failure = action.error instanceof APIError ? action.error.writeFailure : undefined;
-  const disabled =
-    action.isPending ||
-    !canConfirm ||
-    !!conflict ||
-    denied ||
-    temporary ||
-    (!!reasonLabel && !reason.trim());
-  const actionSize = size === "lg" ? "lg" : "md";
-  return (
-    <VStack gap={3}>
-      {/* Without a width the stack would stretch the trigger to the whole
-          cell, so it is wrapped to size to its label instead. */}
-      <HStack gap={3} wrap="wrap" align="center">
-        <Button
-          ref={trigger}
-          label={label}
-          variant={variant}
-          size={size}
-          type="button"
-          width={width}
-          aria-expanded={open}
-          isDisabled={action.isPending}
-          onClick={() => {
-            setOpen(!open);
-            action.reset();
-          }}
-        />
-      </HStack>
-      {open ? (
-        <Form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!disabled) action.mutate();
-          }}
-        >
-          <Text as="p">{description}</Text>
-          {!denied && children}
-          {reasonLabel ? (
-            <TextArea
-              label={reasonLabel}
-              isRequired={true}
-              maxLength={500}
-              rows={3}
-              value={reason}
-              onChange={(value) => setReason(value.slice(0, 500))}
-            />
-          ) : null}
-
-          {temporary ? (
-            <Banner
-              status="warning"
-              title={failure?.detail ?? "Could not confirm the action."}
-              description={failure?.notStarted
-                ? "This attempt did not start. An earlier attempt may still complete. Check the current status before retrying."
-                : `It may still complete. ${recovery}`}
-            />
-          ) : conflict && !denied && !action.isPending ? (
-            <Banner
-              status="warning"
-              title={conflict}
-              description="Cancel this confirmation to see which actions are available now."
-            />
-          ) : action.isError ? (
-            <Text as="p" role="alert">
-              {action.error.message}
-            </Text>
-          ) : null}
-          <HStack gap={3} wrap="wrap" vAlign="center">
-            <Button
-              size={actionSize}
-              label={action.isPending ? "Saving…" : label}
-              variant={danger ? "destructive" : "primary"}
-              type="submit"
-              isDisabled={disabled}
-            />
-            <Button
-              size={actionSize}
-              label={temporary ? "Close" : "Cancel"}
-              variant="secondary"
-              type="button"
-              isDisabled={action.isPending}
-              onClick={() => {
-                setOpen(false);
-                trigger.current?.focus();
-              }}
-            />
-          </HStack>
-        </Form>
-      ) : null}
-    </VStack>
-  );
-}
 
 // TeamUpdate strips Unicode White_Space, which differs from JS trim().
 function teamValue(value: string) {
@@ -927,9 +732,12 @@ function Members({ team, maintain }: { team: Team; maintain: boolean }) {
         label="Remove member"
         path={`/api/teams/${team.id}/members/${member.user_id}/remove`}
         description={`Remove ${member.email} from ${team.name}. Their access through other teams is retained.`}
-        done={() => setDraft(latest =>
-          latest.selected?.user_id === member.user_id ? emptyMembership : latest
-        )}
+        onConfirmed={() => {
+          setDraft(latest =>
+            latest.selected?.user_id === member.user_id ? emptyMembership : latest
+          );
+          return refresh();
+        }}
         danger
       />
     );
@@ -1229,6 +1037,7 @@ function TeamRepositories({
     );
   }
   function actions(repo: TeamRepository) {
+    const refreshOwnership = () => refresh(["ownership-documentation", repo.repository_id]);
     return (
       <VStack gap={1} hAlign="start">
         {moving?.repository_id === repo.repository_id ? (
@@ -1253,7 +1062,11 @@ function TeamRepositories({
           label="Remove repository"
           canConfirm={!pending.has(repo.repository_id)}
           path={`/api/teams/${team.id}/repositories/${repo.repository_id}/remove`}
-          resetKey={["ownership-documentation", repo.repository_id]}
+          onConfirmed={refreshOwnership}
+          onError={(error) => {
+            // Removal may have committed even if the response was lost.
+            if (isTemporaryFailure(error)) void refreshOwnership();
+          }}
           description={`Disable reviews for ${repo.repository} and remove its team ownership. Stored review history is retained for platform administrators.`}
           danger
           variant="ghost"
@@ -1530,6 +1343,7 @@ export function RepositoryRequests({
   maintain?: boolean;
 }) {
   const scope = useScope();
+  const refresh = useTeamRefresh();
   // A team follows its requests to their outcome; the platform queue starts
   // with what still needs a decision.
   const [status, setStatus] = useState(team ? "" : "pending");
@@ -1635,6 +1449,7 @@ export function RepositoryRequests({
                   {admin ? (
                     <>
                       <ConfirmAction
+                        onConfirmed={refresh}
                         label="Approve repository"
                         path={`/api/repository-requests/${request.id}/approve`}
                         description={`Verify the current GitHub App grant, assign ${request.repository_name} to ${request.team_name}, and enable reviews with the deployment's default profile.`}
@@ -1650,6 +1465,7 @@ export function RepositoryRequests({
                         <ApprovalDocumentationSummary teamId={request.team_id} />
                       </ConfirmAction>
                       <ConfirmAction
+                        onConfirmed={refresh}
                         label="Reject request"
                         path={`/api/repository-requests/${request.id}/reject`}
                         description={`${request.team_name} sees this explanation on the request.`}
@@ -1659,6 +1475,7 @@ export function RepositoryRequests({
                   ) : null}
                   {maintain || admin ? (
                     <ConfirmAction
+                      onConfirmed={refresh}
                       label="Withdraw request"
                       path={`/api/repository-requests/${request.id}/withdraw`}
                       description="Close this pending request. A new request can be submitted later."

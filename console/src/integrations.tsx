@@ -25,7 +25,7 @@ import type { TeamPage } from "./api";
 import { read, write } from "./api";
 import type { components } from "./api.generated";
 import { useScope } from "./scope";
-import { ConfirmAction } from "./teams";
+import { ConfirmAction } from "./shared/ConfirmAction";
 import { Copy, Empty, Form, Freshness, Prose, dateTimeValue, time } from "./ui";
 
 type Integration = components["schemas"]["Integration"];
@@ -249,7 +249,7 @@ function IntegrationRow({
   refresh,
 }: {
   integration: Integration;
-  refresh: () => void;
+  refresh: () => Promise<unknown>;
 }) {
   return (
     <TableRow>
@@ -282,7 +282,7 @@ function IntegrationRow({
             path={`/api/integrations/${integration.id}/revoke`}
             description="Subsequent reads will fail. Requests already in progress may finish."
             danger
-            done={refresh}
+            onConfirmed={refresh}
           />
         )}
       </TableCell>
@@ -306,7 +306,11 @@ export function IntegrationsPage() {
   });
   const nextAfterId = query.data?.next_after_id;
   function refresh() {
-    void client.invalidateQueries({ queryKey: ["integrations"] });
+    return Promise.all([
+      client.invalidateQueries({ queryKey: ["integrations"] }),
+      client.invalidateQueries({ queryKey: ["audit"] }),
+      client.invalidateQueries({ queryKey: ["me"] }),
+    ]);
   }
   useEffect(() => {
     document.title = "Review Agent · Integrations";
@@ -365,7 +369,7 @@ export function IntegrationsPage() {
             setIssued(result);
             setCreating(false);
             setAfterId(0);
-            refresh();
+            void refresh();
           }}
         />
       )}

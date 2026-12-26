@@ -44,7 +44,7 @@ import {
 } from "./modelField";
 import { ConnectionQuota } from "./modelQuota";
 import { routeIdKey, ScopedLink as Link, useScope } from "./scope";
-import { ConfirmAction } from "./teams";
+import { ConfirmAction } from "./shared/ConfirmAction";
 import { Copy, Empty, Form, Freshness, time } from "./ui";
 import { UnsavedChanges } from "./unsavedChanges";
 
@@ -909,10 +909,10 @@ function ConnectionLogin({
 
 function PauseConnection({
   connection,
-  done,
+  onConfirmed,
 }: {
   connection: Connection;
-  done: () => void;
+  onConfirmed: () => Promise<unknown>;
 }) {
   const scope = useScope();
   const base = `/api/model-connections/${connection.id}`;
@@ -970,7 +970,7 @@ function PauseConnection({
         preview.reset();
         recheck(error);
       }}
-      done={done}
+      onConfirmed={onConfirmed}
     >
       {scope.teamId && connection.team_id === null && (
         <Banner
@@ -1063,9 +1063,11 @@ function ConnectionContent({ connection }: { connection: Connection }) {
   });
   const body = { expected_revision: connection.revision };
   const base = `/api/model-connections/${connection.id}`;
-  const done = () => {
-    void refresh();
-  };
+  const client = useQueryClient();
+  const onConfirmed = () => Promise.all([
+    refresh(),
+    client.invalidateQueries({ queryKey: ["me"] }),
+  ]);
   return (
     <>
       <HStack gap={3} wrap="wrap" vAlign="center" hAlign="between">
@@ -1155,7 +1157,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
                 <PauseConnection
                   key={connection.revision}
                   connection={connection}
-                  done={done}
+                  onConfirmed={onConfirmed}
                 />
               ) : connection.state === "disabled" ? (
                 <ConfirmAction
@@ -1164,7 +1166,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
                   path={scope.path(`${base}/enabled`)}
                   body={{ ...body, enabled: true }}
                   description="Verify the recorded account and allow queued reviews to run."
-                  done={done}
+                  onConfirmed={onConfirmed}
                 />
               ) : null}
               {connection.state === "disabled" &&
@@ -1175,7 +1177,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
                   path={scope.path(`${base}/reconcile`)}
                   body={body}
                   description="Record an account connected or removed by the operator in this runtime. Queued and running reviews must be cleared first. The connection stays paused."
-                  done={done}
+                  onConfirmed={onConfirmed}
                 />
               ) : null}
             </HStack>
@@ -1280,7 +1282,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
               path={scope.path(`${base}/reconcile`)}
               body={{ ...body, runtime_restarted: true }}
               description="I confirm all old runtime, login, and provider-control processes for this connection have stopped. The connection stays paused after recovery."
-              done={done}
+              onConfirmed={onConfirmed}
             />
           </VStack>
         </Collapsible>
@@ -1322,7 +1324,7 @@ function ConnectionContent({ connection }: { connection: Connection }) {
               body={body}
               description="Assign its teams elsewhere and clear queued or running reviews first. Review and audit history remain available."
               danger
-              done={done}
+              onConfirmed={onConfirmed}
             />
           </VStack>
         </Collapsible>

@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 from typing import Any, cast
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 from uuid import uuid4
 
 import psycopg
@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from review_agent.domain.review import ReviewRunId
 from review_agent.github import webhook as github_webhook
 from review_agent.review import (
     contract as review_contract,
@@ -56,10 +57,12 @@ from review_agent.settings import PostgresDatabaseUrl
 from review_agent.github.client import (
     GitHubReadClient,
     GitHubReadError,
+    GitHubReadErrorKind,
 )
 
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
+FEEDBACK_COMMAND = "/review false-positive F2 because Existing validation covers it."
 
 
 class _Tokens:
@@ -148,7 +151,7 @@ class _GitHub(GitHubReadClient):
         permission_login: str = "ccimen",
         permission: str = "write",
         head_repository_id: int | None = 9001,
-        before_pull: object | None = None,
+        before_pull: Callable[[], None] | None = None,
         request_error: GitHubReadError | None = None,
     ) -> None:
         super().__init__("unused")
@@ -177,7 +180,7 @@ class _GitHub(GitHubReadClient):
                     "login": self.permission_login,
                 },
             }
-        if callable(self.before_pull):
+        if self.before_pull is not None:
             self.before_pull()
         head_repository = (
             None
@@ -197,41 +200,9 @@ class _GitHub(GitHubReadClient):
         }
 
 
-class _RejectedGateway:
-    def authorize_review_delivery(self, **_values: object) -> object:
-        raise GitHubGatewayRejected("delivery_lease_lost")
-
-
-class _ProtocolFailureGateway:
-    def authorize_review_delivery(self, **_values: object) -> object:
-        raise GitHubGatewayProtocolError("invalid response")
-
-
-class _FeedbackAuthorizationProtocolFailureGateway:
-    def authorize_feedback_delivery(self, **_values: object) -> object:
-        raise GitHubGatewayProtocolError("invalid response")
-
-
-class _AcknowledgementFailureGateway:
-    def __init__(self, delegate: ReviewGitHubGateway) -> None:
-        self._delegate = delegate
-
-    def authorize_review_delivery(self, **values: object) -> object:
-        return self._delegate.authorize_review_delivery(**values)
-
-    def acknowledge_review(self, **_values: object) -> bool:
-        raise GitHubGatewayRetryable("github_unreachable")
-
-
-class _FeedbackAcknowledgementProtocolFailureGateway:
-    def __init__(self, delegate: ReviewGitHubGateway) -> None:
-        self._delegate = delegate
-
-    def authorize_feedback_delivery(self, **values: object) -> object:
-        return self._delegate.authorize_feedback_delivery(**values)
-
-    def acknowledge_feedback(self, **_values: object) -> bool:
-        raise GitHubGatewayProtocolError("invalid response")
+def admitted_run_id(result: app_processor.ProcessingResult | None) -> ReviewRunId:
+    assert result is not None and result.run_id is not None, result
+    return ReviewRunId(result.run_id)
 
 
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
@@ -264,10 +235,8 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
     def processor(
         self,
         github: _GitHub | None = None,
-        gateway: object | None = None,
+        gateway: Mock | None = None,
         *,
-        acknowledgement_failure: bool = False,
-        feedback_acknowledgement_protocol_failure: bool = False,
         capacity_retry_delay: timedelta = timedelta(0),
     ) -> app_processor.WebhookDeliveryProcessor:
         client = github or _GitHub()
@@ -280,19 +249,9 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 GitHubIssueCommentGateway, self.feedback_github
             ),
         )
-        selected_gateway: object = gateway if gateway is not None else gateway_service
-        if acknowledgement_failure:
-            selected_gateway = _AcknowledgementFailureGateway(gateway_service)
-        if feedback_acknowledgement_protocol_failure:
-            selected_gateway = _FeedbackAcknowledgementProtocolFailureGateway(
-                gateway_service
-            )
         return app_processor.WebhookDeliveryProcessor(
             postgres=self.runtime,
-            gateway=cast(
-                ReviewGitHubGatewayClient,
-                selected_gateway,
-            ),
+            gateway=cast(ReviewGitHubGatewayClient, gateway if gateway is not None else gateway_service),
             config=app_processor.WebhookDeliveryConfig(
                 profile="default-standard",
                 policy_revision="policy-v1",
@@ -360,7 +319,9 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         return payload
 
     @staticmethod
-    def review_payload() -> dict[str, object]:
+    def review_payload(
+        body: str = "/review", *, comment_id: int = 6001, pr_number: int = 42,
+    ) -> dict[str, object]:
         return {
             "action": "created",
             "installation": {
@@ -368,10 +329,10 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 "repository_selection": "selected",
             },
             "repository": {"id": 9001, "full_name": "CCimen/review-agent"},
-            "issue": {"number": 42, "pull_request": {"url": "pr"}},
+            "issue": {"number": pr_number, "pull_request": {"url": "pr"}},
             "comment": {
-                "id": 6001,
-                "body": "/review",
+                "id": comment_id,
+                "body": body,
                 "author_association": "MEMBER",
             },
             "sender": {"id": 5001, "login": "ccimen", "type": "User"},
@@ -405,10 +366,17 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             deployment_settings.save(connection, settings=DeploymentSettings(model="test-review-model", documentation_review_enabled=True),
                 expected_revision=0, actor="operator:test", reason="Enable documentation for the fixture")
 
-    def documentation_event(self, action: str = "synchronize") -> dict[str, object]:
-        return {"action": action, "installation": {"id": 7001},
+    @staticmethod
+    def documentation_event(
+        action: str = "synchronize", *, pr_number: int = 42,
+    ) -> dict[str, object]:
+        return {
+            "action": action,
+            "installation": {"id": 7001},
             "repository": {"id": 9001, "full_name": "CCimen/review-agent"},
-            "pull_request": {"number": 42}, "sender": {"id": 5001, "login": "ccimen"}}
+            "pull_request": {"number": pr_number},
+            "sender": {"id": 5001, "login": "ccimen"},
+        }
 
     def settle_documentation(self, delivery_id: int) -> None:
         with self.runtime.transaction() as connection:
@@ -432,10 +400,11 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             older = webhook_deliveries.get_delivery(connection, first)
             self.assertEqual(older.failure_code, "documentation_coalesced")
             self.assertIsNotNone(older.normalized_payload)
-            scope = postgres_review_runs.get_run_scope(connection, result.run_id)
+            scope = postgres_review_runs.get_run_scope(connection, ReviewRunId(result.run_id))
             self.assertEqual(scope.run.purpose.value, "documentation")
             self.assertEqual(scope.head_sha, github.head_sha)
             receipt = connection.execute("SELECT trigger_kind, policy_json FROM review_agent.documentation_admissions WHERE review_run_id = %s", (result.run_id,)).fetchone()
+            assert receipt is not None
             self.assertEqual(receipt[0], "automatic")
             self.assertEqual(receipt[1]["effective_mode"], "automatic")
 
@@ -446,50 +415,48 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         github = _GitHub()
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             original = self.processor(github).process_next(lease_owner="automatic")
-            payload = self.review_payload()
-            payload["comment"]["body"] = "/review docs"
-            manual = self.register("issue_comment", payload)
+            manual = self.register("issue_comment", self.review_payload("/review docs"))
             github.draft = True
             explicit = self.processor(github).process_next(lease_owner="manual-draft")
-            assert explicit is not None and original is not None
-            self.assertEqual(explicit.run_id, original.run_id)
-            cast(dict[str, object], payload["comment"])["id"] = 6002
-            self.register("issue_comment", payload)
+            original_id = admitted_run_id(original)
+            self.assertEqual(admitted_run_id(explicit), original_id)
+            self.register("issue_comment", self.review_payload("/review docs", comment_id=6002))
             another = self.processor(github).process_next(lease_owner="manual-again")
-            assert another is not None
-            self.assertEqual(another.run_id, original.run_id)
+            self.assertEqual(admitted_run_id(another), original_id)
             self.assertEqual(self.feedback_github.reactions, [("CCimen/review-agent", 6001, "eyes")])
             self.register("pull_request", self.documentation_event("converted_to_draft"))
             control = self.processor(github).process_next(lease_owner="draft-control")
+            assert control is not None
             self.assertEqual(control.reason, "documentation_pull_ineligible")
         with self.runtime.transaction() as connection:
-            run = postgres_review_runs.get_run(connection, original.run_id)
+            run = postgres_review_runs.get_run(connection, original_id)
             self.assertEqual(run.status.value, "running")
             receipt = connection.execute("SELECT delivery_id, promoted_delivery_id FROM review_agent.documentation_admissions WHERE review_run_id = %s", (run.id,)).fetchone()
             self.assertEqual(receipt, (automatic, manual))
             job = connection.execute("SELECT priority FROM review_agent.review_jobs WHERE review_run_id = %s", (run.id,)).fetchone()
-            self.assertEqual(job[0], 0)
+            self.assertEqual(job, (0,))
             from review_agent.postgres import retention
             pruned = retention.prune_receipts(connection, target="terminal_webhook_deliveries",
                 before=datetime.now(timezone.utc) + timedelta(seconds=1), limit=100, apply=True)
             self.assertGreater(pruned.deleted, 0)
             retained = connection.execute("SELECT trigger_json, promotion_json FROM review_agent.documentation_admissions WHERE review_run_id = %s", (run.id,)).fetchone()
+            assert retained is not None
             self.assertEqual(retained[0]["event"], "pull_request")
             self.assertEqual(retained[1]["comment_id"], 6001)
         github.head_sha = "c" * 40
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             for comment_id in (6001, 6002):
-                cast(dict[str, object], payload["comment"])["id"] = comment_id
-                self.register("issue_comment", payload)
+                self.register("issue_comment", self.review_payload("/review docs", comment_id=comment_id))
                 replay = self.processor(github).process_next(lease_owner="replay")
                 self.assertEqual(replay.reason if replay else None, "review_request_conflict")
         self.assertEqual(self.feedback_github.reactions, [("CCimen/review-agent", 6001, "eyes")])
         github.state = "closed"
         self.register("pull_request", self.documentation_event("closed"))
         closed = self.processor(github).process_next(lease_owner="closed-control")
+        assert closed is not None
         self.assertEqual(closed.reason, "documentation_pull_ineligible")
         with self.runtime.transaction() as connection:
-            self.assertEqual(postgres_review_runs.get_run(connection, original.run_id).failure_code, "documentation_ineligible")
+            self.assertEqual(postgres_review_runs.get_run(connection, original_id).failure_code, "documentation_ineligible")
 
     def test_unpromoted_documentation_run_has_no_review_acknowledgement(self) -> None:
         self.enable_documentation()
@@ -519,10 +486,14 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         github = _GitHub(before_pull=next_update)
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             result = self.processor(github).process_next(lease_owner="older-leased")
+        assert result is not None
         self.assertEqual(result.reason, "documentation_coalesced")
         with self.runtime.transaction() as connection:
-            self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 0)
-            self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.github_webhook_deliveries WHERE status = 'received'").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone(), (0,))
+            received = connection.execute(
+                "SELECT count(*) FROM review_agent.github_webhook_deliveries WHERE status = 'received'"
+            ).fetchone()
+            self.assertEqual(received, (1,))
 
     def test_close_cancels_documentation_while_superseded_update_is_still_reading(self) -> None:
         self.enable_documentation()
@@ -539,21 +510,22 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             self.settle_documentation(self.register("pull_request", self.documentation_event()))
             active = self.processor().process_next(lease_owner="original")
-            assert active is not None and active.run_id is not None and active.job_id is not None
+            assert active is not None and active.job_id is not None
+            active_id = admitted_run_id(active)
             self.settle_documentation(self.register("pull_request", self.documentation_event()))
             github = _GitHub(before_pull=close_during_update)
             github.head_sha = "c" * 40
             late = self.processor(github).process_next(lease_owner="update")
         self.assertEqual(late.reason if late else None, "documentation_coalesced")
         with self.runtime.transaction() as connection:
-            run = postgres_review_runs.get_run(connection, active.run_id)
+            run = postgres_review_runs.get_run(connection, active_id)
             self.assertEqual(run.failure_code, "documentation_ineligible")
-            target = postgres_review_runs.failure_status_target(connection, active.run_id)
+            target = postgres_review_runs.failure_status_target(connection, active_id)
             self.assertEqual(target.delivery_status, "suppressed")
             self.assertEqual(target.delivery_attempt_count, 0)
             self.assertEqual(jobs.get_job(connection, active.job_id).status, jobs.ReviewJobStatus.FAILED)
             self.assertEqual(
-                connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 1
+                connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone(), (1,)
             )
 
     def test_stale_close_cannot_cancel_active_documentation(self) -> None:
@@ -561,7 +533,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.settle_documentation(self.register("pull_request", self.documentation_event()))
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             active = self.processor().process_next(lease_owner="original")
-        assert active is not None and active.run_id is not None
+        active_id = admitted_run_id(active)
         github = _GitHub()
         github.state = "closed"
         authorize = ReviewGitHubGateway.authorize_review_delivery
@@ -587,10 +559,10 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 result = self.processor(github).process_next(lease_owner="late-close")
                 self.assertEqual(result.reason if result else None, reason)
                 with self.runtime.transaction() as connection:
-                    run = postgres_review_runs.get_run(connection, active.run_id)
+                    run = postgres_review_runs.get_run(connection, active_id)
                 self.assertEqual(run.status, "running")
 
-    def publish_documentation(self) -> tuple[int, int]:
+    def publish_documentation(self) -> tuple[ReviewRunId, int]:
         from review_agent.domain.documentation_review import DocumentationOutcome
         from review_agent.postgres import documentation_reviews
         from review_agent.publication.publish import (
@@ -599,24 +571,41 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         )
         from tests.test_postgres_documentation_reviews import scope
         from tests.test_postgres_publications import FakePostgresPublicationGitHub
-        payload = self.review_payload()
-        payload["comment"]["body"] = "/review docs"
-        self.register("issue_comment", payload)
+
+        self.register("issue_comment", self.review_payload("/review docs"))
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             request = self.processor().process_next(lease_owner="manual-docs")
-        assert request is not None and request.run_id is not None
+        run_id = admitted_run_id(request)
         with self.runtime.transaction() as connection:
-            job = jobs.claim_next_job(connection, lease_owner="docs-execution", lease_duration=timedelta(minutes=5), priority_aging_interval=timedelta(minutes=15))
+            job = jobs.claim_next_job(
+                connection, lease_owner="docs-execution", lease_duration=timedelta(minutes=5),
+                priority_aging_interval=timedelta(minutes=15),
+            )
             assert job is not None
-            documentation_reviews.initialize(connection, run_id=request.run_id, comparison_sha="c" * 40)
-            documentation_reviews.freeze_scope(connection, run_id=request.run_id, scope=replace(scope(), areas=(), documents=(), changed_files=()))
-            documentation_reviews.finalize(connection, run_id=request.run_id, outcome=DocumentationOutcome.NOT_NEEDED, semantic_inference_used=False, coverage_complete=True)
-        prepared = prepare_documentation_publication(self.runtime, run_id=request.run_id, max_comment_bytes=60_000, review_job_id=job.id, review_lease_generation=job.lease_generation)
-        published = publish_publication(self.runtime, publication_id=prepared.publication_id, github=FakePostgresPublicationGitHub(self.runtime), max_comment_bytes=60_000)
+            documentation_reviews.initialize(connection, run_id=run_id, comparison_sha="c" * 40)
+            documentation_reviews.freeze_scope(
+                connection, run_id=run_id, scope=replace(scope(), areas=(), documents=(), changed_files=()),
+            )
+            documentation_reviews.finalize(
+                connection, run_id=run_id, outcome=DocumentationOutcome.NOT_NEEDED,
+                semantic_inference_used=False, coverage_complete=True,
+            )
+        prepared = prepare_documentation_publication(
+            self.runtime, run_id=run_id, max_comment_bytes=60_000,
+            review_job_id=job.id, review_lease_generation=job.lease_generation,
+        )
+        published = publish_publication(
+            self.runtime, publication_id=prepared.publication_id,
+            github=FakePostgresPublicationGitHub(self.runtime), max_comment_bytes=60_000,
+        )
         self.assertEqual(published.status, "posted")
         with self.runtime.transaction() as connection:
-            check_id = connection.execute("SELECT external_id FROM review_agent.publication_parts WHERE publication_id = %s AND part_type = 'check_run'", (prepared.publication_id,)).fetchone()[0]
-        return request.run_id, check_id
+            ((check_id,),) = connection.execute(
+                "SELECT external_id FROM review_agent.publication_parts "
+                "WHERE publication_id = %s AND part_type = 'check_run'",
+                (prepared.publication_id,),
+            ).fetchall()
+        return run_id, check_id
 
     def test_automatic_reuses_only_current_completed_subject_and_new_base_reassesses(self) -> None:
         self.enable_documentation()
@@ -626,14 +615,15 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             unchanged = self.register("pull_request", self.documentation_event())
             self.settle_documentation(unchanged)
             reused = self.processor(github).process_next(lease_owner="unchanged")
-            self.assertEqual(reused.run_id, completed_run)
+            self.assertEqual(admitted_run_id(reused), completed_run)
             github.base_sha = "d" * 40
             retargeted = self.register("pull_request", self.documentation_event("reopened"))
             self.settle_documentation(retargeted)
             newer = self.processor(github).process_next(lease_owner="new-base")
-            self.assertNotEqual(newer.run_id, completed_run)
+            new_run_id = admitted_run_id(newer)
+            self.assertNotEqual(new_run_id, completed_run)
         with self.runtime.transaction() as connection:
-            scope = postgres_review_runs.get_run_scope(connection, newer.run_id)
+            scope = postgres_review_runs.get_run_scope(connection, new_run_id)
             self.assertEqual(scope.base_sha, github.base_sha)
             self.assertEqual(scope.head_sha, github.head_sha)
 
@@ -653,25 +643,28 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             original = postgres_review_runs.start_run(
                 connection, pull_request_id=pull, review_subject_id=subject, request_key=legacy.request_key,
             ).run
-        payload = self.review_payload()
-        payload["comment"]["body"] = "/review docs"
-        self.register("issue_comment", payload)
-        payload["comment"].update(id=6002, body="/review")
-        self.register("issue_comment", payload)
+        self.register("issue_comment", self.review_payload("/review docs"))
+        self.register("issue_comment", self.review_payload(comment_id=6002))
         processor = self.processor()
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             conflict = processor.process_next(lease_owner="replay")
+            assert conflict is not None
             self.assertEqual((conflict.status, conflict.reason), ("rejected", "review_request_conflict"))
-            self.assertEqual(processor.process_next(lease_owner="replay").status, "accepted")
+            accepted = processor.process_next(lease_owner="replay")
+            assert accepted is not None
+            self.assertEqual(accepted.status, "accepted")
         with self.runtime.transaction() as connection:
             self.assertEqual(postgres_review_runs.get_run(connection, original.id).status, "running")
 
     @staticmethod
-    def check_payload(check_id: int) -> dict[str, object]:
-        return {"action": "rerequested", "installation": {"id": 7001},
+    def check_payload(check_id: int, *, app_id: int = 17) -> dict[str, object]:
+        return {
+            "action": "rerequested",
+            "installation": {"id": 7001},
             "repository": {"id": 9001, "full_name": "CCimen/review-agent"},
             "sender": {"id": 5001, "login": "ccimen"},
-            "check_run": {"id": check_id, "app": {"id": 17}, "pull_requests": [{"number": 999}]}}
+            "check_run": {"id": check_id, "app": {"id": app_id}, "pull_requests": [{"number": 999}]},
+        }
 
     def test_stalled_owned_check_only_blocks_its_own_documentation_target(self) -> None:
         self.enable_documentation("manual")
@@ -681,20 +674,17 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             stalled = webhook_deliveries.claim_next_delivery(
                 connection, lease_owner="stalled", lease_duration=timedelta(minutes=5),
             )
-        payload = self.review_payload()
-        payload["comment"].update(body="/review docs", id=6002)
-        self.register("issue_comment", payload)
-        payload["issue"]["number"] = 43
-        payload["comment"]["id"] = 6003
-        other = self.register("issue_comment", payload)
+        self.register("issue_comment", self.review_payload("/review docs", comment_id=6002))
+        other = self.register("issue_comment", self.review_payload("/review docs", comment_id=6003, pr_number=43))
         github = _GitHub()
         github.number = 43
         processor = self.processor(github)
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             admitted = processor.process_next(lease_owner="another")
-            self.assertIsNotNone(admitted)
+            assert admitted is not None
             self.assertEqual((admitted.delivery_id, admitted.status), (other, "accepted"))
             self.assertIsNone(processor.process_next(lease_owner="another"))
+        assert stalled is not None
         self.assertEqual(stalled.pr_number, 42)
 
     def test_check_rerun_uses_stored_app_owned_pr_and_reauthorizes_requester(self) -> None:
@@ -705,6 +695,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
             self.register("check_run", payload)
             rerun = self.processor(github).process_next(lease_owner="check-rerun")
+            assert rerun is not None and rerun.run_id is not None
             self.assertEqual(rerun.status, "accepted")
             self.assertNotEqual(rerun.run_id, completed_run)
             self.assertIn("/repos/CCimen/review-agent/pulls/42", github.endpoints)
@@ -712,10 +703,11 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             github.permission = "read"
             self.register("check_run", payload)
             denied = self.processor(github).process_next(lease_owner="unauthorized-rerun")
+            assert denied is not None
             self.assertEqual(denied.reason, "sender_not_authorized")
-            payload["check_run"]["app"]["id"] = 18
-            self.register("check_run", payload)
+            self.register("check_run", self.check_payload(check_id, app_id=18))
             unowned = self.processor(github).process_next(lease_owner="other-app")
+            assert unowned is not None
             self.assertEqual(unowned.reason, "check_run_not_owned")
 
     def test_manual_mode_retires_queued_automatic_and_off_preserves_only_code(self) -> None:
@@ -724,25 +716,23 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.enable_documentation()
         github = _GitHub()
         with patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract):
-            automatic_runs = []
+            automatic_runs: list[ReviewRunId] = []
             for number in (42, 43):
-                payload = self.documentation_event()
-                payload["pull_request"]["number"] = number
-                event = self.register("pull_request", payload)
+                event = self.register("pull_request", self.documentation_event(pr_number=number))
                 self.settle_documentation(event)
                 github.number = number
-                automatic_runs.append(self.processor(github).process_next(lease_owner=f"auto-{number}").run_id)
+                admitted = self.processor(github).process_next(lease_owner=f"auto-{number}")
+                automatic_runs.append(admitted_run_id(admitted))
             with self.runtime.transaction() as connection:
                 leased = jobs.claim_next_job(connection, lease_owner="already-running", lease_duration=timedelta(minutes=5), priority_aging_interval=timedelta(minutes=15))
+                assert leased is not None
                 self.assertEqual(leased.review_run_id, automatic_runs[0])
-            explicit_runs = []
+            explicit_runs: list[ReviewRunId] = []
             for comment_id, body in ((6002, "/review docs"), (6003, "/review")):
-                payload = self.review_payload()
-                payload["comment"].update(id=comment_id, body=body)
-                payload["issue"]["number"] = 44
                 github.number = 44
-                self.register("issue_comment", payload)
-                explicit_runs.append(self.processor(github).process_next(lease_owner=f"explicit-{comment_id}").run_id)
+                self.register("issue_comment", self.review_payload(body, comment_id=comment_id, pr_number=44))
+                admitted = self.processor(github).process_next(lease_owner=f"explicit-{comment_id}")
+                explicit_runs.append(admitted_run_id(admitted))
         pending = self.register("pull_request", self.documentation_event())
         with self.runtime.transaction() as connection:
             connection.execute("UPDATE review_agent.repositories SET documentation_mode = 'manual'")
@@ -752,6 +742,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertTrue(all(postgres_review_runs.get_run(connection, run).status.value == "running" for run in explicit_runs))
             self.assertEqual(webhook_deliveries.get_delivery(connection, pending).status.value, "ignored")
             revision = deployment_settings.latest(connection)
+            assert revision is not None
             deployment_settings.save(connection, settings=DeploymentSettings(model="test-review-model", documentation_review_enabled=False),
                 expected_revision=revision.id, actor="operator:test", reason="Stop documentation")
             self.assertEqual(postgres_review_runs.get_run(connection, automatic_runs[0]).failure_code, "documentation_disabled")
@@ -786,19 +777,19 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 elif index == 3:
                     connection.execute("UPDATE review_agent.github_app_installations SET checks_permission = 'write'")
                     connection.execute("UPDATE review_agent.repositories SET documentation_mode = 'off'")
-            payload = self.review_payload()
-            payload["comment"].update(id=6100 + index, body="/review docs")
-            self.register("issue_comment", payload)
+            self.register("issue_comment", self.review_payload("/review docs", comment_id=6100 + index))
             result = self.processor(github).process_next(lease_owner=f"ineligible-{index}")
+            assert result is not None
             self.assertEqual(result.reason, expected)
         with self.runtime.transaction() as connection:
-            self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT count(*) FROM review_agent.review_runs").fetchone(), (0,))
 
     def test_installation_created_grants_selected_repositories_disabled(self) -> None:
         payload = self.installation_payload()
-        repositories = payload["repositories"]
-        assert isinstance(repositories, list)
-        repositories.append({"id": 9002, "full_name": "CCimen/second-repository"})
+        payload["repositories"] = [
+            {"id": 9001, "full_name": "CCimen/review-agent"},
+            {"id": 9002, "full_name": "CCimen/second-repository"},
+        ]
         delivery_id = self.register("installation", payload)
 
         result = self.processor().process_next(lease_owner="worker-1")
@@ -1025,19 +1016,9 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
 
     def test_ignored_and_app_feedback_deliveries_terminalize(self) -> None:
         self.enable_repository()
-        ignored_payload = self.review_payload()
-        ignored_comment = ignored_payload["comment"]
-        assert isinstance(ignored_comment, dict)
-        ignored_comment["body"] = "not a review command"
-        ignored_id = self.register("issue_comment", ignored_payload)
+        ignored_id = self.register("issue_comment", self.review_payload("not a review command"))
 
-        feedback_payload = self.review_payload()
-        feedback_comment = feedback_payload["comment"]
-        assert isinstance(feedback_comment, dict)
-        feedback_comment["body"] = (
-            "/review false-positive F2 because Existing validation covers it."
-        )
-        feedback_id = self.register("issue_comment", feedback_payload)
+        feedback_id = self.register("issue_comment", self.review_payload(FEEDBACK_COMMAND))
 
         ignored = self.processor().process_next(lease_owner="worker-1")
         feedback = self.processor().process_next(lease_owner="worker-2")
@@ -1055,11 +1036,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
 
     def register_feedback(self) -> int:
         self.enable_repository()
-        payload = self.review_payload()
-        comment = payload["comment"]
-        assert isinstance(comment, dict)
-        comment["body"] = "/review false-positive F2 because Already checked."
-        return self.register("issue_comment", payload)
+        return self.register("issue_comment", self.review_payload("/review false-positive F2 because Already checked."))
 
     def assert_feedback_rolled_back(self) -> None:
         late = self.processor().process_next(lease_owner="worker")
@@ -1109,11 +1086,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
 
     def test_invalid_feedback_gets_confused_without_opening_feedback_state(self) -> None:
         self.enable_repository()
-        payload = self.review_payload()
-        comment = payload["comment"]
-        assert isinstance(comment, dict)
-        comment["body"] = "/review false-positive F1"
-        delivery_id = self.register("issue_comment", payload)
+        delivery_id = self.register("issue_comment", self.review_payload("/review false-positive F1"))
 
         result = self.processor().process_next(lease_owner="worker-invalid")
 
@@ -1132,13 +1105,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
 
     def test_unauthorized_feedback_produces_no_github_write(self) -> None:
         self.enable_repository()
-        payload = self.review_payload()
-        comment = payload["comment"]
-        assert isinstance(comment, dict)
-        comment["body"] = (
-            "/review false-positive F2 because Existing validation covers it."
-        )
-        delivery_id = self.register("issue_comment", payload)
+        delivery_id = self.register("issue_comment", self.review_payload(FEEDBACK_COMMAND))
 
         result = self.processor(_GitHub(permission="read")).process_next(
             lease_owner="worker-unauthorized-feedback"
@@ -1168,9 +1135,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 provider="github", provider_repository_id=9002, full_name="CCimen/other"))
             connection.execute("""INSERT INTO review_agent.repository_review_requesters
                 (repository_id, github_user_id, github_login) VALUES (%s, 5001, 'ccimen')""", (other.id,))
-        payload = self.review_payload()
-        payload["comment"]["id"] = 6002
-        self.register("issue_comment", payload)
+        self.register("issue_comment", self.review_payload(comment_id=6002))
         denied = self.processor(_GitHub(permission="read")).process_next(lease_owner="revoked-reader")
         self.assertEqual(denied.reason if denied else None, "sender_not_authorized")
 
@@ -1186,9 +1151,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.assertEqual(denied.reason if denied else None, "sender_not_authorized")
         with self.runtime.transaction() as connection:
             connection.execute("UPDATE review_agent.repository_review_requesters SET github_user_id = 5001")
-        payload = self.review_payload()
-        payload["comment"]["body"] = "/review false-positive F2 because Existing validation covers it."
-        self.register("issue_comment", payload)
+        self.register("issue_comment", self.review_payload(FEEDBACK_COMMAND))
         feedback = self.processor(_GitHub(permission="read")).process_next(lease_owner="feedback-reader")
         self.assertEqual(feedback.reason if feedback else None, "sender_not_authorized")
 
@@ -1241,7 +1204,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             with self.runtime.transaction() as connection:
                 review_runs.fail_run_in_transaction(
                     connection,
-                    review_runs.ReviewRunId(first.run_id),
+                    ReviewRunId(first.run_id),
                     failure_code="stale_timeout",
                 )
             third_delivery = self.register("issue_comment", self.review_payload())
@@ -1313,19 +1276,17 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.assertEqual(rejected.reason, "review_request_conflict")
             with self.runtime.transaction() as connection:
                 delivery = webhook_deliveries.get_delivery(connection, replay)
-                original = postgres_review_runs.get_run(connection, first.run_id)
+                original = postgres_review_runs.get_run(connection, ReviewRunId(first.run_id))
             self.assertEqual(delivery.status, "rejected")
             self.assertEqual(original.status, "running")
 
-            fresh = self.review_payload()
-            cast(dict[str, object], fresh["comment"])["id"] = 6002
-            self.register("issue_comment", fresh)
+            self.register("issue_comment", self.review_payload(comment_id=6002))
             accepted = processor.process_next(lease_owner="worker")
             assert accepted is not None and accepted.run_id is not None
             self.assertEqual(accepted.status, "accepted")
             self.assertNotEqual(accepted.run_id, first.run_id)
             with self.runtime.transaction() as connection:
-                current = postgres_review_runs.get_run_scope(connection, accepted.run_id)
+                current = postgres_review_runs.get_run_scope(connection, ReviewRunId(accepted.run_id))
             self.assertEqual(current.head_sha, github.head_sha)
             self.assertEqual(
                 self.feedback_github.reactions,
@@ -1347,8 +1308,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.register("issue_comment", self.review_payload())
             first = self.processor().process_next(lease_owner="original")
             assert first is not None and first.run_id is not None
-            shared = self.review_payload()
-            cast(dict[str, object], shared["comment"])["id"] = 6002
+            shared = self.review_payload(comment_id=6002)
             for worker in ("shared", "replay"):
                 self.register("issue_comment", shared)
                 result = self.processor().process_next(lease_owner=worker)
@@ -1380,9 +1340,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             self.register("issue_comment", self.review_payload())
             repeated = self.processor().process_next(lease_owner="worker-2")
             self.assertEqual(repeated.run_id if repeated else None, first.run_id)
-            payload = self.review_payload()
-            payload["comment"] = {"id": 6002, "body": "/review", "author_association": "MEMBER"}
-            self.register("issue_comment", payload)
+            self.register("issue_comment", self.review_payload(comment_id=6002))
             newest = self.processor().process_next(lease_owner="worker-3")
             self.assertNotEqual(newest.run_id if newest else None, first.run_id)
             with self.runtime.transaction() as connection:
@@ -1393,9 +1351,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
     def test_expired_review_yields_before_the_sweep_but_not_during_recovery(self) -> None:
         self.enable_repository()
         first = self.register("issue_comment", self.review_payload())
-        payload = self.review_payload()
-        payload["comment"] = {"id": 6002, "body": "/review", "author_association": "MEMBER"}
-        second = self.register("issue_comment", payload)
+        second = self.register("issue_comment", self.review_payload(comment_id=6002))
         authorize = ReviewGitHubGateway.authorize_review_delivery
 
         def delayed_review(gateway: ReviewGitHubGateway, **lease: Any) -> object:
@@ -1460,19 +1416,19 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 "INSERT INTO review_agent.admin_users (id, email, hashed_password) VALUES (%s, 'routing@example.com', 'disabled-test-login')",
                 (actor_id,),
             )
-            team_id = connection.execute(
+            ((team_id,),) = connection.execute(
                 "INSERT INTO review_agent.teams (name) VALUES ('Payments') RETURNING id"
-            ).fetchone()[0]
+            ).fetchall()
             connection.execute(
                 "INSERT INTO review_agent.team_repositories (team_id, repository_id, assigned_by) "
                 "SELECT %s, id, %s FROM review_agent.repositories WHERE provider_repository_id = 9001",
                 (team_id, actor_id),
             )
-            model_connection_id = connection.execute(
+            ((model_connection_id,),) = connection.execute(
                 "INSERT INTO review_agent.model_connections (runtime_key, name, team_id, state) "
                 "VALUES ('payments', 'Payments account', %s, 'enabled') RETURNING id",
                 (team_id,),
-            ).fetchone()[0]
+            ).fetchall()
             connection.execute(
                 "INSERT INTO review_agent.model_accounts (connection_id, provider, revision, identity_sha256) "
                 "VALUES (%s, 'openai-codex', 7, %s)",
@@ -1490,16 +1446,17 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
             return_value=self.contract,
         ):
             first = self.processor().process_next(lease_owner="webhook-1")
-            self.assertIsNotNone(first.run_id if first else None)
+            assert first is not None and first.run_id is not None
             with self.runtime.transaction() as connection:
                 frozen = postgres_review_runs.find_request_config(
                     connection, "github:issue-comment:6001"
                 )
-                self.assertEqual(frozen["model_route"]["team_id"], team_id)
-                self.assertEqual(
-                    frozen["model_route"]["connection_id"], model_connection_id
-                )
-                self.assertEqual(frozen["model_route"]["account_revision"], 7)
+                assert frozen is not None
+                route = frozen["model_route"]
+                assert isinstance(route, dict)
+                self.assertEqual(route["team_id"], team_id)
+                self.assertEqual(route["connection_id"], model_connection_id)
+                self.assertEqual(route["account_revision"], 7)
                 self.assertEqual(
                     review_contract.queued_contract(frozen).model, "team-model"
                 )
@@ -1624,13 +1581,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
 
     def test_automatic_activation_requires_a_permitted_sender(self) -> None:
         self.approve_automatic_installation()
-        feedback = self.review_payload()
-        comment = feedback["comment"]
-        assert isinstance(comment, dict)
-        comment.update(
-            id=6002,
-            body="/review false-positive F2 because Existing validation covers it.",
-        )
+        feedback = self.review_payload(FEEDBACK_COMMAND, comment_id=6002)
 
         for payload in (self.review_payload(), feedback):
             delivery_id = self.register("issue_comment", payload)
@@ -1688,11 +1639,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 connection.execute("""INSERT INTO review_agent.repository_review_requesters
                     (repository_id, github_user_id, github_login) VALUES (%s, 5001, 'ccimen')""",
                     (repository.id,))
-            payload = self.review_payload()
-            comment = payload["comment"]
-            assert isinstance(comment, dict)
-            comment["id"] = comment_id
-            self.register("issue_comment", payload)
+            self.register("issue_comment", self.review_payload(comment_id=comment_id))
             with (
                 patch.object(review_requesters, "is_allowed", side_effect=revoke_after_check),
                 patch.object(app_processor.review_contract, "load_packaged_contract",
@@ -1857,19 +1804,21 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.enable_repository()
         delivery_id = self.register("issue_comment", self.review_payload())
 
-        with patch.object(
-            app_processor.review_contract,
-            "load_packaged_contract",
-            return_value=self.contract,
+        with (
+            patch.object(app_processor.review_contract, "load_packaged_contract", return_value=self.contract),
+            self.assertLogs(app_processor.logger.name, level="WARNING"),
+            patch.object(
+                ReviewGitHubGateway, "acknowledge_review", autospec=True,
+                side_effect=GitHubGatewayRetryable("github_unreachable"),
+            ),
         ):
-            result = self.processor(
-                acknowledgement_failure=True
-            ).process_next(lease_owner="worker-ack-failure")
+            result = self.processor().process_next(lease_owner="worker-ack-failure")
 
-        self.assertEqual(result.delivery_id if result else None, delivery_id)
-        self.assertEqual(result.status if result else None, "accepted")
-        self.assertIsNotNone(result.run_id if result else None)
-        self.assertIsNotNone(result.job_id if result else None)
+        assert result is not None
+        self.assertEqual(result.delivery_id, delivery_id)
+        self.assertEqual(result.status, "accepted")
+        self.assertIsNotNone(result.run_id)
+        self.assertIsNotNone(result.job_id)
         with self.runtime.transaction() as connection:
             delivery = webhook_deliveries.get_delivery(connection, delivery_id)
             counts = connection.execute(
@@ -1884,10 +1833,11 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.enable_repository()
         delivery_id = self.register("issue_comment", self.review_payload())
 
-        result = self.processor(gateway=_RejectedGateway()).process_next(
-            lease_owner="worker-1"
-        )
+        gateway = create_autospec(ReviewGitHubGateway, instance=True)
+        gateway.authorize_review_delivery.side_effect = GitHubGatewayRejected("delivery_lease_lost")
+        result = self.processor(gateway=gateway).process_next(lease_owner="worker-1")
 
+        gateway.acknowledge_review.assert_not_called()
         self.assertEqual(result.delivery_id if result else None, delivery_id)
         self.assertEqual(result.status if result else None, "processing")
         self.assertEqual(result.reason if result else None, "delivery_lease_lost")
@@ -1906,11 +1856,12 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.enable_repository()
         delivery_id = self.register("issue_comment", self.review_payload())
 
+        gateway = create_autospec(ReviewGitHubGateway, instance=True)
+        gateway.authorize_review_delivery.side_effect = GitHubGatewayProtocolError("invalid response")
         with self.assertLogs(app_processor.logger.name, level="WARNING") as logs:
-            result = self.processor(gateway=_ProtocolFailureGateway()).process_next(
-                lease_owner="worker-1"
-            )
+            result = self.processor(gateway=gateway).process_next(lease_owner="worker-1")
 
+        gateway.acknowledge_review.assert_not_called()
         self.assertEqual(result.delivery_id if result else None, delivery_id)
         self.assertEqual(result.status if result else None, "failed")
         self.assertEqual(
@@ -1936,18 +1887,13 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self,
     ) -> None:
         self.enable_repository()
-        payload = self.review_payload()
-        comment = payload["comment"]
-        assert isinstance(comment, dict)
-        comment["body"] = (
-            "/review false-positive F2 because Existing validation covers it."
-        )
-        delivery_id = self.register("issue_comment", payload)
+        delivery_id = self.register("issue_comment", self.review_payload(FEEDBACK_COMMAND))
 
-        result = self.processor(
-            gateway=_FeedbackAuthorizationProtocolFailureGateway()
-        ).process_next(lease_owner="worker-feedback-protocol")
+        gateway = create_autospec(ReviewGitHubGateway, instance=True)
+        gateway.authorize_feedback_delivery.side_effect = GitHubGatewayProtocolError("invalid response")
+        result = self.processor(gateway=gateway).process_next(lease_owner="worker-feedback-protocol")
 
+        gateway.acknowledge_feedback.assert_not_called()
         self.assertEqual(result.delivery_id if result else None, delivery_id)
         self.assertEqual(result.status if result else None, "failed")
         self.assertEqual(
@@ -1967,18 +1913,16 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self,
     ) -> None:
         self.enable_repository()
-        payload = self.review_payload()
-        comment = payload["comment"]
-        assert isinstance(comment, dict)
-        comment["body"] = (
-            "/review false-positive F2 because Existing validation covers it."
-        )
-        delivery_id = self.register("issue_comment", payload)
+        delivery_id = self.register("issue_comment", self.review_payload(FEEDBACK_COMMAND))
 
-        with self.assertLogs(app_processor.logger.name, level="WARNING") as logs:
-            result = self.processor(
-                feedback_acknowledgement_protocol_failure=True
-            ).process_next(lease_owner="worker-feedback-ack-protocol")
+        with (
+            self.assertLogs(app_processor.logger.name, level="WARNING") as logs,
+            patch.object(
+                ReviewGitHubGateway, "acknowledge_feedback", autospec=True,
+                side_effect=GitHubGatewayProtocolError("invalid response"),
+            ),
+        ):
+            result = self.processor().process_next(lease_owner="worker-feedback-ack-protocol")
 
         self.assertEqual(result.delivery_id if result else None, delivery_id)
         self.assertEqual(result.status if result else None, "accepted")
@@ -2023,11 +1967,12 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
 
     def test_provider_denials_terminalize_while_rate_limits_retry(self) -> None:
         self.enable_repository()
-        for kind, expected_status, expected_reason in (
+        cases: tuple[tuple[GitHubReadErrorKind, str, str], ...] = (
             ("unauthorized", "rejected", "provider_authorization_denied"),
             ("forbidden", "rejected", "provider_authorization_denied"),
             ("rate_limited", "received", "github_read_unavailable"),
-        ):
+        )
+        for kind, expected_status, expected_reason in cases:
             with self.subTest(kind=kind):
                 delivery_id = self.register("issue_comment", self.review_payload())
                 result = self.processor(
@@ -2084,7 +2029,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
         self.enable_repository()
         delivery_id = self.register("issue_comment", self.review_payload())
         retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
-        gateway = Mock(spec=ReviewGitHubGateway)
+        gateway = create_autospec(ReviewGitHubGateway, instance=True)
         gateway.authorize_review_delivery.side_effect = GitHubGatewayRetryable(
             "github_read_unavailable", retry_at=retry_at,
         )
@@ -2111,7 +2056,7 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
     def test_cooldown_wakes_at_admission_expiry_without_an_early_provider_retry(self) -> None:
         self.enable_repository()
         delivery_id = self.register("issue_comment", self.review_payload())
-        gateway = Mock(spec=ReviewGitHubGateway)
+        gateway = create_autospec(ReviewGitHubGateway, instance=True)
         gateway.authorize_review_delivery.side_effect = GitHubGatewayRetryable(
             "github_read_unavailable", retry_at=datetime.now(timezone.utc) + timedelta(days=30),
         )
@@ -2168,11 +2113,11 @@ class WebhookDeliveryProcessorTests(unittest.TestCase):
                 )
             for attempt in range(4):
                 result = self.processor().process_next(lease_owner=f"worker-{attempt}")
-                self.assertEqual(result.status if result else None, "received")
+                assert result is not None
+                self.assertEqual(result.delivery_id, delivery_id)
+                self.assertEqual(result.status, "received")
+                self.assertEqual(result.reason, "review_waiting_for_capacity")
 
-        self.assertEqual(result.delivery_id if result else None, delivery_id)
-        self.assertEqual(result.status if result else None, "received")
-        self.assertEqual(result.reason if result else None, "review_waiting_for_capacity")
         with self.runtime.transaction() as connection:
             delivery = webhook_deliveries.get_delivery(connection, delivery_id)
             counts = connection.execute(

@@ -659,6 +659,7 @@ test("settings expose saved operational defaults and distinguish older startup o
   assert.doesNotMatch(html, /<datalist/);
   assert.match(html, /gpt-demo/);
   assert.match(html, /The provider checks access when a review runs/);
+  assert.match(html, /1 model listed/);
   assert.match(html, /Older settings loaded/);
   assert.match(html, /Updated retry delay/);
   assert.match(html, /No unsaved changes/);

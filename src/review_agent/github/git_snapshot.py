@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import gzip
 import os
 from pathlib import Path
 import re
@@ -12,10 +11,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+from typing import IO
+import zlib
 
 MAX_FILES = 20_000
 MAX_COMPRESSED = 6 * 1024**2
 MAX_DIFF = 24 * 1024**2
+_MAX_INVENTORY = 6 * 1024**2
+MAX_SNAPSHOT = MAX_DIFF + _MAX_INVENTORY
 _MAX_PACKS = 24 * 1024**2
 _MAX_BLOBS = 40 * 1024**2
 DOWNLOAD_SECONDS = 36
@@ -67,6 +70,16 @@ def fetch_snapshot(repository: str, comparison: str, head: str, token: str) -> b
         return result
 
 
+def _command(*args: str) -> list[str]:
+    # Force fetched objects into one pack rather than thousands of loose files.
+    return [
+        "git", "-c", "credential.helper=", "-c", "http.followRedirects=false",
+        "-c", "fetch.unpackLimit=1", "-c", "pack.threads=1", "-c", "core.quotePath=true",
+        "-c", "core.deltaBaseCacheLimit=8m", "-c", "core.packedGitLimit=16m",
+        *args,
+    ]
+
+
 def _git(*args: str, data: bytes = b"", auth: str | None = None, limit: int = 0) -> bytes:
     env = os.environ.copy()
     if auth is not None:
@@ -74,16 +87,8 @@ def _git(*args: str, data: bytes = b"", auth: str | None = None, limit: int = 0)
         if auth:
             env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader",
                        GIT_CONFIG_VALUE_0="Authorization: Basic " + auth)
-    # Force fetched objects into one pack rather than thousands of loose files.
-    # Abort on any diagnostic, including skipped inexact rename detection.
-    command = [
-        "git", "-c", "credential.helper=", "-c", "http.followRedirects=false",
-        "-c", "fetch.unpackLimit=1", "-c", "pack.threads=1", "-c", "core.quotePath=true",
-        "-c", "core.deltaBaseCacheLimit=8m", "-c", "core.packedGitLimit=16m",
-        *args,
-    ]
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        result = subprocess.run(command, input=data, stdout=output, stderr=errors, env=env)
+        result = subprocess.run(_command(*args), input=data, stdout=output, stderr=errors, env=env)
         if result.returncode == -signal.SIGXFSZ or output.tell() > limit:
             raise SnapshotUnavailable
         result.check_returncode()
@@ -91,6 +96,53 @@ def _git(*args: str, data: bytes = b"", auth: str | None = None, limit: int = 0)
             raise SnapshotUnavailable
         output.seek(0)
         return output.read()
+
+
+def snapshot_limit(prefix: bytes) -> int:
+    """Only Git's raw and numstat records can use the extra inventory space."""
+    boundary = prefix.find(b"\0\0", 0, _MAX_INVENTORY)
+    # A longer inventory still counts against the total, including when
+    # the separator crosses the end of the buffered prefix.
+    return MAX_DIFF + (boundary + 2 if boundary >= 0 else _MAX_INVENTORY)
+
+
+def _compress_diff(stream: IO[bytes]) -> bytes:
+    # A buffered read fills the prefix or reaches EOF. Keep Git's global
+    # rename pass and full object IDs without spooling the patch to disk.
+    chunk = stream.read(_MAX_INVENTORY)
+    remaining = snapshot_limit(chunk)
+    compressor = zlib.compressobj(1, wbits=31)
+    packed = bytearray()
+    while chunk:
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise SnapshotUnavailable
+        packed.extend(compressor.compress(chunk))
+        if len(packed) > MAX_COMPRESSED:
+            raise SnapshotUnavailable
+        chunk = stream.read(min(256 * 1024, remaining + 1))
+    packed.extend(compressor.flush())
+    if len(packed) > MAX_COMPRESSED:
+        raise SnapshotUnavailable
+    return bytes(packed)
+
+
+def _comparison(*args: str) -> bytes:
+    # Keep stderr separate. Even a successful exit can warn about skipped renames.
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        _command(*args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+    ) as process:
+        assert process.stdout is not None
+        try:
+            packed = _compress_diff(process.stdout)
+        except SnapshotUnavailable:
+            process.kill()
+            raise
+        if status := process.wait():
+            raise subprocess.CalledProcessError(status, process.args)
+        if errors.tell():
+            raise SnapshotUnavailable
+        return packed
 
 
 def _download(repository: str, comparison: str, head: str, token: bytes) -> bytes:
@@ -120,7 +172,7 @@ def _download(repository: str, comparison: str, head: str, token: bytes) -> byte
     # search could return a plausible but different ancestor.
     fetch(("--depth=1", "--filter=blob:none", "origin", comparison, head))
     flags = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "-z")
-    raw = _git(*flags, "--no-renames", comparison, head, "--", limit=6 * 1024**2)
+    raw = _git(*flags, "--no-renames", comparison, head, "--", limit=_MAX_INVENTORY)
     fields = raw.removesuffix(b"\0").split(b"\0")
     if len(fields) % 2 or len(fields) > 4 * MAX_FILES:
         raise SnapshotUnavailable
@@ -146,9 +198,10 @@ def _download(repository: str, comparison: str, head: str, token: bytes) -> byte
             expanded += int(size)
             if oid != expected or kind != b"blob" or int(size) > 2_000_000 or expanded > _MAX_BLOBS:
                 raise SnapshotUnavailable
-    diff = _git(*flags, "--numstat", "-p", "--full-index", "--find-renames=50%",
-                "-l2500", comparison, head, "--", limit=MAX_DIFF)
-    return gzip.compress(diff, compresslevel=1, mtime=0)
+    return _comparison(
+        *flags, "--numstat", "-p", "--full-index", "--find-renames=50%",
+        "-l2500", comparison, head, "--",
+    )
 
 
 if __name__ == "__main__":
@@ -159,8 +212,6 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_AS, (144 * 1024**2, 144 * 1024**2))
     try:
         snapshot = _download(sys.argv[1], sys.argv[2], sys.argv[3], sys.stdin.buffer.read())
-        if len(snapshot) > MAX_COMPRESSED:
-            raise SnapshotUnavailable
     except SnapshotUnavailable:
         sys.exit(_UNSUPPORTED)
     sys.stdout.buffer.write(snapshot)

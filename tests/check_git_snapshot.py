@@ -32,14 +32,16 @@ def make_revision(git: str, remote: Path, version: str) -> str:
         if version != "A":
             out.write(b"from refs/heads/main^0\n")
         random_bytes = random.Random(44)
-        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "pack": 3001, "small": 3001}
+        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "patch": 13, "pack": 3001, "small": 3001}
         for i in range(counts[version]):
-            if version in {"blob", "aggregate"}:
+            if version in {"blob", "aggregate", "patch"}:
                 # Zeroes keep the pack and binary diff small. Distinct lengths
                 # prevent Git from deduplicating the 21 blobs totalling >40 MiB.
                 size = 2_000_001 if version == "blob" else 2_000_000 - i
                 out.write(f"M 100644 inline {version}/{i}.bin\ndata {size}\n".encode())
-                out.write(bytes(size))
+                # Thirteen text files fit the blob and total budgets but exceed
+                # 24 MiB of patches, even with highly compressible contents.
+                out.write(b"x" * size if version == "patch" else bytes(size))
                 out.write(b"\n")
                 continue
             if version == "pack":
@@ -56,8 +58,10 @@ def make_revision(git: str, remote: Path, version: str) -> str:
             if moved and version == "B":
                 out.write(f"D {name}\n".encode())
                 name = f"new/renamed_{i:05}.txt"
+            # Keep the patches within budget but push the combined inventory
+            # and patches past the old 24 MiB ceiling.
             data = "".join(
-                f"{'A' if moved and j else version} {i:05} {j:02}\n" for j in range(25)
+                f"{'A' if moved and j else version} abcdefghij{i:05} {j:02}\n" for j in range(25)
             ).encode()
             out.write(f"M 100644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n")
         out.write(b"done\n")
@@ -168,6 +172,7 @@ def check(root: Path) -> None:
     # TLS verification against the disposable server certificate.
     wrapper = root / "git"
     interrupt = root / "interrupt-fetch"
+    diagnostic = root / "comparison-status"
     wrapper.write_text(
         # Save diagnostics only in this offline fixture. Preserve stderr so
         # the gateway still rejects Git warnings such as skipped renames.
@@ -189,7 +194,15 @@ def check(root: Path) -> None:
         'fi\n'
         f'"{git}" -c "http.sslCAInfo={root}/localhost.crt" '
         f'-c "url.{url}.insteadOf=https://github.com/test/repo.git" "$@" 2>"{root}/git.err"\n'
-        f'status=$?\ncat "{root}/git.err" >&2\nexit "$status"\n'
+        f'status=$?\ncat "{root}/git.err" >&2\n'
+        'case " $* " in\n'
+        '  *" --numstat "*)\n'
+        f'    if [ "$status" = 0 ] && [ -f "{diagnostic}" ]; then\n'
+        f'      status=$(cat "{diagnostic}"); rm "{diagnostic}"\n'
+        '      echo "comparison diagnostic" >&2\n'
+        '    fi ;;\n'
+        'esac\n'
+        'exit "$status"\n'
     )
     wrapper.chmod(0o700)
     os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
@@ -226,7 +239,7 @@ def check(root: Path) -> None:
         start = time.monotonic()
         packed = client.request_large_diff("test/repo", base, head)
         elapsed = time.monotonic() - start
-        for limit in ("blob", "aggregate", "pack"):
+        for limit in ("blob", "aggregate", "patch", "pack"):
             overflow = make_revision(git, remote, limit)
             try:
                 client.request_large_diff("test/repo", head, overflow)
@@ -239,6 +252,15 @@ def check(root: Path) -> None:
         # Unchanged objects in the oversized parent must not consume the next
         # comparison's transfer budget.
         child = make_revision(git, remote, "small")
+        # A failed comparison must remain retryable even when it also warns.
+        for status, error in (("1", OSError), ("0", git_snapshot.SnapshotUnavailable)):
+            diagnostic.write_text(status)
+            try:
+                client.request_large_diff("test/repo", head, child)
+            except error:
+                assert not diagnostic.exists(), "Git failed before the comparison"
+            else:
+                raise AssertionError(f"Accepted a Git diagnostic with exit status {status}")
         additions = git_changes.parse_changes(
             gzip.decompress(client.request_large_diff("test/repo", head, child)),
             reported=3001, additions=3001, deletions=0,
@@ -264,11 +286,12 @@ def check(root: Path) -> None:
     del file_cache, comparisons
     assert set(scratch.glob("review-git-*")) == before
     raw = gzip.decompress(packed)
+    assert len(raw) > git_snapshot.MAX_DIFF >= len(raw) - raw.index(b"\0\0") - 2
     lines = 2500 + 17_500 * 25
     files = git_changes.parse_changes(raw, reported=20_000, additions=lines, deletions=lines)
     assert sum(file["status"] == "renamed" for file in files) == 2500
     assert files[0]["path"] == "new/renamed_00000.txt" and files[0]["previous_path"] == "src/00000.txt"
-    assert files[-1]["path"] == "src/19999.txt" and files[-1]["patch"].endswith("+B 19999 24\n")
+    assert files[-1]["path"] == "src/19999.txt" and files[-1]["patch"].endswith("+B abcdefghij19999 24\n")
     print(f"Git fixture: {elapsed:.2f}s, {len(packed)} compressed, {len(raw)} bytes, overflow rejected")
 
 

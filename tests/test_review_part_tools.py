@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import gzip
 import json
 import sys
 import unittest
 from contextlib import nullcontext
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +31,7 @@ from review_agent.tools import (
 )
 from review_agent.domain.model_execution import ModelWindow
 from review_agent.domain.review import resolve_review_subject
+from review_agent.github import git_snapshot
 from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
 from review_agent.github.source import ReviewSourceBytes
 from review_agent.postgres.coverage import FileIndexSummary
@@ -337,7 +340,11 @@ class ReviewPartToolTests(unittest.TestCase):
         client = Mock()
         source = review_tool_runtime.GatewaySourceSession(41, SOURCE.lease, client)
         paths = [f"src/{i:04}.py" for i in range(3001)]
-        client.get_large_review_diff.return_value = mode_change_diff(paths)
+        packed = mode_change_diff(paths)
+        client.get_large_review_diff.return_value = packed
+        raw = gzip.decompress(packed)
+        inventory = raw.index(b"\0\0") + 2
+        patch_bytes = len(raw) - inventory
         pull = dict(PULL, changed_files=len(paths), additions=0, deletions=0)
         state = unregistered_state()
         with (
@@ -346,11 +353,34 @@ class ReviewPartToolTests(unittest.TestCase):
             patch.object(review_runs, "advance_live_phase"),
             patch.object(review_runs, "register_live_changed_files", return_value=state.file_index) as register,
         ):
-            review_source_initialization.initialize_review(
-                source, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+            def initialize() -> list[str]:
+                register.reset_mock()
+                review_source_initialization.initialize_review(
+                    source, runtime(), TEST_REVIEW_CONTRACT, pull_identity=(REPOSITORY, 1, pull)
+                )
+                return [item["path"] for item in register.call_args.kwargs["files"]]
+
+            with patch.object(git_snapshot, "MAX_DIFF", patch_bytes):
+                self.assertEqual(initialize(), paths)
+            # The first read ends between the two NULs. The final inventory
+            # byte then uses one byte of the remaining combined allowance.
+            with patch.multiple(
+                git_snapshot, _MAX_INVENTORY=inventory - 1, MAX_DIFF=patch_bytes + 1, MAX_SNAPSHOT=len(raw),
+            ):
+                client.get_large_review_diff.return_value = git_snapshot._compress_diff(BytesIO(raw))
+                self.assertEqual(initialize(), paths)
+            client.get_changed_files_page.assert_not_called()
+            client.get_changed_files_page.return_value = ReviewSourceBytes(
+                "ok", b'[{"filename":"first.py","status":"modified"}]', False, {},
             )
-        self.assertEqual([item["path"] for item in register.call_args.kwargs["files"]], paths)
-        client.get_changed_files_page.assert_not_called()
+            with patch.multiple(
+                git_snapshot, _MAX_INVENTORY=inventory - 2, MAX_DIFF=patch_bytes + 1, MAX_SNAPSHOT=len(raw) - 1,
+            ):
+                with self.assertRaises(git_snapshot.SnapshotUnavailable):
+                    git_snapshot._compress_diff(BytesIO(raw))
+                self.assertEqual(initialize(), ["first.py"])
+            with patch.object(git_snapshot, "MAX_DIFF", patch_bytes - 1):
+                self.assertEqual(initialize(), ["first.py"])
 
     def test_a_zero_count_cannot_turn_a_nonempty_rest_prefix_into_a_complete_list(self) -> None:
         with patch.dict(PULL, changed_files=0):

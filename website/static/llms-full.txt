@@ -4319,8 +4319,14 @@ more gateway handlers, at least one stays available for ordinary requests.
 Graph archive downloads and these comparisons cannot overlap.
 
 The Git process has 36 seconds. The gateway checks for at most 24 MiB of
-object storage, 40 MiB of distinct changed blobs, 2 MB per blob, 24 MiB of
-diff data and 6 MiB compressed. It retains up to four compressed comparisons
+object storage, 40 MiB of distinct changed blobs and 2 MB per blob.
+Git detects renames across the full comparison. The gateway streams its
+output into gzip without writing the patch to disk. The gateway and worker
+allow up to 24 MiB of patches including headers and 30 MiB in total before
+compression. Only the file inventory and line counts can use the additional
+6 MiB. The compressed comparison must still fit in 6 MiB.
+
+The gateway retains up to four compressed comparisons
 within 12 MiB and up to 256 individual files within 4 MB. Both caches expire
 entries after 15 minutes of inactivity. A live pull check for the same review
 and revisions also refreshes the comparison. The server checks every 30 seconds

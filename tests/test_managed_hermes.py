@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from aiohttp import ServerDisconnectedError, web
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
 import jwt
 import psycopg
 
@@ -78,6 +79,8 @@ class AccountIdentityTests(unittest.TestCase):
 
 @unittest.skipUnless(DSN, "requires isolated PostgreSQL")
 class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
+    request_task: asyncio.Task[None]
+
     async def asyncSetUp(self) -> None:
         runtime = support.reset_postgres_runtime(self, DSN)
         contract = review_contract.load_packaged_contract(
@@ -89,13 +92,6 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         )
         self.contract = contract
         self.fixture = JobScenario(runtime, contract)
-        self.enterContext(
-            patch.object(
-                hermes_runtime_api.review_contract,
-                "load_installed_contract",
-                return_value=contract,
-            )
-        )
         self.enterContext(
             patch.object(
                 hermes_runtime_api.review_tool_runtime,
@@ -181,6 +177,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
             },
         }
         self.calls = 0
+        self.cancel_admission = False
         self.cancel_handler = False
         self.reject_handler = False
         self.fail_handler = False
@@ -188,6 +185,7 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         self.windows_seen: list[object] = []
         # Open executions another connection saw when the window was registered.
         self.reserved_at_registration: list[int] = []
+        loop = asyncio.get_running_loop()
         register = review_tool_runtime.register_execution_window
 
         def register_after_commit(
@@ -198,6 +196,9 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                     self.fixture.shared_reservations(connection)
                 )
             register(job_id, lease_generation, window)
+            if self.cancel_admission:
+                # Queue cancellation before the activation thread returns its result.
+                loop.call_soon_threadsafe(self.request_task.cancel)
 
         self.enterContext(
             patch.object(
@@ -238,12 +239,27 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 return web.json_response({"error": {"message": "synthetic"}}, status=500)
             return web.json_response({"choices": []})
 
-        app = web.Application()
-        app.router.add_post("/v1/chat/completions", chat)
-        hermes_runtime_api.wire_api(app, object())
-        self.client = TestClient(TestServer(app))
-        await self.client.start_server()
-        self.addAsyncCleanup(self.client.close)
+        self.chat = chat
+        self.client = await self._client(contract)
+
+    async def _client(
+        self, installed: review_contract.ReviewContract
+    ) -> TestClient[web.Request, web.Application]:
+        @web.middleware
+        async def capture_request(
+            request: web.Request, handler: Handler
+        ) -> web.StreamResponse:
+            self.request_task = request.task
+            return await handler(request)
+
+        app = web.Application(middlewares=[capture_request])
+        app.router.add_post("/v1/chat/completions", self.chat)
+        with patch.object(review_contract, "load_installed_contract", return_value=installed):
+            hermes_runtime_api.wire_api(app, object())
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
 
     def _cache_diff(self, key: diff_cache.DiffSnapshotKey) -> None:
         patches = diff_cache.DiffSnapshot(
@@ -383,6 +399,32 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(self.cache.get(active, kind))
         with self.fixture.runtime.transaction() as connection:
             self.assertEqual(self.fixture.shared_reservations(connection), 0)
+
+    async def test_mismatched_profile_rolls_back_the_reservation(self) -> None:
+        client = await self._client(replace(self.contract, profile_bundle_sha256="0" * 64))
+        response = await client.post(
+            MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
+        )
+        self.assertEqual(response.status, 409)
+        self.assertEqual(self.calls, 0)
+        self.assertEqual(self.reserved_at_registration, [])
+        with self.fixture.runtime.transaction() as connection:
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
+
+    async def test_cancelled_admission_releases_the_unstarted_execution(self) -> None:
+        self.cancel_admission = True
+        with self.assertRaises(ServerDisconnectedError):
+            await self.client.post(
+                MANAGED_REVIEW_PATH, json=self.body, headers=self.headers
+            )
+        self.assertEqual(self.reserved_at_registration, [1])
+        self.assertEqual(self.calls, 0)
+        with self.fixture.runtime.transaction() as connection:
+            self.assertEqual(self.fixture.shared_reservations(connection), 0)
+        with self.assertRaises(review_tool_runtime.ToolInputError):
+            review_tool_runtime.execution_window(
+                self.session.job_id, self.session.lease_generation
+            )
 
     async def test_cancelled_native_handler_retains_execution_reservation(self) -> None:
         self.cancel_handler = True

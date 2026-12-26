@@ -219,6 +219,17 @@ def wire_api(native: object, _adapter: object) -> None:
                 type(exc).__name__,
             )
 
+    async def finish_unstarted(
+        admission: asyncio.Task[bool], session: jobs.WorkerLeaseSession
+    ) -> None:
+        try:
+            activated = await admission
+        except Exception as exc:
+            logger.warning("Cancelled admission failed: %s", type(exc).__name__)
+            return
+        if activated:
+            await asyncio.to_thread(finished, session)
+
     async def review(request: web.Request) -> web.StreamResponse:
         if not authorized(request):
             raise web.HTTPUnauthorized()
@@ -241,7 +252,16 @@ def wire_api(native: object, _adapter: object) -> None:
             observed = await quota_cache.read(
                 hermes_provider(values.get("provider")), wait=True
             )
-            activated = await asyncio.to_thread(activate, session, values, observed)
+            # Cancelling the request cannot stop the database thread. Wait for
+            # its result so we only release a reservation this request acquired.
+            admission = asyncio.create_task(
+                asyncio.to_thread(activate, session, values, observed)
+            )
+            try:
+                activated = await asyncio.shield(admission)
+            except asyncio.CancelledError:
+                await asyncio.shield(finish_unstarted(admission, session))
+                raise
             if not activated:
                 return web.json_response(
                     {

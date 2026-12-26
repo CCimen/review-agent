@@ -908,7 +908,7 @@ def finish_model_execution(
     session: WorkerLeaseSession,
     runtime_instance: UUID,
 ) -> None:
-    """Release only after the native Hermes handler has finished its response."""
+    """Release only if the handler never started or has provably finished."""
     connection.execute(
         """UPDATE review_agent.model_executions SET finished_at = statement_timestamp()
            WHERE job_id = %s AND lease_generation = %s AND runtime_instance = %s

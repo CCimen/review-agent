@@ -410,7 +410,8 @@ class ReviewDiffReuseTests(unittest.TestCase):
         released = Event()
         takeover_done = Event()
         waiters = Barrier(2, timeout=5)
-        checks: dict[int, list[bool]] = {part: [] for part in (1, 2, 3)}
+        part_by_job = {71: 1, 84: 2, 95: 3}
+        checks: dict[int, list[bool]] = {part: [] for part in part_by_job.values()}
 
         # Hold the first download until both peers join or start their own fill.
         class JoiningFuture(Future[GitResult]):
@@ -436,13 +437,13 @@ class ReviewDiffReuseTests(unittest.TestCase):
             return packed
 
         def part_job(_connection: object, *, job_id: int, **_kwargs: int) -> SimpleNamespace:
-            return SimpleNamespace(part=job_id)
+            return SimpleNamespace(part=part_by_job[job_id])
 
         def validate(
             *, source: tool_runtime.GatewaySourceSession,
             observed_pull: dict[str, object] | None = None, **_kwargs: object,
         ) -> dict[str, object]:
-            part = source.lease.job_id
+            part = part_by_job[source.lease.job_id]
             checks[part].append(observed_pull is not None)
             if expire_wait and part != 1 and observed_pull is None:
                 pending.wait()
@@ -455,10 +456,11 @@ class ReviewDiffReuseTests(unittest.TestCase):
                 raise tools.SourceLeaseLost("lease lost")
             return dict(self.pull, additions=count)
 
-        def read(part: int) -> DiffResponse:
+        def read(job_id: int) -> DiffResponse:
+            part = part_by_job[job_id]
             if part != 1:
                 self.assertTrue(started.wait(5))
-            lease = jobs.WorkerLeaseSession(job_id=part, lease_generation=1)
+            lease = jobs.WorkerLeaseSession(job_id=job_id, lease_generation=1)
             result = self.read_batch([f"{part}.py"], lease=lease)
             if part != 1:
                 takeover_done.set()
@@ -472,7 +474,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
             patch.object(diff_cache, "Future", JoiningFuture),
             ThreadPoolExecutor(max_workers=3) as pool,
         ):
-            first, second, third = pool.map(read, checks)
+            first, second, third = pool.map(read, part_by_job)
             return first, second, third, checks
 
     def test_parallel_git_parts_share_one_fill_but_revalidate_each_lease(self) -> None:

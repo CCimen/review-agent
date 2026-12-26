@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 import hashlib
 from http.client import BadStatusLine
 import json
@@ -10,8 +11,8 @@ from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from typing import TypedDict
+from unittest.mock import Mock, call, patch
 
 from psycopg.errors import LockNotAvailable
 
@@ -33,7 +34,6 @@ from review_agent.tools import (
     documentation as documentation_tools,
     findings as finding_tools,
     related_code as related_code_tool,
-    schemas,
     source as source_tools,
 )
 from review_agent.hermes import window as hermes_window
@@ -42,22 +42,25 @@ from review_agent.domain import (
     repository_guidance_context,
 )
 from review_agent.domain.repository_decisions import RepositoryDecision
-from review_agent.domain.documentation_review import PreviousDocumentationFinding
+from review_agent.domain.documentation_review import DocumentationResult, PreviousDocumentationFinding
+from review_agent.domain.documentation_scope import DocumentationScope
 from review_agent.domain.review import (
     DiffState,
     ReviewPurpose,
+    ReviewRunId,
+    ReviewStatus,
     classify_review_mode,
     resolve_review_subject,
 )
-from review_agent.github.source import ReviewFilePage, ReviewSourceBytes
+from review_agent.github.source import ReviewFilePage, ReviewPullSource, ReviewSourceBytes
 from review_agent.github.gateway import GitHubGatewayRejected, GitHubGatewayRetryable
+from review_agent.postgres import jobs, review_runs as postgres_runs
 from review_agent.postgres.coverage import (
     FileIndexSummary,
     RunFile,
     RunFileLookup,
     RunFilePage,
 )
-from review_agent.domain.review import ReviewRunId
 from review_agent.domain.model_execution import ModelWindow
 from review_agent.code_graph.contract import GraphError
 
@@ -75,15 +78,21 @@ TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
 )
 
 
-def _snapshot(pull: dict[str, object]) -> review_runs.SnapshotResult[dict[str, object]]:
+def _snapshot(pull: Mapping[str, object]) -> review_runs.SnapshotResult[Mapping[str, object]]:
     return review_runs.SnapshotResult(
         pull=pull, run=review_runs.ValidatedRun("a" * 40, "b" * 40),
     )
 
 
+class _Registration(TypedDict):
+    toolset: str
+    schema: review_tool_runtime.JsonObject
+    handler: Callable[..., str]
+
+
 class _FakeRegistry:
     def __init__(self) -> None:
-        self.tools: dict[str, dict[str, object]] = {}
+        self.tools: dict[str, _Registration] = {}
 
     def register_platform_handler(self, platform: str, factory: object) -> None:
         self.platform_handler = (platform, factory)
@@ -93,8 +102,8 @@ class _FakeRegistry:
         *,
         name: str,
         toolset: str,
-        schema: dict[str, object],
-        handler: object,
+        schema: review_tool_runtime.JsonObject,
+        handler: Callable[..., str],
     ) -> None:
         if name in self.tools:
             raise AssertionError(f"duplicate tool registration: {name}")
@@ -111,38 +120,65 @@ WINDOW = ModelWindow(
 
 
 class ToolContractTests(unittest.TestCase):
+    repository = "example-org/example-repository"
+    lease = jobs.WorkerLeaseSession(7, 3)
+    session_id = lease.encode()
+
     def setUp(self) -> None:
-        cache_patch = patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache())
-        cache_patch.start()
-        self.addCleanup(cache_patch.stop)
-        # The execution admitted for the lease these tests' sessions carry.
+        self.enterContext(patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()))
+        # Exercise the lease fence and gateway session using local stores and transport.
+        self.connection = Mock()
+        self.runtime = Mock()
+        self.runtime.transaction.return_value = nullcontext(self.connection)
+        for module in (review_tool_runtime, source_tools, documentation_tools, deliver_tool, finding_tools):
+            self.enterContext(patch.object(module, "postgres_runtime", return_value=self.runtime))
+        self.require_lease = self.enterContext(patch.object(jobs, "require_live_lease"))
+        self.require_lease.return_value = Mock(spec_set=jobs.ReviewJob, part=0)
+        self.enterContext(patch.dict(os.environ, {
+            "REVIEW_AGENT_PROFILE": "default-standard",
+            "REVIEW_AGENT_GITHUB_GATEWAY_URL": "http://review-github-gateway:8646",
+        }, clear=True))
+        self.gateway_factory = self.enterContext(
+            patch.object(review_tool_runtime, "ReviewGitHubGatewayClient", autospec=True)
+        )
+        self.client = self.gateway_factory.return_value
         review_tool_runtime.register_execution_window(7, 3, WINDOW)
         self.addCleanup(review_tool_runtime.release_execution_window, 7, 3)
+
+    def _scope(self, purpose: ReviewPurpose = ReviewPurpose.CODE) -> postgres_runs.ReviewRunScope:
+        return postgres_runs.ReviewRunScope(
+            run=Mock(spec_set=postgres_runs.ReviewRun, id=41, purpose=purpose, status=ReviewStatus.RUNNING),
+            provider_repository_id=1, repository=self.repository, pr_number=1,
+            base_sha="a" * 40, head_sha="b" * 40,
+            resolved_config=self._live_state().resolved_config,
+        )
+
+    def _prepare_documentation_review(self) -> None:
+        run = self._scope(ReviewPurpose.DOCUMENTATION).run
+        self.enterContext(patch.object(postgres_runs, "get_run", return_value=run))
+        self.enterContext(patch.object(
+            documentation_tools.documentation_reviews, "get_result",
+            return_value=Mock(spec_set=DocumentationResult, scope=Mock(spec=DocumentationScope), frozen=False),
+        ))
 
     def test_begin_keeps_transient_initialization_failure_retryable(self) -> None:
         retry_at = datetime(2026, 10, 7, 18, 0, tzinfo=timezone.utc)
         transient = review_tool_runtime.source_error(
             GitHubGatewayRetryable("github_read_unavailable", retry_at=retry_at)
         )
-        lease = review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3)
-        source = review_tool_runtime.GatewaySourceSession(41, lease, Mock())
-        lost = review_tool_runtime.postgres_jobs.ReviewJobLeaseLost(Mock())
+        lost = jobs.ReviewJobLeaseLost(Mock(spec=jobs.ReviewJob))
         rejected = review_tool_runtime.source_error(GitHubGatewayRejected("review_job_lease_lost"))
         busy = LockNotAvailable()
+        self.client.get_review_pull.return_value = ReviewPullSource("example/project", 1, {})
         for failure in (transient, busy, lost, rejected, review_tool_runtime.ToolInputError("invalid snapshot")):
             with (
                 self.subTest(failure=type(failure).__name__),
-                patch.object(source_tools, "gateway_source_session", return_value=source),
-                patch.object(source_tools, "pull_request_identity", return_value=("example/project", 1, {})),
-                patch.object(source_tools, "postgres_runtime"),
                 patch.object(source_tools, "installed_review_contract"),
                 patch.object(source_tools, "initialize_review", side_effect=failure),
                 patch.object(source_tools, "mark_run_failed") as mark_failed,
             ):
                 result = json.loads(
-                    source_tools.review_begin.__wrapped__(
-                        {"existing_run_id": 41}, model_window=WINDOW
-                    )
+                    source_tools.review_begin({"existing_run_id": 41}, session_id=self.session_id)
                 )
             if failure in (transient, busy):
                 mark_failed.assert_not_called()
@@ -152,27 +188,23 @@ class ToolContractTests(unittest.TestCase):
                 mark_failed.assert_not_called()
                 self.assertIn("stop this review turn", result["error"])
             else:
-                self.assertEqual(mark_failed.call_args.kwargs["lease"], lease)
+                self.assertEqual(mark_failed.call_args.kwargs["lease"], self.lease)
 
     def test_delivery_keeps_transient_snapshot_failure_retryable(self) -> None:
         transient = review_tool_runtime.source_error(GitHubGatewayRetryable("github_read_unavailable"))
-        lease = review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3)
-        source = review_tool_runtime.GatewaySourceSession(41, lease, Mock())
-        lost = review_tool_runtime.postgres_jobs.ReviewJobLeaseLost(Mock())
+        lost = jobs.ReviewJobLeaseLost(Mock(spec=jobs.ReviewJob))
         rejected = review_tool_runtime.source_error(GitHubGatewayRejected("review_job_lease_lost"))
         busy = LockNotAvailable()
+        self.client.get_review_pull.return_value = ReviewPullSource("example/project", 1, {"head": {"sha": "a" * 40}})
         for failure in (transient, busy, lost, rejected, review_tool_runtime.ToolInputError("invalid snapshot")):
             with (
                 self.subTest(failure=type(failure).__name__),
-                patch.object(deliver_tool, "gateway_source_session", return_value=source),
-                patch.object(deliver_tool, "pull_request_identity", return_value=("example/project", 1, {"head": {"sha": "a" * 40}})),
-                patch.object(deliver_tool, "postgres_runtime"),
-                patch.object(review_runs, "load_live_run_state", return_value=SimpleNamespace(phase="reviewing", parts=0)),
+                patch.object(review_runs, "load_live_run_state", return_value=self._live_state()),
                 patch.object(deliver_tool, "review_run_snapshot", side_effect=failure),
                 patch.object(deliver_tool, "mark_run_failed") as mark_failed,
                 patch.object(deliver_tool.publish, "prepare_review_publication") as prepare,
             ):
-                result = json.loads(deliver_tool.review_deliver.__wrapped__({"run_id": 41}))
+                result = json.loads(deliver_tool.review_deliver({"run_id": 41}, session_id=self.session_id))
             prepare.assert_not_called()
             if failure in (transient, busy):
                 mark_failed.assert_not_called()
@@ -181,26 +213,19 @@ class ToolContractTests(unittest.TestCase):
                 mark_failed.assert_not_called()
                 self.assertIn("stop this review turn", result["error"])
             else:
-                self.assertEqual(mark_failed.call_args.kwargs["lease"], lease)
+                self.assertEqual(mark_failed.call_args.kwargs["lease"], self.lease)
 
     def test_documentation_file_preserves_provider_retry_deadline(self) -> None:
         retry_at = datetime(2026, 10, 7, 18, 0, tzinfo=timezone.utc)
-        client = Mock()
-        client.get_review_file_page.side_effect = GitHubGatewayRetryable(
+        self.client.get_review_file_page.side_effect = GitHubGatewayRetryable(
             "github_read_unavailable", retry_at=retry_at
         )
-        source = SimpleNamespace(run_id=41, client=client,
-                                 lease=SimpleNamespace(job_id=7, lease_generation=3))
-        with (
-            patch.object(documentation_tools, "gateway_source_session", return_value=source),
-            patch.object(documentation_tools, "_result", return_value=SimpleNamespace(frozen=False)),
-        ):
-            result = json.loads(documentation_tools.docs_file.__wrapped__({"run_id": 41, "path": "README.md"}))
+        self._prepare_documentation_review()
+        result = json.loads(documentation_tools.docs_file(
+            {"run_id": 41, "path": "README.md"}, session_id=self.session_id,
+        ))
         self.assertTrue(result["retryable"])
         self.assertEqual(result["retry_at"], retry_at.isoformat())
-
-    repository = "example-org/example-repository"
-    session_id = "review-agent-job-7-lease-3"
 
     def _java_guidance_result(
         self,
@@ -211,24 +236,14 @@ class ToolContractTests(unittest.TestCase):
         purpose: ReviewPurpose = ReviewPurpose.CODE,
         body: str = "Java guidance body.",
     ) -> tuple[dict[str, object], Mock]:
-        scope = SimpleNamespace(
-            repository=self.repository, pr_number=1, head_sha="b" * 40,
-            resolved_config=self._live_state().resolved_config,
-            run=SimpleNamespace(
-                purpose=purpose, status=SimpleNamespace(value="running"),
-            ),
-        )
-        runtime = self._runtime()
+        def lookup(_connection: object, *, path: str, **_kwargs: object) -> RunFileLookup:
+            return RunFileLookup(files.get(path), True)
+
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, {})
         with (
-            patch.object(review_tool_runtime, "postgres_runtime", return_value=runtime),
-            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease"),
-            patch.object(source_tools, "postgres_runtime", return_value=runtime),
-            patch.object(source_tools, "gateway_source_session", return_value=SimpleNamespace(run_id=41)),
-            patch.object(source_tools, "pull_request_identity", return_value=(self.repository, 1, {})),
             patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
-            patch.object(review_runs.postgres_review_runs, "get_run_scope", return_value=scope),
-            patch.object(review_runs.postgres_coverage, "lookup_run_file",
-                side_effect=lambda *_args, path, **_kwargs: RunFileLookup(files.get(path), True)),
+            patch.object(postgres_runs, "get_run_scope", return_value=self._scope(purpose)),
+            patch.object(review_runs.postgres_coverage, "lookup_run_file", side_effect=lookup),
             patch.object(review_contract, "load_installed_java_guidance", return_value=body) as read,
         ):
             result = json.loads(source_tools.review_java_guidance(
@@ -274,7 +289,7 @@ class ToolContractTests(unittest.TestCase):
 
     def test_java_guidance_does_not_read_companion_for_irrelevant_or_unobserved_context(self) -> None:
         java = "backend/src/main/java/example/Service.java"
-        cases = (
+        cases: tuple[tuple[str, str, dict[str, RunFile]], ...] = (
             ("backend/service.py", java, {java: self._guidance_file(java, changed=False)}),
             ("frontend/component.tsx", java, {java: self._guidance_file(java, changed=False)}),
             ("frontend/package.json", java, {java: self._guidance_file(java, changed=False)}),
@@ -318,31 +333,20 @@ class ToolContractTests(unittest.TestCase):
             smallest_fix="Include the required field.", rule_id="documentation.accuracy",
             path="docs/api.md", symbol="", anchor="Request example",
         ) for index in range(1, 13))
-        runtime = self._runtime()
-        with (
-            patch.object(documentation_tools, "gateway_source_session", return_value=SimpleNamespace(run_id=41)),
-            patch.object(documentation_tools, "_result", return_value=SimpleNamespace(scope=object())),
-            patch.object(documentation_tools, "postgres_runtime", return_value=runtime),
-            patch.object(documentation_tools.documentation_reviews, "previous_findings", return_value=previous),
-        ):
-            result = json.loads(documentation_tools.docs_scope.__wrapped__({
+        self._prepare_documentation_review()
+        with patch.object(documentation_tools.documentation_reviews, "previous_findings", return_value=previous):
+            result = json.loads(documentation_tools.docs_scope({
                 "run_id": 41, "section": "previous_findings", "page": 2, "limit": 5,
-            }))
+            }, session_id=self.session_id))
             self.assertEqual(result["total"], 12)
             self.assertEqual(result["next_page"], 3)
             self.assertEqual([item["local_reference"] for item in result["items_untrusted"]],
                              ["F6", "F7", "F8", "F9", "F10"])
             self.assertEqual(result["items_untrusted"][0]["anchor"], "Request example")
-            rejected = json.loads(documentation_tools.docs_scope.__wrapped__({
+            rejected = json.loads(documentation_tools.docs_scope({
                 "run_id": 41, "section": "previous_findings", "limit": 11,
-            }))
+            }, session_id=self.session_id))
             self.assertIn("limit must be between 1 and 10", rejected["error"])
-
-    @staticmethod
-    def _runtime() -> Mock:
-        runtime = Mock()
-        runtime.transaction.return_value = nullcontext(Mock())
-        return runtime
 
     @staticmethod
     def _live_state() -> review_runs.LiveRunState:
@@ -376,11 +380,8 @@ class ToolContractTests(unittest.TestCase):
             "head": {"sha": "b" * 40},
             "changed_files": 2,
         }
-        client = Mock()
-        client.get_review_pull.return_value = SimpleNamespace(
-            repository=self.repository, pr_number=1, payload=pull
-        )
-        client.get_changed_files_page.return_value = ReviewSourceBytes(
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
+        self.client.get_changed_files_page.return_value = ReviewSourceBytes(
             state="ok", truncated=False, headers={},
             body=json.dumps([{
                 "filename": "src/app.py", "status": "modified", "sha": "c" * 40,
@@ -388,18 +389,13 @@ class ToolContractTests(unittest.TestCase):
                 "patch": "@@ -1 +1 @@\n-old\n+new",
             }]).encode(),
         )
-        source = review_tool_runtime.GatewaySourceSession(
-            run_id=41,
-            lease=review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3),
-            client=client,
-        )
+        source = review_tool_runtime.GatewaySourceSession(41, self.lease, self.client)
         state = self._live_state()
         incomplete = replace(
             state.file_index,
             changed_files_reported=2,
             registration_complete=False,
         )
-        runtime = self._runtime()
         with (
             patch.object(review_runs, "load_live_run_state", return_value=replace(
                 state, phase="accepted", file_index=incomplete,
@@ -410,7 +406,7 @@ class ToolContractTests(unittest.TestCase):
             patch.object(source_tools, "prepare_graph") as graph,
         ):
             result = review_source_initialization.initialize_review(
-                source, runtime, TEST_REVIEW_CONTRACT
+                source, self.runtime, TEST_REVIEW_CONTRACT
             )
 
         self.assertEqual(result.phase, "collecting_diff")
@@ -418,31 +414,24 @@ class ToolContractTests(unittest.TestCase):
         self.assertFalse(result.file_index.registration_complete)
         self.assertEqual(result.subject.run_id, 41)
         self.assertEqual([call.kwargs["phase"] for call in snapshot.call_args_list], ["accepted", "fetching_pr"])
-        self.assertTrue(all(call.args[0] is runtime for call in snapshot.call_args_list))
+        self.assertTrue(all(call.args[0] is self.runtime for call in snapshot.call_args_list))
         self.assertEqual([call.args for call in advance.call_args_list], [
-            (runtime, result.subject, "fetching_pr"), (runtime, result.subject, "collecting_diff"),
+            (self.runtime, result.subject, "fetching_pr"), (self.runtime, result.subject, "collecting_diff"),
         ])
         self.assertEqual(register.call_args.kwargs["files"][0]["path"], "src/app.py")
         self.assertEqual(register.call_args.kwargs["changed_files_reported"], 2)
         graph.assert_not_called()
 
     def test_begin_reports_changed_file_length_limit_without_disclosing_the_name(self) -> None:
-        source = SimpleNamespace(
-            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
-        )
         pull = {"changed_files": 1}
-        source.client.get_review_pull.return_value = SimpleNamespace(
-            repository=self.repository, pr_number=1, payload=pull
-        )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         name = "private/" + "dir/" * 122 + "a.py "
-        source.client.get_changed_files_page.return_value = ReviewSourceBytes(
+        self.client.get_changed_files_page.return_value = ReviewSourceBytes(
             state="ok", truncated=False, headers={}, body=json.dumps([{"filename": name}]).encode(),
         )
         state = self._live_state()
         incomplete = replace(state.file_index, registration_complete=False, changed_files_registered=0)
         with (
-            patch.object(source_tools, "gateway_source_session", return_value=source),
-            patch.object(source_tools, "postgres_runtime", return_value=self._runtime()),
             patch.object(source_tools, "installed_review_contract", return_value=TEST_REVIEW_CONTRACT),
             patch.object(review_runs, "load_live_run_state", return_value=replace(
                 state, phase="fetching_pr", file_index=incomplete,
@@ -451,56 +440,39 @@ class ToolContractTests(unittest.TestCase):
             patch.object(source_tools, "mark_run_failed") as failed,
         ):
             result = json.loads(
-                source_tools.review_begin.__wrapped__({"existing_run_id": 41}, model_window=WINDOW)
+                source_tools.review_begin({"existing_run_id": 41}, session_id=self.session_id)
             )
         for message in (result["error"], failed.call_args.kwargs["failure_detail"]):
             self.assertIn("1 to 500 characters", message)
             self.assertNotIn("private", message)
 
     def test_shared_initialization_rejects_contract_drift_before_collecting_sources(self) -> None:
-        client = Mock()
-        client.get_review_pull.return_value = SimpleNamespace(
-            repository=self.repository, pr_number=1, payload={"state": "open"}
-        )
-        source = review_tool_runtime.GatewaySourceSession(
-            run_id=41,
-            lease=review_tool_runtime.postgres_jobs.WorkerLeaseSession(7, 3),
-            client=client,
-        )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, {"state": "open"})
+        source = review_tool_runtime.GatewaySourceSession(41, self.lease, self.client)
         with (
             patch.object(review_runs, "load_live_run_state", return_value=self._live_state()),
             patch.object(review_runs, "advance_live_phase") as advance,
             self.assertRaises(review_contract.ReviewContractError),
         ):
             review_source_initialization.initialize_review(
-                source, self._runtime(), replace(TEST_REVIEW_CONTRACT, model="different")
+                source, self.runtime, replace(TEST_REVIEW_CONTRACT, model="different")
             )
         advance.assert_not_called()
-        client.get_changed_files_page.assert_not_called()
+        self.client.get_changed_files_page.assert_not_called()
 
     def test_source_schemas_accept_only_run_scoped_authority(self) -> None:
-        source_schemas = (
-            schemas.REVIEW_AGENT_BEGIN,
-            schemas.REVIEW_AGENT_PR_FILES,
-            schemas.pr_diff_schema(capacity.current()),
-            schemas.REVIEW_AGENT_PR_FILE,
-            schemas.REVIEW_AGENT_JAVA_GUIDANCE,
-            schemas.REVIEW_AGENT_MEMORY_CONTEXT,
-            schemas.REVIEW_AGENT_MEMORY_RECORD,
-            schemas.REVIEW_AGENT_DELIVER,
-        )
-        for schema in source_schemas:
-            parameters = schema["parameters"]
-            self.assertFalse(parameters["additionalProperties"])
-            properties = parameters["properties"]
-            self.assertNotIn("repository", properties)
-            self.assertNotIn("pr_number", properties)
-            self.assertNotIn("head_sha", properties)
-
-        self.assertEqual(
-            schemas.REVIEW_AGENT_BEGIN["parameters"]["required"],
-            ["existing_run_id"],
-        )
+        for schema, _ in review_tools(capacity.current()):
+            with self.subTest(tool=schema["name"]):
+                parameters = schema["parameters"]
+                self.assertFalse(parameters["additionalProperties"])
+                properties = parameters["properties"]
+                self.assertNotIn("repository", properties)
+                self.assertNotIn("pr_number", properties)
+                self.assertNotIn("head_sha", properties)
+                if schema["name"] == "review_agent_begin":
+                    self.assertEqual(parameters["required"], ["existing_run_id"])
+                else:
+                    self.assertIn("run_id", parameters["required"])
 
     def test_worker_continues_the_exact_run_without_starting_another(self) -> None:
         pull = {
@@ -518,23 +490,8 @@ class ToolContractTests(unittest.TestCase):
             },
             "changed_files": 1,
         }
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-        )
-        runtime = self._runtime()
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         with (
-            patch.object(review_tool_runtime, "postgres_runtime", return_value=runtime),
-            patch.object(source_tools, "postgres_runtime", return_value=runtime),
-            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease"),
-            patch.object(
-                source_tools, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                source_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 1, pull),
-            ),
             patch.object(
                 review_runs,
                 "load_live_run_state",
@@ -564,11 +521,6 @@ class ToolContractTests(unittest.TestCase):
                 review_contract,
                 "load_installed_contract",
                 return_value=TEST_REVIEW_CONTRACT,
-            ),
-            patch.dict(
-                os.environ,
-                {"REVIEW_AGENT_PROFILE": "default-standard"},
-                clear=True,
             ),
         ):
             result = json.loads(
@@ -637,8 +589,7 @@ class ToolContractTests(unittest.TestCase):
                 partial_line=False,
             )
 
-        client = Mock()
-        client.get_review_file_page.side_effect = [
+        self.client.get_review_file_page.side_effect = [
             page(
                 'version = 1\ncontext = ["context/platform.md", '
                 '"context/service.md"]'
@@ -647,12 +598,6 @@ class ToolContractTests(unittest.TestCase):
             page("The platform owns authentication."),
             page("This service owns billing reconciliation."),
         ]
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-            client=client,
-        )
-        runtime = self._runtime()
         stored: list[repository_guidance_context.RepositoryGuidanceContext] = []
 
         def load_context(*_args: object, **_kwargs: object):
@@ -668,18 +613,8 @@ class ToolContractTests(unittest.TestCase):
             stored.append(context)
             return context
 
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         with (
-            patch.object(review_tool_runtime, "postgres_runtime", return_value=runtime),
-            patch.object(source_tools, "postgres_runtime", return_value=runtime),
-            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease"),
-            patch.object(
-                source_tools, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                source_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 1, pull),
-            ),
             patch.object(
                 review_runs,
                 "load_live_run_state",
@@ -690,7 +625,7 @@ class ToolContractTests(unittest.TestCase):
                 "load_live_snapshot",
                 return_value=_snapshot(pull),
             ),
-            patch.object(review_runs, "_require_live_scope"),
+            patch.object(postgres_runs, "get_run_scope", return_value=self._scope()),
             patch.object(
                 review_runs.postgres_repository_guidance,
                 "load_context",
@@ -712,11 +647,6 @@ class ToolContractTests(unittest.TestCase):
                 review_contract,
                 "load_installed_contract",
                 return_value=TEST_REVIEW_CONTRACT,
-            ),
-            patch.dict(
-                os.environ,
-                {"REVIEW_AGENT_PROFILE": "default-standard"},
-                clear=True,
             ),
         ):
             first = json.loads(
@@ -757,7 +687,7 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(
             [
                 call.kwargs["path"]
-                for call in client.get_review_file_page.call_args_list
+                for call in self.client.get_review_file_page.call_args_list
             ],
             [
                 ".review-agent/config.toml",
@@ -767,7 +697,7 @@ class ToolContractTests(unittest.TestCase):
             ],
         )
         self.assertEqual(first_guidance, second_guidance)
-        self.assertEqual(client.get_review_file_page.call_count, 4)
+        self.assertEqual(self.client.get_review_file_page.call_count, 4)
         self.assertEqual(len(stored), 1)
 
     def test_split_overviews_keep_gap_counts_but_only_the_final_shows_global_examples(self) -> None:
@@ -786,10 +716,6 @@ class ToolContractTests(unittest.TestCase):
             },
             "changed_files": 120,
         }
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-        )
         decisions = tuple(
             RepositoryDecision(
                 id=f"ADR-{number:04d}",
@@ -823,24 +749,13 @@ class ToolContractTests(unittest.TestCase):
             state.file_index, changed_files_reported=120, changed_files_registered=120,
             by_diff_state=(("complete", 70), ("unseen", 50)), sample_paths=paths,
         )
-        runtime = self._runtime()
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         with (
-            patch.object(review_tool_runtime, "postgres_runtime", return_value=runtime),
-            patch.object(source_tools, "postgres_runtime", return_value=runtime),
-            patch.object(review_tool_runtime.postgres_jobs, "require_live_lease") as lease,
             patch.object(
                 source_tools.review_parts, "begin_part",
                 return_value=source_tools.review_parts.PartBriefing(
                     part=2, parts=2, assigned_files=60, earlier=(),
                 ),
-            ),
-            patch.object(
-                source_tools, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                source_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 1, pull),
             ),
             patch.object(
                 review_runs,
@@ -861,30 +776,19 @@ class ToolContractTests(unittest.TestCase):
                 return_value=stored,
             ),
             patch.object(
-                capacity,
-                "current",
-                return_value=capacity.CapacityLimits(
-                    result_max_chars=7_000,
-                    text_page_max_chars=1_000,
-                    response_max_chars=7_000,
-                ),
-            ),
-            patch.object(
                 review_contract,
                 "load_installed_contract",
                 return_value=TEST_REVIEW_CONTRACT,
             ),
-            patch.dict(
-                os.environ,
-                {"REVIEW_AGENT_PROFILE": "default-standard"},
-                clear=True,
-            ),
         ):
-            lease.return_value.part = 2
+            review_tool_runtime.register_execution_window(
+                7, 3, replace(WINDOW, result_chars=7_000, turn_chars=7_000),
+            )
+            self.require_lease.return_value.part = 2
             part = json.loads(source_tools.review_begin(
                 {"existing_run_id": 41}, session_id=self.session_id,
             ))
-            lease.return_value.part = 0
+            self.require_lease.return_value.part = 0
             payload = source_tools.review_begin(
                 {"existing_run_id": 41}, session_id=self.session_id,
             )
@@ -930,38 +834,16 @@ class ToolContractTests(unittest.TestCase):
                 ),
             ),
         )
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-        )
-        with (
-            patch.object(
-                source_tools, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                source_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 1, pull),
-            ),
-            patch.object(
-                source_tools,
-                "postgres_runtime",
-                return_value=self._runtime(),
-            ),
-            patch.object(
-                review_runs,
-                "load_live_changed_file_page",
-                return_value=page,
-            ) as load_page,
-        ):
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
+        with patch.object(review_runs, "load_live_changed_file_page", return_value=page) as load_page:
             result = json.loads(
-                source_tools.pr_files.__wrapped__(
-                    {"run_id": 41, "changed_only": False, "cursor": "a.py "}
+                source_tools.pr_files(
+                    {"run_id": 41, "changed_only": False, "cursor": "a.py "}, session_id=self.session_id,
                 )
             )
             rejected = json.loads(
-                source_tools.pr_files.__wrapped__(
-                    {"run_id": 41, "diff_state": "skimmed"}
+                source_tools.pr_files(
+                    {"run_id": 41, "diff_state": "skimmed"}, session_id=self.session_id,
                 )
             )
 
@@ -977,68 +859,34 @@ class ToolContractTests(unittest.TestCase):
             "diff --git a/big.py b/big.py\n--- /dev/null\n+++ b/big.py\n" + patch_text
         )
         pull = {"changed_files": 1, "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}
-        for state in ("ok", "diff_unavailable"):
-            client = Mock()
-            client.get_review_diff.return_value = SimpleNamespace(
-                state=state,
-                body=text.encode("utf-8"),
-                truncated=False,
-            )
-            source = SimpleNamespace(
-                run_id=41,
-                lease=SimpleNamespace(job_id=7, lease_generation=3),
-                client=client,
-            )
-            index = SimpleNamespace(
-                files=[
-                    {
-                        "path": "big.py",
-                        "previous_path": None,
-                        "status": "added",
-                        "patch_state": "available",
-                        "patch": patch_text,
-                    }
-                ],
-                index_state="complete",
-            )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
+        self.client.get_changed_files_page.return_value = ReviewSourceBytes(
+            "ok", json.dumps([{"filename": "big.py", "status": "added", "patch": patch_text}]).encode(),
+            False, {},
+        )
+        for state, expected_source in (("ok", "rendered"), ("diff_unavailable", "per_file_patch")):
+            self.client.get_review_diff.return_value = ReviewSourceBytes(state, text.encode(), False, {})
             with (
                 self.subTest(state=state),
                 patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
                 patch.object(
-                    source_tools, "gateway_source_session", return_value=source
-                ),
-                patch.object(
-                    source_tools,
-                    "pull_request_identity",
-                    return_value=(self.repository, 1, pull),
-                ),
-                patch.object(
                     source_tools, "review_run_snapshot", return_value=pull
-                ),
-                patch.object(
-                    source_tools,
-                    "_enumerate_changed_file_index",
-                    return_value=index,
-                ),
-                patch.object(
-                    source_tools,
-                    "postgres_runtime",
-                    return_value=self._runtime(),
                 ),
                 patch.object(
                     review_runs, "record_live_diff_result"
                 ) as record,
             ):
                 result = json.loads(
-                    source_tools.pr_diff.__wrapped__(
+                    source_tools.pr_diff(
                         {
                             "run_id": 41,
                             "path": "big.py",
                             "max_chars": 1000,
                             "start_char": 1000,
-                        }
+                        }, session_id=self.session_id,
                     )
                 )
+            self.assertEqual(result["diff_source"], expected_source)
             self.assertEqual(result["diff"], text[1000:2000])
             self.assertEqual(result["next_start_char"], 2000)
             self.assertTrue(result["truncated"])
@@ -1052,10 +900,7 @@ class ToolContractTests(unittest.TestCase):
 
     def test_terminal_per_file_handoff_records_only_registered_paths(self) -> None:
         pull = {"changed_files": 1, "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}
-        source = SimpleNamespace(
-            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
-        )
-        source.client.get_review_diff.return_value = SimpleNamespace(state="diff_unavailable")
+        self.client.get_review_diff.return_value = ReviewSourceBytes("diff_unavailable", b"", False, {})
         registered = RunFile(
             path="missing.py",
             change_status="modified",
@@ -1070,19 +915,14 @@ class ToolContractTests(unittest.TestCase):
             ("complete", registered, ("missing.py",), "not_in_changed_files"),
             ("incomplete", registered, (), "not_in_changed_index"),
         )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         for index_state, item, expected, path_state in cases:
-            index = SimpleNamespace(files=[], index_state=index_state)
+            files = b'[{"filename":"other.py","status":"modified"}]' if index_state == "complete" else b"[]"
+            self.client.get_changed_files_page.return_value = ReviewSourceBytes("ok", files, False, {})
             with (
                 self.subTest(index_state=index_state, registered=item is not None),
                 patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
-                patch.object(source_tools, "gateway_source_session", return_value=source),
-                patch.object(source_tools, "pull_request_identity", return_value=(self.repository, 1, pull)),
                 patch.object(source_tools, "review_run_snapshot", return_value=pull),
-                patch.object(
-                    source_tools,
-                    "_enumerate_changed_file_index",
-                    return_value=index,
-                ),
                 patch.object(
                     review_runs,
                     "lookup_live_run_file",
@@ -1094,18 +934,14 @@ class ToolContractTests(unittest.TestCase):
                 patch.object(
                     review_runs, "record_live_diff_result"
                 ) as record,
-                patch.object(
-                    source_tools,
-                    "postgres_runtime",
-                    return_value=self._runtime(),
-                ),
             ):
                 result = json.loads(
-                    source_tools.pr_diff.__wrapped__({"run_id": 41, "path": "missing.py"})
+                    source_tools.pr_diff({"run_id": 41, "path": "missing.py"}, session_id=self.session_id)
                 )
 
             exposure = record.call_args.args[2]
             self.assertEqual(exposure.unavailable_paths, expected)
+            self.assertEqual(result["changed_file_index_state"], index_state)
             self.assertEqual(result["path_state"], path_state)
             self.assertEqual(result["unavailable_paths"], list(expected))
             self.assertTrue(result["terminal"])
@@ -1115,8 +951,7 @@ class ToolContractTests(unittest.TestCase):
             "base": {"sha": "a" * 40},
             "head": {"sha": "b" * 40},
         }
-        client = Mock()
-        client.get_review_file_page.return_value = ReviewFilePage(
+        self.client.get_review_file_page.return_value = ReviewFilePage(
             state="ok",
             repository=self.repository,
             revision="a" * 40,
@@ -1126,88 +961,46 @@ class ToolContractTests(unittest.TestCase):
             complete_lines=1,
             partial_line=False,
         )
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-            client=client,
-        )
-        snapshot = SimpleNamespace(
-            pull=pull,
-            run=SimpleNamespace(base_sha="a" * 40, head_sha="b" * 40),
-        )
-        run_file = SimpleNamespace(
-            item=SimpleNamespace(
-                is_changed_path=True,
-                change_status="renamed",
-                previous_path="src/old.py",
-            ),
+        run_file = RunFileLookup(
+            item=RunFile("src/new.py", "renamed", "src/old.py", "backend", "normal", DiffState.UNSEEN, True),
             registration_complete=True,
         )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         with (
-            patch.object(
-                source_tools, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                source_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 1, pull),
-            ),
-            patch.object(
-                source_tools,
-                "postgres_runtime",
-                return_value=self._runtime(),
-            ),
             patch.object(
                 review_runs,
                 "load_live_file_context",
-                return_value=(snapshot, run_file),
+                return_value=(_snapshot(pull), run_file),
             ),
             patch.object(
                 review_runs, "record_live_source_read"
             ) as record,
         ):
-            result = json.loads(
-                source_tools.pr_file.__wrapped__(
-                    {"run_id": 41, "path": "src/new.py", "side": "base"}
-                )
-            )
+            args = {"run_id": 41, "path": "src/new.py", "side": "base"}
+            result = json.loads(source_tools.pr_file(args, session_id=self.session_id))
             # On a small window the page is read within the session's result
             # limit even when every character must be JSON-escaped.
-            small = capacity.for_window(
-                ModelWindow(
-                    context_tokens=128_000,
-                    result_chars=76_800,
-                    turn_chars=153_600,
-                    compaction_tokens=102_400,
-                )
+            small_window = ModelWindow(
+                context_tokens=128_000, result_chars=76_800, turn_chars=153_600, compaction_tokens=102_400,
             )
+            small = capacity.for_window(small_window)
             escaped = "1: " + "\x1b" * (small.text_page_max_chars - 3)
-            client.get_review_file_page.return_value = replace(
-                client.get_review_file_page.return_value,
+            self.client.get_review_file_page.return_value = replace(
+                self.client.get_review_file_page.return_value,
                 content=escaped,
                 complete_lines=0,
                 partial_line=True,
             )
-            with capacity.execution(small):
-                partial = source_tools.pr_file.__wrapped__(
-                    {"run_id": 41, "path": "src/new.py", "side": "base"}
-                )
+            review_tool_runtime.register_execution_window(7, 3, small_window)
+            partial = source_tools.pr_file(args, session_id=self.session_id)
             # A page the session's result budget cannot carry is refused unrecorded.
-            with capacity.execution(
-                capacity.CapacityLimits(
-                    result_max_chars=200, text_page_max_chars=1_000, response_max_chars=200
-                )
-            ):
-                rejected = json.loads(
-                    source_tools.pr_file.__wrapped__(
-                        {"run_id": 41, "path": "src/new.py", "side": "base"}
-                    )
-                )
+            review_tool_runtime.register_execution_window(7, 3, replace(small_window, result_chars=8_000))
+            rejected = json.loads(source_tools.pr_file(args, session_id=self.session_id))
 
         self.assertEqual(result["content"], "1: previous content")
-        self.assertEqual(client.get_review_file_page.call_args.kwargs["path"], "src/old.py")
+        self.assertEqual(self.client.get_review_file_page.call_args.kwargs["path"], "src/old.py")
         self.assertEqual(
-            client.get_review_file_page.call_args_list[1].kwargs["max_chars"],
+            self.client.get_review_file_page.call_args_list[1].kwargs["max_chars"],
             small.text_page_max_chars,
         )
         self.assertLessEqual(len(partial), small.result_max_chars)
@@ -1222,8 +1015,7 @@ class ToolContractTests(unittest.TestCase):
             "base": {"sha": "a" * 40},
             "head": {"sha": "b" * 40},
         }
-        client = Mock()
-        client.get_review_file_page.return_value = ReviewFilePage(
+        self.client.get_review_file_page.return_value = ReviewFilePage(
             state="ok",
             repository=self.repository,
             revision="c" * 40,
@@ -1233,45 +1025,26 @@ class ToolContractTests(unittest.TestCase):
             complete_lines=1,
             partial_line=False,
         )
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-            client=client,
-        )
-        snapshot = SimpleNamespace(
-            pull=pull,
-            run=SimpleNamespace(base_sha="a" * 40, head_sha="b" * 40),
-        )
-        run_file = SimpleNamespace(item=None, registration_complete=True)
+        run_file = RunFileLookup(item=None, registration_complete=True)
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 1, pull)
         with (
-            patch.object(
-                source_tools, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                source_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 1, pull),
-            ),
-            patch.object(
-                source_tools,
-                "postgres_runtime",
-                return_value=self._runtime(),
-            ),
             patch.object(
                 review_runs,
                 "load_live_file_context",
-                return_value=(snapshot, run_file),
+                return_value=(_snapshot(pull), run_file),
             ),
+            patch.object(review_runs, "record_live_source_read") as record,
         ):
             result = json.loads(
-                source_tools.pr_file.__wrapped__(
-                    {"run_id": 41, "path": "src/app.py", "side": "head"}
+                source_tools.pr_file(
+                    {"run_id": 41, "path": "src/app.py", "side": "head"}, session_id=self.session_id,
                 )
             )
 
         self.assertEqual(
             result["error"], "GitHub gateway returned a different review subject"
         )
+        record.assert_not_called()
 
     def test_missing_worker_session_fails_before_source_or_database_work(self) -> None:
         with (
@@ -1290,20 +1063,18 @@ class ToolContractTests(unittest.TestCase):
         runtime.assert_not_called()
 
     def test_graph_context_matches_repository_and_commit_and_fails_without_blocking_source_work(self) -> None:
-        source = SimpleNamespace(run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3))
         pull = {"head": {"sha": "a" * 40, "repo": {"id": 91}}}
         response = {"status": "ready", "repository_id": 91, "head_sha": "a" * 40,
                     "results": [{"path": "validation.py", "line_start": 3, "line_end": 8}]}
         args = {"run_id": 41, "pattern": "callers_of", "target": "validate_default"}
+        self.client.get_review_pull.return_value = ReviewPullSource("example/project", 12, pull)
         with (
             patch.dict(os.environ, {"REVIEW_AGENT_CODE_GRAPH_URL": "http://graph:8647"}),
-            patch.object(related_code_tool, "gateway_source_session", return_value=source),
-            patch.object(related_code_tool, "pull_request_identity", return_value=("example/project", 12, pull)),
             patch.object(related_code_tool, "review_run_snapshot", return_value=pull) as snapshot,
             patch.object(related_code_tool, "request_graph", return_value=response) as graph,
         ):
             with self.assertLogs("review_agent.tools.related_code", level="INFO") as logs:
-                result = json.loads(related_code_tool.related_code.__wrapped__(args))
+                result = json.loads(related_code_tool.related_code(args, session_id=self.session_id))
             self.assertEqual(
                 logs.output,
                 ["INFO:review_agent.tools.related_code:Code graph query run_id=41 "
@@ -1314,48 +1085,63 @@ class ToolContractTests(unittest.TestCase):
             self.assertEqual(snapshot.call_count, 2)
             for mismatch in ({**response, "repository_id": 92}, {**response, "head_sha": "b" * 40}):
                 graph.return_value = mismatch
-                result = json.loads(related_code_tool.related_code.__wrapped__(args))
+                result = json.loads(related_code_tool.related_code(args, session_id=self.session_id))
                 self.assertEqual(result["status"], "unavailable")
                 self.assertNotIn("results", result)
             graph.side_effect = GraphError("service unavailable")
             with self.assertLogs("review_agent.tools.related_code", level="INFO") as logs:
-                result = json.loads(related_code_tool.related_code.__wrapped__(args))
+                result = json.loads(related_code_tool.related_code(args, session_id=self.session_id))
             self.assertIn("run_id=41 status=unavailable results=0", logs.output[0])
             self.assertEqual(result["status"], "unavailable")
             self.assertNotIn("error", result)
 
     def test_every_model_handler_requires_a_worker_lease(self) -> None:
+        next_session = jobs.WorkerLeaseSession(7, 4).encode()
         for schema, handler in review_tools(capacity.current()):
             with self.subTest(tool=schema["name"]):
-                result = json.loads(handler({"run_id": 41, "existing_run_id": 41}))
+                field = "existing_run_id" if schema["name"] == "review_agent_begin" else "run_id"
+                args = {field: 41}
+                result = json.loads(handler(args))
                 self.assertEqual(
                     result["error"],
                     "a live review worker lease is required; stop this review turn",
                 )
+                self.require_lease.side_effect = jobs.ReviewJobLeaseLost(Mock(spec=jobs.ReviewJob))
+                lost = json.loads(handler(args, session_id=self.session_id))
+                self.assertIn("lease is no longer current", lost["error"])
+                self.require_lease.assert_called_with(
+                    self.connection, job_id=7, review_run_id=41, lease_generation=3,
+                )
+
+                self.require_lease.side_effect = None
+                unadmitted = json.loads(handler(args, session_id=next_session))
+                self.assertIn("execution was not admitted", unadmitted["error"])
+                self.require_lease.assert_called_with(
+                    self.connection, job_id=7, review_run_id=41, lease_generation=4,
+                )
+        self.gateway_factory.assert_not_called()
 
     def test_memory_record_rejects_oversized_batches_before_loading_files(self) -> None:
-        source = SimpleNamespace(run_id=41, client=Mock())
         pull = {"state": "open", "head": {"sha": "b" * 40}, "changed_files": 3001}
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 7, pull)
         with (
-            patch.object(finding_tools, "gateway_source_session", return_value=source),
-            patch.object(finding_tools, "pull_request_identity", return_value=(self.repository, 7, pull)),
             patch.object(finding_tools, "review_run_snapshot", return_value=pull) as snapshot,
             patch.object(review_runs, "reopen_live_finding_collection") as reopen,
         ):
-            result = json.loads(finding_tools.record_review_findings.__wrapped__(
-                {"run_id": 41, "findings": [{"path": "flags.py"}] * 201}
+            result = json.loads(finding_tools.record_review_findings(
+                {"run_id": 41, "findings": [{"path": "flags.py"}] * 201}, session_id=self.session_id,
             ))
         snapshot.assert_called_once()
         reopen.assert_not_called()
-        self.assertFalse(source.client.mock_calls)
+        self.assertEqual(
+            self.client.mock_calls,
+            [call.get_review_pull(run_id=41, job_id=7, lease_generation=3)],
+        )
         self.assertEqual(result["error"], "findings exceeds operational safety limit of 200")
 
     def test_memory_record_keeps_only_suggestion_patches_and_hides_machine_metadata(self) -> None:
-        source = SimpleNamespace(
-            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
-        )
         hunk = "@@ -1 +1 @@\n-safe = None\n+safe = False"
-        source.client.get_changed_files_page.return_value = ReviewSourceBytes(
+        self.client.get_changed_files_page.return_value = ReviewSourceBytes(
             state="ok", truncated=False, headers={},
             body=json.dumps([
                 {"filename": "unrelated.py", "sha": "e" * 40, "patch": "@@ -1 +1 @@\n-x\n+y"},
@@ -1368,22 +1154,8 @@ class ToolContractTests(unittest.TestCase):
             "expected_text": "safe = False", "replacement_text": "safe = True",
         }
         pull = {"state": "open", "head": {"sha": "b" * 40}}
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 7, pull)
         with (
-            patch.object(
-                finding_tools,
-                "gateway_source_session",
-                return_value=source,
-            ),
-            patch.object(
-                finding_tools,
-                "pull_request_identity",
-                return_value=(self.repository, 7, pull),
-            ),
-            patch.object(
-                finding_tools,
-                "postgres_runtime",
-                return_value=self._runtime(),
-            ),
             patch.object(review_runs, "reopen_live_finding_collection"),
             patch.object(
                 finding_tools,
@@ -1396,15 +1168,15 @@ class ToolContractTests(unittest.TestCase):
             patch.object(
                 finding_tools.review_findings,
                 "record_live_findings",
-                return_value=SimpleNamespace(items=(), suggestions_recorded=0),
+                return_value=finding_tools.review_findings.LiveFindingRecordResult(items=(), suggestions_recorded=0),
             ) as record,
         ):
             result = json.loads(
-                finding_tools.record_review_findings.__wrapped__(
+                finding_tools.record_review_findings(
                     {"run_id": 41, "findings": [
                         {"path": "other.py"},
                         {"path": "flags.py", "suggestion": suggestion},
-                    ]}
+                    ]}, session_id=self.session_id,
                 )
             )
 
@@ -1419,27 +1191,14 @@ class ToolContractTests(unittest.TestCase):
     def test_delivery_retries_a_recoverable_changed_path_coverage_gap(self) -> None:
         key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
         diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
-        runtime = self._runtime()
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-        )
         pull = {"state": "open", "head": {"sha": "b" * 40}}
         state = self._live_state()
         index = replace(
             state.file_index, changed_files_reported=2, changed_files_registered=2,
             by_diff_state=(("unseen", 1), ("complete", 1)),
         )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 7, pull)
         with (
-            patch.object(deliver_tool, "postgres_runtime", return_value=runtime),
-            patch.object(
-                deliver_tool, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                deliver_tool,
-                "pull_request_identity",
-                return_value=(self.repository, 7, pull),
-            ),
             patch.object(
                 review_runs,
                 "load_live_run_state",
@@ -1456,7 +1215,7 @@ class ToolContractTests(unittest.TestCase):
             ) as prepare,
         ):
             result = json.loads(
-                deliver_tool.review_deliver.__wrapped__({"run_id": 41})
+                deliver_tool.review_deliver({"run_id": 41}, session_id=self.session_id)
             )
 
         self.assertEqual(result["stage"], "validation_failed")
@@ -1473,29 +1232,16 @@ class ToolContractTests(unittest.TestCase):
     def test_delivery_publishes_after_one_coverage_recovery_attempt(self) -> None:
         key = diff_cache.DiffSnapshotKey(self.repository, 7, 41, None, None, "a" * 40, "b" * 40, 3001)
         diff_cache.snapshots.put(key, "patches", diff_cache.DiffSnapshot(None))
-        runtime = self._runtime()
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-        )
         pull = {"state": "open", "head": {"sha": "b" * 40}}
-        prepared = SimpleNamespace(
+        prepared = deliver_tool.publish.PreparedPublication(
             publication_id=81,
             findings_count=0,
             suggestions_count=0,
             resolved_count=0,
             ignored_previous_verdicts=(),
         )
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 7, pull)
         with (
-            patch.object(deliver_tool, "postgres_runtime", return_value=runtime),
-            patch.object(
-                deliver_tool, "gateway_source_session", return_value=source
-            ),
-            patch.object(
-                deliver_tool,
-                "pull_request_identity",
-                return_value=(self.repository, 7, pull),
-            ),
             patch.object(
                 review_runs,
                 "load_live_run_state",
@@ -1507,22 +1253,13 @@ class ToolContractTests(unittest.TestCase):
                 return_value=pull,
             ),
             patch.object(
-                deliver_tool.settings.ReviewAgentSettings,
-                "from_environment",
-                return_value=SimpleNamespace(
-                    feedback_enabled=False,
-                    publish_max_bytes=100_000,
-                    publication_max_attempts=3,
-                ),
-            ),
-            patch.object(
                 deliver_tool.publish,
                 "prepare_review_publication",
                 return_value=prepared,
             ) as prepare,
         ):
             result = json.loads(
-                deliver_tool.review_deliver.__wrapped__({"run_id": 41})
+                deliver_tool.review_deliver({"run_id": 41}, session_id=self.session_id)
             )
 
         self.assertEqual(result["stage"], "queued_for_publication")
@@ -1572,33 +1309,14 @@ class ToolContractTests(unittest.TestCase):
     def test_delivery_preserves_primary_error_when_failure_state_write_fails(
         self,
     ) -> None:
-        runtime = self._runtime()
-        source = SimpleNamespace(
-            run_id=41,
-            lease=SimpleNamespace(job_id=7, lease_generation=3),
-        )
         pull = {"state": "open", "head": {"sha": "b" * 40}}
         secret_detail = "postgresql://operator:secret@example.test/reviews"
+        self.client.get_review_pull.return_value = ReviewPullSource(self.repository, 7, pull)
         with (
-            patch.object(
-                deliver_tool,
-                "gateway_source_session",
-                return_value=source,
-            ),
-            patch.object(
-                deliver_tool,
-                "pull_request_identity",
-                return_value=(self.repository, 7, pull),
-            ),
-            patch.object(
-                deliver_tool,
-                "postgres_runtime",
-                return_value=runtime,
-            ),
             patch.object(
                 review_runs,
                 "load_live_run_state",
-                return_value=SimpleNamespace(phase="reviewing", parts=0),
+                return_value=self._live_state(),
             ),
             patch.object(
                 deliver_tool,
@@ -1606,11 +1324,6 @@ class ToolContractTests(unittest.TestCase):
                 side_effect=review_tool_runtime.ToolInputError(
                     "primary review failure"
                 ),
-            ),
-            patch.object(
-                review_tool_runtime,
-                "postgres_runtime",
-                return_value=runtime,
             ),
             patch.object(
                 review_tool_runtime.review_runs,
@@ -1623,7 +1336,7 @@ class ToolContractTests(unittest.TestCase):
             ) as logged,
         ):
             result = json.loads(
-                deliver_tool.review_deliver.__wrapped__({"run_id": 41})
+                deliver_tool.review_deliver({"run_id": 41}, session_id=self.session_id)
             )
 
         self.assertEqual(result["error"], "primary review failure")
@@ -1669,13 +1382,14 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(registry.platform_handler[0], "api_server")
         self.assertTrue(callable(registry.platform_handler[1]))
         self.assertEqual(set(registry.tools), declared)
+        bindings = {schema["name"]: handler for schema, handler in review_tools(capacity.current())}
+        self.assertEqual({name: tool["handler"] for name, tool in registry.tools.items()}, bindings)
         self.assertIs(registry.tools["review_agent_pr_diff"]["handler"], source_tools.pr_diff)
         self.assertIs(registry.tools["review_agent_pr_files"]["handler"], source_tools.pr_files)
         for name, registration in registry.tools.items():
             self.assertEqual(registration["toolset"], "review_agent")
             schema = registration["schema"]
             self.assertIsInstance(schema, dict)
-            assert isinstance(schema, dict)
             self.assertEqual(schema["name"], name)
             self.assertTrue(callable(registration["handler"]))
             if name == "review_agent_pr_diff":
@@ -1683,7 +1397,7 @@ class ToolContractTests(unittest.TestCase):
                 self.assertEqual(limit["maximum"], 24_000)
                 self.assertNotIn("default", limit)
                 other = smaller.tools[name]["schema"]
-                assert isinstance(other, dict)
+                self.assertIsInstance(other, dict)
                 self.assertEqual(other["parameters"]["properties"]["max_chars"]["maximum"], 4_000)
 
 

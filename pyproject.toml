@@ -104,6 +104,7 @@ include = [
     "tests/test_postgres_review_history.py",
     "tests/test_postgres_usage.py",
     "tests/test_review_suggestions.py",
+    "tests/test_tool_contract.py",
 ]
 exclude = [
     "**/__pycache__",

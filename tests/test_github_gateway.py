@@ -14,17 +14,18 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 from threading import Barrier
-from typing import cast
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.response
 from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from review_agent.domain.publication import CheckRunDelivery, PublicationPartType
 from review_agent.domain.review import ReviewPurpose
 from review_agent.github import gateway as gateway_module
 from review_agent.github import (
@@ -43,7 +44,6 @@ from review_agent.github.gateway import (
 from review_agent.github.gateway_client import (
     AuthorizedPublicationGateway,
     ReviewGitHubGatewayClient,
-    _error_details,
 )
 from review_agent.github.publication import (
     GitHubPublicationAuthorityLost,
@@ -58,22 +58,24 @@ from review_agent.github.publication_gateway import (
 from review_agent.github.source import (
     GitHubSourceError,
     ReviewComparison,
+    ReviewFilePage,
     ReviewFilePatch,
+    ReviewPullIdentity,
     ReviewPullSource,
     read_review_comparison,
     read_review_pull,
 )
-from review_agent.postgres.review_runs import ReviewRunScope
+from review_agent.postgres import documentation_reviews, github_app, jobs, publications, review_runs
 from review_agent.code_graph.contract import (
     GraphIdentity,
     GraphPolicy,
+    GraphSubject,
 )
 from review_agent.github.client import (
     GitHubReadClient,
     GitHubReadError,
     PullSnapshot,
 )
-from review_agent.https import SameOriginHttpsRedirectHandler
 
 
 class _Response:
@@ -98,47 +100,55 @@ class _Response:
         return self._body if limit < 0 else self._body[:limit]
 
 
-class _RedirectResponse(io.BytesIO):
-    def __init__(self, url: str, location: str) -> None:
-        super().__init__(b"")
+class _RedirectResponse(urllib.response.addinfourl):
+    msg = "Redirect"
+
+    def __init__(self, url: str, location: str, status: int) -> None:
         headers = email.message.Message()
         headers["Location"] = location
-        self.code = 302
-        self.status = 302
-        self.msg = "Found"
-        self.headers = headers
-        self._url = url
-
-    def info(self) -> email.message.Message:
-        return self.headers
-
-    def geturl(self) -> str:
-        return self._url
+        super().__init__(io.BytesIO(), headers, url, status)
 
 
-class _RedirectingHttpsTransport(urllib.request.HTTPSHandler):
-    def __init__(self, location: str) -> None:
-        super().__init__()
+class _RedirectingTransport:
+    def __init__(self, location: str, status: int) -> None:
         self.location = location
+        self.status = status
         self.requests: list[urllib.request.Request] = []
 
-    def https_open(self, request: urllib.request.Request) -> _RedirectResponse:
+    def open(self, request: urllib.request.Request) -> _RedirectResponse:
         self.requests.append(request)
         if len(self.requests) > 1:
             raise AssertionError("credentialed redirect performed a second request")
-        return _RedirectResponse(request.full_url, self.location)
+        return _RedirectResponse(request.full_url, self.location, self.status)
 
 
-class _Opener:
+class _Opener(urllib.request.OpenerDirector):
     def __init__(self, body: bytes, *, status: int = 200) -> None:
+        super().__init__()
         self.body = body
         self.status = status
-        self.requests: list[object] = []
+        self.requests: list[urllib.request.Request] = []
 
-    def open(self, request: object, *, timeout: float) -> _Response:
-        del timeout
-        self.requests.append(request)
+    def open(
+        self, fullurl: str | urllib.request.Request, data: object = None,
+        timeout: float | None = None,
+    ) -> _Response:
+        if not isinstance(fullurl, urllib.request.Request) or data is not None:
+            raise AssertionError("expected a complete gateway request")
+        if timeout is None:
+            raise AssertionError("gateway requests require a timeout")
+        self.requests.append(fullurl)
+        if self.status >= 400:
+            raise urllib.error.HTTPError(
+                fullurl.full_url, self.status, "gateway error",
+                email.message.Message(), io.BytesIO(self.body),
+            )
         return _Response(self.body, status=self.status)
+
+
+def _request_body(request: urllib.request.Request) -> bytes:
+    assert isinstance(request.data, bytes)
+    return request.data
 
 
 class ReviewGitHubGatewayClientTests(unittest.TestCase):
@@ -160,22 +170,34 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             read_review_comparison(github, self._scope())
 
     def test_comparison_absence_and_identity_violation_have_distinct_reasons(self) -> None:
-        from review_agent.github import gateway as module
-        github = Mock()
-        tokens = Mock()
-        gateway = module.ReviewGitHubGateway(postgres=Mock(), tokens=tokens, profile="default-standard", github_factory=lambda _: github)
-        for base, merge, expected in (("b" * 40, None, "documentation_comparison_unavailable"),
-                                     ("d" * 40, None, "github_read_invalid"),
-                                     ("b" * 40, {"sha": "bad"}, "github_read_invalid")):
-            github.request_json.return_value = {"base_commit": {"sha": base}, "merge_base_commit": merge}
-            with self.subTest(expected=expected, base=base), self.assertRaises(GitHubGatewayRejected) as rejected:
-                gateway._provider_source(901, lambda provider: read_review_comparison(provider, self._scope()))
-            self.assertEqual(rejected.exception.reason, expected)
+        runtime = Mock()
+        runtime.transaction.return_value = nullcontext(Mock())
+        github = Mock(spec_set=GitHubReadClient)
+        gateway = ReviewGitHubGateway(
+            postgres=runtime, tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
+        )
+        request = ReviewSourceRequest("documentation_comparison", 51, 61, 7)
+        with (
+            patch.object(jobs, "require_live_lease"),
+            patch.object(review_runs, "get_run_scope", return_value=self._scope(ReviewPurpose.DOCUMENTATION)),
+            patch.object(github_app, "authorize_review_read"),
+            patch.object(github_app, "authorize_documentation_review"),
+            patch.object(documentation_reviews, "get_result", return_value=None),
+        ):
+            for base, merge, expected in (
+                ("b" * 40, None, "documentation_comparison_unavailable"),
+                ("d" * 40, None, "github_read_invalid"),
+                ("b" * 40, {"sha": "bad"}, "github_read_invalid"),
+            ):
+                github.request_json.return_value = {"base_commit": {"sha": base}, "merge_base_commit": merge}
+                with self.subTest(base=base, merge=merge), self.assertRaises(GitHubGatewayRejected) as rejected:
+                    gateway.read_review_source(request)
+                self.assertEqual(rejected.exception.reason, expected)
 
     @staticmethod
-    def _scope() -> ReviewRunScope:
-        return ReviewRunScope(
-            run=Mock(id=51),
+    def _scope(purpose: ReviewPurpose = ReviewPurpose.CODE) -> review_runs.ReviewRunScope:
+        return review_runs.ReviewRunScope(
+            run=Mock(spec_set=review_runs.ReviewRun, id=51, purpose=purpose),
             provider_repository_id=9001,
             repository="CCimen/review-agent",
             pr_number=42,
@@ -264,7 +286,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         gateway = GitHubIssueCommentGateway(
             "installation-token",
             max_attempts=1,
-            opener=cast(urllib.request.OpenerDirector, opener),
+            opener=opener,
         )
 
         with self.assertRaisesRegex(
@@ -301,7 +323,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         gateway = GitHubIssueCommentGateway(
             "installation-token",
             max_attempts=1,
-            opener=cast(urllib.request.OpenerDirector, opener),
+            opener=opener,
         )
 
         comments = gateway.list_issue_comments(
@@ -349,15 +371,19 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             (200, 1, 200, "x" * 25_000, 10), (100, 26, 50, "界" * 40_000, 10),
         )
         for total, start, end, body, requests in cases:
-            items = [
+            items: list[dict[str, object]] = [
                 {"id": i, "body": body if start <= i <= end else "", "user": {"login": "bot"}}
                 for i in range(1, total + 1)
             ]
+
+            def page(request: urllib.request.Request, *, timeout: float) -> _Response:
+                return self.comment_page(request, items)
+
             for newest in (False, True):
                 budget = requests + int(start > 100 and newest)
                 with self.subTest(start=start, newest=newest, total=total):
                     opener = Mock(spec=urllib.request.OpenerDirector)
-                    opener.open.side_effect = lambda request, **_: self.comment_page(request, items)
+                    opener.open.side_effect = page
                     gateway = GitHubIssueCommentGateway("token", opener=opener)
                     comments = gateway.list_issue_comments(
                         "org/repo", 42, max_pages=budget, newest_first=newest
@@ -373,7 +399,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         # Delete the sole marker on the last chunk or page after it was read.
         for count, body in ((51, "x" * 42_000), (101, ""), (126, "界" * 26_500), (901, "")):
             with self.subTest(count=count):
-                items = [{"id": i, "body": body, "user": {}} for i in range(1, count)]
+                items: list[dict[str, object]] = [{"id": i, "body": body, "user": {}} for i in range(1, count)]
                 marker = "pending review marker"
                 if count == 126:
                     # Only the second page overflows. Its first 25 comments fit.
@@ -381,11 +407,13 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                         item["body"] = ""
                     marker += "x" * 20_000
                 items.append({"id": count, "body": marker, "user": {}})
+
+                def page(request: urllib.request.Request, *, timeout: float) -> _Response:
+                    delete = count != 126 or "per_page=25" in request.full_url
+                    return self.comment_page(request, items, delete_id=count if delete else None)
+
                 opener = Mock(spec=urllib.request.OpenerDirector)
-                opener.open.side_effect = lambda request, **_: self.comment_page(
-                    request, items,
-                    delete_id=count if count != 126 or "per_page=25" in request.full_url else None,
-                )
+                opener.open.side_effect = page
                 gateway = GitHubIssueCommentGateway("token", opener=opener)
                 with self.assertRaisesRegex(GitHubPublicationError, "github_comments_changed") as caught:
                     gateway.list_issue_comments("org/repo", 42, max_pages=10, newest_first=True)
@@ -396,7 +424,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             headers = email.message.Message()
             if more:
                 headers["Link"] = '<https://api.github.com/?page=2>; rel="last"'
-            items = [{"id": i, "user": {}} for i in range(first, first + count)]
+            items: list[dict[str, object]] = [{"id": i, "user": {}} for i in range(first, first + count)]
             return _Response(json.dumps(items).encode(), headers=headers)
 
         opener = Mock(spec=urllib.request.OpenerDirector)
@@ -442,7 +470,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             headers = email.message.Message()
             if last:
                 headers["Link"] = f'<https://api.github.com/?page={last}>; rel="last"'
-            items = [{"id": i, "user": {}} for i in range(first, first + count)]
+            items: list[dict[str, object]] = [{"id": i, "user": {}} for i in range(first, first + count)]
             return _Response(json.dumps(items).encode(), headers=headers)
 
         for pages, error in (
@@ -465,7 +493,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             gateway = GitHubIssueCommentGateway(
                 "installation-token",
                 max_attempts=1,
-                opener=cast(urllib.request.OpenerDirector, opener),
+                opener=opener,
             )
             with self.subTest(status=status):
                 created = gateway.create_issue_comment_reaction(
@@ -474,7 +502,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 self.assertEqual(created, expected)
 
     def test_publication_transport_classifies_provider_failures(self) -> None:
-        cases = (
+        cases: tuple[tuple[int, dict[str, str], bytes, bool], ...] = (
             (400, {}, b"", False),
             (403, {}, b"", False),
             (403, {"Retry-After": "30"}, b"", True),
@@ -503,7 +531,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             gateway = GitHubIssueCommentGateway(
                 "installation-token",
                 max_attempts=1,
-                opener=cast(urllib.request.OpenerDirector, opener),
+                opener=opener,
             )
 
             with self.subTest(status=status, headers=raw_headers, body=body):
@@ -519,17 +547,12 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 self.assertNotIn("installation-token", str(raised.exception))
 
     def test_publication_redirect_does_not_forward_the_token(self) -> None:
-        transport = _RedirectingHttpsTransport("https://redirect.test/pulls/1")
-        opener = urllib.request.build_opener(
-            SameOriginHttpsRedirectHandler(), transport
-        )
-        gateway = GitHubIssueCommentGateway(
-            "installation-token",
-            max_attempts=1,
-            opener=opener,
-        )
-
-        with self.assertRaises(GitHubPublicationError):
+        transport = _RedirectingTransport("https://redirect.test/pulls/1", 302)
+        gateway = GitHubIssueCommentGateway("installation-token", max_attempts=1)
+        with (
+            patch.object(urllib.request.HTTPSHandler, "https_open", side_effect=transport.open),
+            self.assertRaises(GitHubPublicationError),
+        ):
             gateway.get_pull_request("example/project", 1)
 
         self.assertEqual(len(transport.requests), 1)
@@ -544,7 +567,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         gateway = GitHubIssueCommentGateway(
             "installation-token",
             max_attempts=1,
-            opener=cast(urllib.request.OpenerDirector, opener),
+            opener=opener,
         )
 
         with self.assertRaises(GitHubPublicationError) as raised:
@@ -567,7 +590,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         gateway = GitHubIssueCommentGateway(
             "installation-token",
             max_attempts=3,
-            opener=cast(urllib.request.OpenerDirector, opener),
+            opener=opener,
         )
 
         with self.assertRaises(GitHubPublicationError) as raised:
@@ -576,35 +599,19 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertTrue(raised.exception.retryable)
         self.assertEqual(opener.open.call_count, 1)
 
-    def test_credentialed_clients_install_the_redirect_policy(self) -> None:
-        publication = GitHubIssueCommentGateway("installation-token")
+    def test_operator_redirect_does_not_forward_the_key(self) -> None:
+        transport = _RedirectingTransport("http://other-service:8646/v1/status", 307)
         gateway = ReviewGitHubGatewayClient(
             "http://review-github-gateway:8646", operator_key="operator-secret"
         )
+        with (
+            patch.object(urllib.request.HTTPHandler, "http_open", side_effect=transport.open),
+            self.assertRaisesRegex(GitHubGatewayProtocolError, "unexpected HTTP status 307"),
+        ):
+            gateway.operator_status()
 
-        for opener in (publication._opener, gateway._opener):
-            self.assertTrue(
-                any(
-                    type(handler) is SameOriginHttpsRedirectHandler
-                    for handler in opener.handlers
-                )
-            )
-
-        handler = SameOriginHttpsRedirectHandler()
-        request = urllib.request.Request(
-            "http://review-github-gateway:8646/v1/status",
-            headers={"Authorization": "Bearer operator-secret"},
-        )
-        self.assertIsNone(
-            handler.redirect_request(
-                request,
-                io.BytesIO(),
-                307,
-                "temporary redirect",
-                email.message.Message(),
-                "http://other-service:8646/v1/status",
-            )
-        )
+        self.assertEqual(len(transport.requests), 1)
+        self.assertEqual(transport.requests[0].get_header("Authorization"), "Bearer operator-secret")
 
     def test_failure_status_gateway_rejects_scan_above_page_contract(self) -> None:
         request = PublicationGatewayRequest.from_mapping(
@@ -1206,27 +1213,38 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_history_continuation_checks_authority_without_a_live_pull(self) -> None:
         factory = Mock()
+        runtime = Mock()
+        connection = Mock()
+        runtime.transaction.return_value = nullcontext(connection)
         service = ReviewGitHubGateway(
-            postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=factory,
+            postgres=runtime, tokens=Mock(), profile="default-standard", github_factory=factory,
         )
-        client = ReviewGitHubGatewayClient("http://review-github-gateway:8646")
         lease = dict(run_id=51, job_id=61, lease_generation=7)
 
-        def post(_path, payload):
-            return service.read_review_source(ReviewSourceRequest.from_mapping(payload)).to_mapping()
+        def post(request: urllib.request.Request, *, timeout: float) -> _Response:
+            payload = json.loads(_request_body(request))
+            result = service.read_review_source(ReviewSourceRequest.from_mapping(payload))
+            assert isinstance(result, ReviewPullIdentity)
+            return _Response(json.dumps(result.to_mapping()).encode())
 
+        opener = Mock(spec=urllib.request.OpenerDirector)
+        opener.open.side_effect = post
+        client = ReviewGitHubGatewayClient("http://review-github-gateway:8646", opener=opener)
         with (
-            patch.object(client, "_post", side_effect=post),
-            patch.object(service, "_require_source_authority", return_value=self._scope()) as authorize,
+            patch.object(jobs, "require_live_lease") as require_lease,
+            patch.object(review_runs, "get_run_scope", return_value=self._scope()),
+            patch.object(github_app, "authorize_review_read"),
         ):
             identity = client.get_review_identity(**lease)
             self.assertEqual((identity.repository, identity.pr_number), ("CCimen/review-agent", 42))
-            authorize.assert_called_once_with(**lease)
+            require_lease.assert_called_once_with(
+                connection, job_id=61, review_run_id=51, lease_generation=7,
+            )
             with self.assertRaises(GitHubSourceError):
                 ReviewPullSource.from_mapping(identity.to_mapping())
 
-            authorize.side_effect = GitHubGatewayRejected("review_job_lease_lost")
-            with self.assertRaises(GitHubGatewayRejected):
+            require_lease.side_effect = jobs.ReviewJobLeaseLost(Mock(spec=jobs.ReviewJob))
+            with self.assertRaisesRegex(GitHubGatewayRejected, "review_job_lease_lost"):
                 client.get_review_identity(**lease)
         factory.assert_not_called()
 
@@ -1264,6 +1282,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             subject = service.read_review_source(ReviewSourceRequest.from_mapping({
                 **identity, "operation": "graph_subject",
             }))
+            assert isinstance(subject, GraphSubject)
             self.assertFalse(subject.enabled)
             with self.assertRaises(GitHubGatewayRejected):
                 service.read_review_source(ReviewSourceRequest.from_mapping({
@@ -1287,19 +1306,20 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         subject_request = ReviewSourceRequest.from_mapping({**identity, "operation": "graph_subject"})
         archive_request = ReviewSourceRequest.from_mapping({**identity, "operation": "archive"})
         with (
-            patch.object(gateway_module.jobs, "require_live_lease"),
-            patch.object(gateway_module.review_runs, "get_run_scope") as run_scope,
-            patch.object(gateway_module.github_app, "authorize_review_read") as authorize,
+            patch.object(jobs, "require_live_lease"),
+            patch.object(review_runs, "get_run_scope") as run_scope,
+            patch.object(github_app, "authorize_review_read") as authorize,
         ):
             for scope in (self._scope(), replace(self._scope(), provider_repository_id=9002,
                                                 repository="example/another", head_sha="c" * 40)):
                 run_scope.return_value = scope
                 subject = service.read_review_source(subject_request)
-                self.assertTrue(subject.enabled)
-                self.assertEqual(subject.repository_id, scope.provider_repository_id)
+                self.assertEqual(subject, GraphSubject(
+                    scope.provider_repository_id, scope.repository, scope.head_sha, True, "none",
+                ))
                 self.assertEqual(service.read_review_source(archive_request), b"archive")
                 self.assertEqual(github.request_archive.call_args.args, (scope.repository, scope.head_sha))
-            authorize.side_effect = gateway_module.github_app.GitHubAppRepositoryUnauthorized("disabled")
+            authorize.side_effect = github_app.GitHubAppRepositoryUnauthorized("disabled")
             github.reset_mock()
             tokens.reset_mock()
             for request in (subject_request, archive_request):
@@ -1334,7 +1354,6 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_concurrent_large_diffs_share_one_fetch_but_recheck_authority(self) -> None:
         scope = self._scope()
-        scope.run.purpose = ReviewPurpose.CODE
         misses = Barrier(3, timeout=5)
 
         def response(path: str, *, max_bytes: int) -> dict[str, object]:
@@ -1372,12 +1391,11 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_live_pull_checks_keep_a_large_diff_available_for_the_next_worker(self) -> None:
         scope = self._scope()
-        scope.run.purpose = ReviewPurpose.CODE
         github = Mock()
         pull = {**self._pull_payload(), "changed_files": 3001}
         comparison = {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
         file = {"type": "file", "encoding": "base64", "size": 2, "content": base64.b64encode(b"x\n").decode("ascii")}
-        github.request_json.side_effect = [pull, comparison, pull, file]
+        github.request_json.side_effect = [pull, comparison, pull, file, pull, comparison, file]
         github.request_large_diff.return_value = b"snapshot"
         service = ReviewGitHubGateway(
             postgres=Mock(), tokens=Mock(), profile="default-standard", github_factory=lambda _: github,
@@ -1393,21 +1411,24 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             clock.return_value = 960
             service.expire_idle_sources()
             self.assertEqual(service.read_review_source(replace(request, job_id=62)), b"snapshot")
-            service.read_review_source(replace(
+            file_request = replace(
                 request, operation="file", path="a.py", side="head", start_line=1, max_lines=1, max_chars=1000,
-            ))
-            self.assertGreater(service._comparisons._bytes, 0)
-            self.assertGreater(service._file_cache._bytes, 0)
-            clock.return_value += 901
-            service.expire_idle_sources()
-            # Check memory before another lookup could lazily expire either entry.
-            self.assertEqual(service._comparisons._bytes, 0)
-            self.assertEqual(service._file_cache._bytes, 0)
-        github.request_large_diff.assert_called_once()
+            )
+            page = service.read_review_source(file_request)
+            self.assertEqual(service.read_review_source(file_request), page)
+            github.request_large_diff.assert_called_once()
+            self.assertEqual(github.request_json.call_count, 4)
+
+            # Advance only the sweep clock so a lazy expiry on lookup cannot pass this test.
+            with patch("review_agent.github.source.monotonic", return_value=960 + 901):
+                service.expire_idle_sources()
+            self.assertEqual(service.read_review_source(request), b"snapshot")
+            self.assertEqual(service.read_review_source(file_request), page)
+            self.assertEqual(github.request_large_diff.call_count, 2)
+            self.assertEqual(github.request_json.call_count, 7)
 
     def test_interrupted_download_does_not_poison_a_retry(self) -> None:
         scope = self._scope()
-        scope.run.purpose = ReviewPurpose.CODE
         github = Mock()
         pull = {**self._pull_payload(), "changed_files": 3001}
         comparison = {"base_commit": {"sha": scope.base_sha}, "merge_base_commit": {"sha": "c" * 40}}
@@ -1439,7 +1460,6 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
 
     def test_cold_git_restore_distinguishes_stale_and_incomplete_pull_reads(self) -> None:
         scope = replace(self._scope(), registered_file_count=3001)
-        scope.run.purpose = ReviewPurpose.CODE
         missing = self._pull_payload()
         del missing["changed_files"]
         pushed = self._pull_payload()
@@ -1524,7 +1544,9 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                 client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
 
     def test_cached_file_reads_still_check_authority_and_tokens(self) -> None:
-        github = Mock()
+        runtime = Mock()
+        runtime.transaction.return_value = nullcontext(Mock())
+        github = Mock(spec_set=GitHubReadClient)
         github.request_json.side_effect = [
             {"type": "file", "encoding": "base64", "size": len(body),
              "content": base64.b64encode(body).decode("ascii")}
@@ -1533,28 +1555,33 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         tokens = Mock()
         tokens.token_for.return_value = SimpleNamespace(value="installation-token")
         service = ReviewGitHubGateway(
-            postgres=Mock(), tokens=tokens, profile="default-standard",
+            postgres=runtime, tokens=tokens, profile="default-standard",
             github_factory=Mock(return_value=github),
         )
-        scope = self._scope()
         fields = {
             "operation": "file", "run_id": 51, "job_id": 61, "lease_generation": 7,
             "path": "a.py", "side": "head", "start_line": 1, "max_lines": 1, "max_chars": 1000,
         }
         request = ReviewSourceRequest.from_mapping(fields)
         sibling = ReviewSourceRequest.from_mapping({**fields, "path": "a.py "})
-        with patch.object(
-            ReviewGitHubGateway, "_require_source_authority",
-            side_effect=(scope, scope, scope, scope, scope, GitHubGatewayRejected("review_job_lease_lost"),
-                         GitHubGatewayRejected("repository_not_authorized")),
-        ) as authority:
-            self.assertEqual(service.read_review_source(request).content, "1: first")
-            self.assertEqual(service.read_review_source(sibling).content, "1: second")
-            with self.assertRaises(GitHubGatewayRejected):
+        with (
+            patch.object(jobs, "require_live_lease") as require_lease,
+            patch.object(review_runs, "get_run_scope", return_value=self._scope()),
+            patch.object(github_app, "authorize_review_read") as authorize,
+        ):
+            for source, expected in ((request, "1: first"), (sibling, "1: second")):
+                page = service.read_review_source(source)
+                assert isinstance(page, ReviewFilePage)
+                self.assertEqual(page.content, expected)
+
+            require_lease.side_effect = (None, jobs.ReviewJobLeaseLost(Mock(spec=jobs.ReviewJob)))
+            with self.assertRaisesRegex(GitHubGatewayRejected, "review_job_lease_lost"):
                 service.read_review_source(request)
-            with self.assertRaises(GitHubGatewayRejected):
+            require_lease.side_effect = None
+            authorize.side_effect = github_app.GitHubAppRepositoryUnauthorized("disabled")
+            with self.assertRaisesRegex(GitHubGatewayRejected, "repository_not_authorized"):
                 service.read_review_source(request)
-        self.assertEqual(authority.call_count, 7)
+        self.assertEqual(require_lease.call_count, 7)
         self.assertEqual(tokens.token_for.call_count, 3)
         self.assertEqual(github.request_json.call_count, 2)
         self.assertIn("/contents/a.py%20?ref=", github.request_json.call_args.args[0])
@@ -1581,13 +1608,14 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         request = ReviewSourceRequest.from_mapping({**identity, "path": "a.ts", "blob_sha": blob})
         with patch.object(ReviewGitHubGateway, "_require_source_authority", return_value=self._scope()):
             result = service.read_review_source(request)
+        assert isinstance(result, ReviewFilePatch)
         self.assertEqual(result, ReviewFilePatch("ok", "@@ -0,0 +1,2 @@\n+first\n+second"))
         self.assertIn("ref=" + "a" * 40, github.request_json.call_args.args[0])
 
         opener = _Opener(json.dumps(result.to_mapping()).encode("utf-8"))
         client = ReviewGitHubGatewayClient(
             "http://review-github-gateway:8646",
-            opener=cast(urllib.request.OpenerDirector, opener),
+            opener=opener,
         )
         self.assertEqual(
             client.get_added_file_patch(
@@ -1596,14 +1624,14 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
             result,
         )
         self.assertEqual(
-            json.loads(getattr(opener.requests[0], "data")),
+            json.loads(_request_body(opener.requests[0])),
             {**identity, "path": "a.ts", "blob_sha": blob},
         )
         refused = _Opener(json.dumps({"kind": "file_patch", "state": "too_large", "patch": "x"}).encode())
         with self.assertRaises(GitHubGatewayProtocolError):
             ReviewGitHubGatewayClient(
                 "http://review-github-gateway:8646",
-                opener=cast(urllib.request.OpenerDirector, refused),
+                opener=refused,
             ).get_added_file_patch(
                 run_id=51, job_id=61, lease_generation=7, path="a.ts", blob_sha=blob
             )
@@ -1799,9 +1827,13 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         request = ReviewSourceRequest("pull", 51, 61, 7)
         with patch.object(service, "_require_source_authority", return_value=self._scope()):
             del pull["changed_files"]
-            self.assertNotIn("changed_files", service.read_review_source(request).payload)
+            missing = service.read_review_source(request)
+            assert isinstance(missing, ReviewPullSource)
+            self.assertNotIn("changed_files", missing.payload)
             pull["changed_files"] = 0
-            self.assertEqual(service.read_review_source(request).payload["changed_files"], 0)
+            empty = service.read_review_source(request)
+            assert isinstance(empty, ReviewPullSource)
+            self.assertEqual(empty.payload["changed_files"], 0)
 
     def test_pull_source_rejects_repository_identity_change_or_fork(self) -> None:
         for payload, message in (
@@ -1815,19 +1847,26 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
                     read_review_pull(github, self._scope())
 
     def test_invalid_remote_reason_uses_database_safe_protocol_code(self) -> None:
-        self.assertEqual(
-            _error_details(b'{"reason":"Not Found"}')[0],
-            "github_gateway_invalid_response",
+        client = ReviewGitHubGatewayClient(
+            "http://review-github-gateway:8646",
+            opener=_Opener(b'{"reason":"Not Found"}', status=409),
         )
+        with self.assertRaises(GitHubGatewayRejected) as rejected:
+            client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
+        self.assertEqual(rejected.exception.reason, "github_gateway_invalid_response")
 
     def test_malformed_gateway_retry_time_uses_a_one_minute_fallback(self) -> None:
         for value in ("broken", "2026-09-06T00:00:00", 12):
             with self.subTest(value=value):
+                body = json.dumps({"reason": "github_read_unavailable", "retry_at": value}).encode()
+                client = ReviewGitHubGatewayClient(
+                    "http://review-github-gateway:8646", opener=_Opener(body, status=503),
+                )
                 before = datetime.now(timezone.utc)
-                reason, retry_at = _error_details(json.dumps({
-                    "reason": "github_read_unavailable", "retry_at": value,
-                }).encode())
-                self.assertEqual(reason, "github_read_unavailable")
+                with self.assertRaises(GitHubGatewayRetryable) as unavailable:
+                    client.get_review_pull(run_id=51, job_id=61, lease_generation=7)
+                self.assertEqual(unavailable.exception.reason, "github_read_unavailable")
+                retry_at = unavailable.exception.retry_at
                 assert retry_at is not None
                 self.assertGreaterEqual(retry_at, before + timedelta(minutes=1))
                 self.assertLessEqual(retry_at, datetime.now(timezone.utc) + timedelta(minutes=1))
@@ -1845,7 +1884,7 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         )
         client = ReviewGitHubGatewayClient(
             "http://review-github-gateway:8646",
-            opener=cast(urllib.request.OpenerDirector, opener),
+            opener=opener,
         )
 
         result = client.get_review_pull(
@@ -1857,11 +1896,11 @@ class ReviewGitHubGatewayClientTests(unittest.TestCase):
         self.assertEqual(result.repository, "CCimen/review-agent")
         request = opener.requests[0]
         self.assertEqual(
-            getattr(request, "full_url"),
+            request.full_url,
             "http://review-github-gateway:8646/v1/review-sources/read",
         )
         self.assertEqual(
-            json.loads(getattr(request, "data")),
+            json.loads(_request_body(request)),
             {
                 "operation": "pull",
                 "run_id": 51,
@@ -1893,7 +1932,6 @@ class DocumentationCheckProviderTests(unittest.TestCase):
         self.assertNotIn("external_id=", request.full_url)
 
     def test_check_creation_freezes_exact_head_and_never_retries_ambiguous_post(self) -> None:
-        from review_agent.domain.publication import CheckRunDelivery
         delivery = CheckRunDelivery("Documentation review", "a" * 40,
             "review-agent:canonical publication=sha256:" + "b" * 64,
             "neutral", "Documentation changes recommended", "Full report")
@@ -1901,7 +1939,7 @@ class DocumentationCheckProviderTests(unittest.TestCase):
         gateway = GitHubIssueCommentGateway("installation-token", opener=opener)
         created = gateway.create_check_run("team/service", delivery=delivery, summary="Full report")
         self.assertEqual(created.check_run_id, 11)
-        payload = json.loads(opener.requests[0].data)
+        payload = json.loads(_request_body(opener.requests[0]))
         self.assertEqual(payload["head_sha"], "a" * 40)
         self.assertEqual(payload["status"], "completed")
         self.assertEqual(payload["output"]["summary"], "Full report")
@@ -1922,24 +1960,41 @@ class DocumentationCheckProviderTests(unittest.TestCase):
 
 
     def test_gateway_reconciles_only_exact_app_marker_and_blocks_ambiguous_create(self) -> None:
-        from review_agent.domain.publication import CheckRunDelivery
         from review_agent.github.publication import CheckRun, CheckRunScan
         delivery = CheckRunDelivery("Documentation review", "a" * 40,
             "review-agent:canonical publication=sha256:" + "b" * 64,
             "neutral", "Docs result", "Frozen report")
-        scope = publication_gateway_module._PublicationScope(901, "team/service", 41, delivery, "Frozen report")
+        runtime = Mock()
+        runtime.transaction.return_value = nullcontext(Mock())
+        scope = Mock(
+            spec_set=review_runs.ReviewRunScope, provider_repository_id=901,
+            repository="team/service", pr_number=41,
+        )
+        part = Mock(
+            spec_set=publications.StoredPublicationPart, part_type=PublicationPartType.CHECK_RUN, delivery=delivery,
+        )
+        publication = Mock(
+            spec_set=publications.StoredPublication, review_run_id=51,
+            repository=scope.repository, pr_number=scope.pr_number,
+            purpose=ReviewPurpose.DOCUMENTATION, parts=(part,),
+        )
         check = CheckRun(11, delivery.name, delivery.head_sha, delivery.external_id, 17, "completed", "neutral")
         tokens = Mock()
         tokens.token_for.return_value = SimpleNamespace(value="installation-token")
         tokens.app_identity.return_value = SimpleNamespace(provider_app_id=17)
         provider = Mock()
         provider.create_check_run.return_value = check
-        service = ReviewPublicationGateway(postgres=Mock(), tokens=tokens,
+        service = ReviewPublicationGateway(postgres=runtime, tokens=tokens,
             profile="default-standard", github_factory=Mock(return_value=provider))
         request = PublicationGatewayRequest.from_mapping({
             "scope_kind": "publication", "scope_id": 31, "lease_owner": "publisher", "lease_generation": 4,
             "operation": "create_check_run"})
-        with patch.object(ReviewPublicationGateway, "_require_authority", return_value=scope):
+        with (
+            patch.object(publications, "require_live_publication_lease"),
+            patch.object(publications, "get_publication", return_value=publication),
+            patch.object(review_runs, "get_run_scope", return_value=scope),
+            patch.object(github_app, "authorize_documentation_review"),
+        ):
             for scan in (CheckRunScan((), False, 17), CheckRunScan((check, replace(check, check_run_id=12)), True, 17)):
                 provider.list_check_runs.return_value = scan
                 with self.assertRaises(GitHubGatewayRetryable):
@@ -1955,7 +2010,7 @@ class DocumentationCheckProviderTests(unittest.TestCase):
                 "scope_kind": "publication", "scope_id": 31, "lease_owner": "publisher", "lease_generation": 4,
                 "operation": "update_check_run", "check_run_id": 99, "cancelled": False})
             provider.list_check_runs.return_value = CheckRunScan((check,), True, 17)
-            with self.assertRaises(GitHubGatewayRejected):
+            with self.assertRaisesRegex(GitHubGatewayRejected, "publication_check_not_authorized"):
                 service.execute(denied)
             provider.update_check_run.assert_not_called()
 

@@ -92,6 +92,7 @@ include = [
     "tests/test_documentation_configuration.py",
     "tests/test_git_changes.py",
     "tests/test_github_app_processor.py",
+    "tests/test_github_gateway.py",
     "tests/test_github_webhook.py",
     "tests/test_managed_hermes.py",
     "tests/test_model_connections.py",

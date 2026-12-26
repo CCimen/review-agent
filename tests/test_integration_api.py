@@ -1,27 +1,19 @@
 from __future__ import annotations
 
-import os
-import unittest
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
-from tests import test_admin_api
+from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
 from tests.review_scenario import ReviewScenario
+
 from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.settings import PostgresDatabaseUrl
 
 
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
-
-
-@unittest.skipUnless(DSN, "requires an isolated PostgreSQL test database")
-class IntegrationAPITests(unittest.TestCase):
+class IntegrationAPITests(AdminAPITestCase):
     def setUp(self) -> None:
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.client = self.fixture.client
-        self.fixture.login()
+        super().setUp()
+        self.login()
         self.owner_id = self.client.get("/api/me").json()["id"]
         self.teams = [
             self.client.post(
@@ -53,7 +45,7 @@ class IntegrationAPITests(unittest.TestCase):
         }
 
     def create_integration(self, **changes):
-        self.fixture.login()
+        self.login()
         response = self.client.post(
             "/api/integrations",
             json={
@@ -142,10 +134,7 @@ class IntegrationAPITests(unittest.TestCase):
 
     def test_revocation_is_rechecked_by_the_reporting_application(self) -> None:
         from review_agent.console import application as console_application
-        from review_agent.postgres.team_access import (
-            AccessDenied,
-            IntegrationAccessRequest,
-        )
+        from review_agent.postgres.team_access import AccessDenied, IntegrationAccessRequest
 
         issued = self.create_integration()
         request = IntegrationAccessRequest(sha256(issued["token"].encode()).hexdigest())
@@ -285,12 +274,12 @@ class IntegrationAPITests(unittest.TestCase):
         self.assertEqual(
             self.client.get("/api/v1/overview", params=self.window).status_code, 401
         )
-        self.fixture.login()
+        self.login()
         self.client.post(
             "/api/users",
-            json={"email": "reader@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "reader@example.com", "password": PASSWORD},
         )
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         self.assertEqual(self.client.get("/api/integrations").status_code, 403)
         self.assertEqual(
             self.client.post(

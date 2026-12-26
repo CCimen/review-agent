@@ -1,19 +1,14 @@
-"""Seeding helpers for PostgreSQL tests.
+"""Database setup and seeding helpers for PostgreSQL tests.
 
-Each helper composes the production functions the live review path calls and
-adds no validation of its own. Production code never imports this module.
+Production code never imports this module.
 """
 
 from __future__ import annotations
 
-import sys
+import unittest
 from collections.abc import Sequence
-from pathlib import Path
 
-
-ROOT = Path(__file__).resolve().parents[1]
-PACKAGE_ROOT = ROOT / "src"
-sys.path.insert(0, str(PACKAGE_ROOT))
+import psycopg
 
 from review_agent.domain.review import (
     DiffState,
@@ -25,10 +20,48 @@ from review_agent.domain.review import (
 )
 from review_agent.postgres import (
     coverage as postgres_coverage,
+    github_app,
     review_runs as postgres_review_runs,
 )
+from review_agent.postgres.migrations import runner
 from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.review import runs as review_runs
+from review_agent.settings import PostgresDatabaseUrl
+
+
+def reset_postgres_schema(dsn: str) -> None:
+    if not dsn:
+        raise unittest.SkipTest("run through scripts/check_postgres_schema.sh")
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute("DROP SCHEMA IF EXISTS review_agent CASCADE")
+    with psycopg.connect(dsn) as connection:
+        runner.apply_migrations(connection)
+
+
+def reset_postgres_runtime(case: unittest.TestCase, dsn: str) -> PostgreSQLRuntime:
+    reset_postgres_schema(dsn)
+    runtime = PostgreSQLRuntime(PostgresDatabaseUrl(dsn))
+    runtime.open()
+    case.addCleanup(runtime.close)
+    return runtime
+
+
+def installation_definition() -> github_app.InstallationDefinition:
+    return github_app.InstallationDefinition(
+        provider_installation_id=7001,
+        account_id=8001,
+        account_login="CCimen",
+        account_type=github_app.AccountType.USER,
+        repository_selection=github_app.RepositorySelection.SELECTED,
+        contents_permission=github_app.PermissionLevel.READ,
+        issues_permission=github_app.PermissionLevel.WRITE,
+        pull_requests_permission=github_app.PermissionLevel.WRITE,
+    )
+
+
+def install_github_app(dsn: str) -> github_app.GitHubAppInstallation:
+    with psycopg.connect(dsn) as connection, connection.transaction():
+        return github_app.sync_installation(connection, installation_definition())
 
 
 def start_review(

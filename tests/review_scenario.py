@@ -6,8 +6,6 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from uuid import uuid4
 
-import psycopg
-
 from review_agent.domain.finding import FindingInput
 from review_agent.domain.publication import (
     PublicationFindingInput,
@@ -18,14 +16,12 @@ from review_agent.domain.publication import (
 )
 from review_agent.domain.review import JsonObject, ReviewPhase, ReviewPurpose
 from review_agent.postgres import publications, registry, review_runs as postgres_review_runs
-from review_agent.postgres.migrations import runner
 from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.review import (
     contract as review_contract,
     findings as review_findings,
     runs as review_runs,
 )
-from review_agent.settings import PostgresDatabaseUrl
 from tests import support
 
 TEST_REVIEW_CONTRACT = review_contract.ReviewContract(
@@ -247,13 +243,7 @@ DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
 class ReportingTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        with psycopg.connect(DSN, autocommit=True) as connection:
-            connection.execute("DROP SCHEMA IF EXISTS review_agent CASCADE")
-        with psycopg.connect(DSN) as connection:
-            runner.apply_migrations(connection)
-        self.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
-        self.runtime.open()
-        self.addCleanup(self.runtime.close)
+        self.runtime = support.reset_postgres_runtime(self, DSN)
         self.reviews = ReviewScenario(self.runtime)
 
     @cached_property

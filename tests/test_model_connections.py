@@ -11,7 +11,7 @@ from uuid import UUID
 
 import psycopg
 
-from tests import test_admin_api
+from tests.admin_api import AdminAPITestCase, DSN, PASSWORD
 from review_agent.review import contract as review_contract
 from review_agent.domain.model_connections import (
     AccountAvailability,
@@ -136,10 +136,7 @@ class ConnectionConfigurationTests(unittest.TestCase):
             })
 
 
-@unittest.skipUnless(
-    os.environ.get("REVIEW_AGENT_POSTGRES_DSN"), "requires isolated PostgreSQL"
-)
-class ModelConnectionTests(unittest.TestCase):
+class ModelConnectionTests(AdminAPITestCase):
     def setUp(self) -> None:
         # A deployment always names its review model.
         environment = patch.dict(os.environ, {"REVIEW_AGENT_MODEL": "test-review-model"})
@@ -192,11 +189,8 @@ class ModelConnectionTests(unittest.TestCase):
                 },
             )
         )
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.fixture.login()
-        self.client = self.fixture.client
+        super().setUp()
+        self.login()
         self.team = self.client.post(
             "/api/teams", json={"name": "Payments", "reason": "Onboard"}
         ).json()
@@ -268,7 +262,7 @@ class ModelConnectionTests(unittest.TestCase):
         self.assertEqual(initial.status_code, 200, initial.text)
         self.assertEqual(initial.json()["team_names"], ["Payments"])
         self.assertFalse(initial.json()["has_more"])
-        with psycopg.connect(test_admin_api.DSN) as database:
+        with psycopg.connect(DSN) as database:
             database.execute(
                 "INSERT INTO review_agent.team_model_policies (team_id) VALUES (%s)",
                 (self.team["id"],),
@@ -277,9 +271,9 @@ class ModelConnectionTests(unittest.TestCase):
                 """INSERT INTO review_agent.teams (name)
                    SELECT 'Other ' || i FROM generate_series(1, 10) i"""
             )
-            late_team, = database.execute(
+            ((late_team,),) = database.execute(
                 "INSERT INTO review_agent.teams (name) VALUES ('Last team') RETURNING id"
-            ).fetchone()
+            ).fetchall()
         self.assertEqual(self.client.get(selected).json(), initial.json())
         all_teams = self.client.get(path).json()
         self.assertEqual(len(all_teams["team_names"]), 10)
@@ -292,13 +286,13 @@ class ModelConnectionTests(unittest.TestCase):
         # A team maintainer can see the inherited connection, not its other teams.
         email = "maintainer@example.com"
         self.client.post(
-            "/api/users", json={"email": email, "password": test_admin_api.PASSWORD}
+            "/api/users", json={"email": email, "password": PASSWORD}
         ).raise_for_status()
         self.client.put(
             f"/api/teams/{self.team['id']}/members",
             json={"email": email, "role": "maintainer", "reason": "Maintain"},
         ).raise_for_status()
-        self.fixture.login(email)
+        self.login(email)
         self.assertEqual(self.client.get("/api/model-connections/1").status_code, 200)
         denied = self.client.get(path)
         self.assertEqual(denied.status_code, 403)
@@ -340,13 +334,13 @@ class ModelConnectionTests(unittest.TestCase):
             ("reader@example.com", "viewer"),
         ):
             self.client.post(
-                "/api/users", json={"email": email, "password": test_admin_api.PASSWORD}
+                "/api/users", json={"email": email, "password": PASSWORD}
             )
             self.client.put(
                 f"/api/teams/{self.team['id']}/members",
                 json={"email": email, "role": role, "reason": "Team access"},
             )
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         self.assertEqual(self.client.get(preview).status_code, 403)
         self.assertEqual(
             self.client.get(f"/api/model-connections/{connection_id}").status_code, 200
@@ -358,7 +352,7 @@ class ModelConnectionTests(unittest.TestCase):
             ).status_code,
             403,
         )
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         self.assertEqual(
             self.client.get(preview).json(),
             {"team_names": ["Payments"], "has_more": False, "revision": 2},
@@ -377,8 +371,8 @@ class ModelConnectionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.client.get("/api/model-connections/1").status_code, 404)
         self.assertEqual(self.client.get("/api/audit").status_code, 403)
-        self.fixture.login()
-        self.fixture.authorize_audit()
+        self.login()
+        self.authorize_audit()
         events = self.client.get("/api/audit?action=connection_updated").json()["items"]
         self.assertEqual(events[0]["actor_email"], "maintainer@example.com")
         self.assertEqual(events[0]["team_id"], self.team["id"])
@@ -401,7 +395,7 @@ class ModelConnectionTests(unittest.TestCase):
                 "/api/users",
                 json={
                     "email": email,
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                 },
             ).raise_for_status()
         self.client.put(
@@ -425,10 +419,10 @@ class ModelConnectionTests(unittest.TestCase):
         )
         self.control.quota.return_value = observed
         path = f"/api/model-connections/{connection_id}/quota/openai-codex"
-        self.fixture.login("outsider@example.com")
+        self.login("outsider@example.com")
         self.assertEqual(self.client.get(path).status_code, 404)
         self.control.quota.assert_not_called()
-        self.fixture.login("reader@example.com")
+        self.login("reader@example.com")
         result = self.client.get(path + "?refresh=true")
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["snapshot"]["reset_credits_available"], 0)
@@ -480,7 +474,7 @@ class ModelConnectionTests(unittest.TestCase):
         rejected = self.client.put(policy_path, json=draft)
         self.assertEqual(rejected.status_code, 409, rejected.text)
         self.assertEqual(self.client.get(policy_path).json(), original)
-        self.fixture.authorize_audit()
+        self.authorize_audit()
         events = self.client.get("/api/audit?action=settings_updated").json()["items"]
         self.assertEqual(events, [])
 
@@ -522,7 +516,7 @@ class ModelConnectionTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "maintainer@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
             },
         ).raise_for_status()
         self.client.put(
@@ -533,7 +527,7 @@ class ModelConnectionTests(unittest.TestCase):
                 "reason": "Maintain",
             },
         ).raise_for_status()
-        self.fixture.login("maintainer@example.com")
+        self.login("maintainer@example.com")
         policy["expected_revision"] = 1
         policy["max_concurrency"] = 3
         self.assertEqual(self.client.put(policy_path, json=policy).status_code, 403)
@@ -551,14 +545,14 @@ class ModelConnectionTests(unittest.TestCase):
             "/api/users",
             json={
                 "email": "maintainer@example.com",
-                "password": test_admin_api.PASSWORD,
+                "password": PASSWORD,
             },
         ).json()
         self.client.put(
             f"/api/teams/{self.team['id']}/members",
             json={"email": user["email"], "role": "maintainer", "reason": "Maintain"},
         )
-        self.fixture.login(user["email"])
+        self.login(user["email"])
         response = self.client.post(
             f"/api/model-connections/{connection_id}/login",
             json={"expected_revision": 1, "reason": "Reconnect"},
@@ -567,14 +561,14 @@ class ModelConnectionTests(unittest.TestCase):
         session = response.json()
         self.assertEqual(session["user_code"], "TEST-CODE")
         self.assertNotEqual(session["id"], "s" * 32)
-        self.fixture.login()
+        self.login()
         path = f"/api/model-connections/{connection_id}/login/{session['id']}"
         self.assertEqual(self.client.post(path + "/poll").status_code, 403)
         self.client.post(
             f"/api/teams/{self.team['id']}/members/{user['id']}/remove",
             json={"reason": "Revoke"},
         )
-        self.fixture.login(user["email"])
+        self.login(user["email"])
         self.assertEqual(self.client.post(path + "/poll").status_code, 404)
         self.control.poll_codex_login.assert_not_called()
 
@@ -640,7 +634,7 @@ class ModelConnectionTests(unittest.TestCase):
             },
         )
         self.assertEqual(rejected.status_code, 409, rejected.text)
-        self.fixture.authorize_audit()
+        self.authorize_audit()
         events = self.client.get("/api/audit?action=provider_login").json()["items"]
         self.assertEqual(events[0]["outcome"], "failed")
         self.assertIn("succeeded", {event["outcome"] for event in events})
@@ -660,7 +654,7 @@ class ModelConnectionTests(unittest.TestCase):
                 "reason": "Reconnect the account",
             },
         ).json()
-        with psycopg.connect(test_admin_api.DSN) as connection:
+        with psycopg.connect(DSN) as connection:
             connection.execute(
                 "UPDATE review_agent.model_login_sessions SET expires_at = now() - interval '1 second', poll_after = now() - interval '1 second' WHERE id = %s",
                 (started["id"],),

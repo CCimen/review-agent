@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from review_agent.documentation.configuration import read_configuration
+import psycopg
+
+from tests import support
+from tests.admin_api import DSN, AdminAPITestCase
+
+from review_agent.documentation.configuration import DocumentationConfiguration, read_configuration
 from review_agent.github.source import ReviewPolicySource
+from review_agent.postgres import documentation_configuration, github_app
 
 
 class ConfigurationReadTests(unittest.TestCase):
@@ -20,6 +28,7 @@ class ConfigurationReadTests(unittest.TestCase):
             result = read_configuration(github, repository="example/project", provider_repository_id=42)
         self.assertEqual(result.state, "valid")
         self.assertEqual(result.revision, "a" * 40)
+        assert result.policy is not None
         self.assertEqual(result.policy.areas[0].documents, ("docs/api.md",))
         self.assertIn("release%2Fdocs", github.request_json.call_args_list[1].args[0])
         read.assert_called_once_with(github, repository="example/project", revision="a" * 40)
@@ -47,28 +56,11 @@ class ConfigurationReadTests(unittest.TestCase):
         self.assertIsNone(result.policy)
 
 
-import os
-from dataclasses import replace
-from datetime import datetime, timedelta, timezone
-
-import psycopg
-
-from tests import test_admin_api, test_postgres_github_app
-from review_agent.documentation.configuration import DocumentationConfiguration
-from review_agent.postgres import github_app, documentation_configuration
-
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
-
-
-@unittest.skipUnless(DSN, "requires isolated PostgreSQL database")
-class ConfigurationAPITests(unittest.TestCase):
-    def setUp(self):
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.fixture.login()
-        self.client = self.fixture.client
-        installation = test_postgres_github_app.PostgreSQLGitHubAppTests("runTest").installation()
+class ConfigurationAPITests(AdminAPITestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.login()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection, connection.transaction():
             access = github_app.grant_repository_access(
                 connection, installation_id=installation.id, provider_repository_id=9001,
@@ -108,7 +100,7 @@ class ConfigurationAPITests(unittest.TestCase):
         self.assertEqual(retained.revision, "a" * 40)
 
     def test_policy_change_during_network_read_discards_snapshot(self):
-        def changed(*args, **kwargs):
+        def changed(*_args: object, **_kwargs: object) -> DocumentationConfiguration:
             with psycopg.connect(DSN) as connection, connection.transaction():
                 connection.execute(
                     "UPDATE review_agent.repositories SET documentation_revision = documentation_revision + 1 WHERE id = %s",

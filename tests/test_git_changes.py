@@ -3,6 +3,12 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock
 
+if not __package__:
+    # Discovery with -s tests and no -t bypasses the checkout setup in tests/__init__.py.
+    from importlib import import_module
+
+    import_module("tests")
+
 from review_agent.domain.diff import synthesize_file_diff
 from review_agent.github.git_changes import parse_changes
 from review_agent.review.source_initialization import load_changed_files
@@ -72,8 +78,11 @@ class GitChangesTests(unittest.TestCase):
         mode, move = parse_changes(raw, reported=2, additions=0, deletions=0)
         self.assertEqual((mode["path"], move["path"]), ("run", "z"))
         self.assertEqual(move["patch_state"], "rename_only")
-        self.assertIn("new mode 100755", synthesize_file_diff(mode))
-        self.assertIn("rename to z", synthesize_file_diff(move))
+        mode_diff = synthesize_file_diff(mode)
+        move_diff = synthesize_file_diff(move)
+        assert mode_diff is not None and move_diff is not None
+        self.assertIn("new mode 100755", mode_diff)
+        self.assertIn("rename to z", move_diff)
 
     def test_changed_binary_rename_is_not_a_pure_move(self) -> None:
         raw = (

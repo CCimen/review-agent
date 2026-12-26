@@ -1,47 +1,23 @@
 from __future__ import annotations
 
 import os
-import sys
 import unittest
 from dataclasses import replace
 from datetime import timedelta
-from pathlib import Path
-from typing import cast
 from unittest.mock import Mock
 
 import psycopg
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+from tests import support
+from tests.job_scenario import JobScenario
 
-from review_agent.review import (
-    contract as review_contract,
-    runs as review_runs,
-)
-from review_agent.console.api.runs import create_router
-from review_agent.domain.review import JsonObject, resolve_review_subject
 from review_agent.console import run_actions as console_run_actions
-from review_agent.postgres import jobs, registry
-from review_agent.postgres.runtime import PostgreSQLRuntime
-from review_agent.postgres.migrations import runner
-from review_agent.settings import PostgresDatabaseUrl
-
+from review_agent.console.api.runs import create_router
+from review_agent.postgres import jobs
 
 DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
-CONTRACT = review_contract.ReviewContract(
-    profile="team-standard",
-    hermes_image="hermes@test",
-    model_provider="openai-codex",
-    model="gpt-test",
-    reasoning_effort="high",
-    plugin_result_max_chars=160_000,
-    profile_bundle_sha256="1" * 64,
-    managed_config_sha256="2" * 64,
-    engine_bundle_sha256="3" * 64,
-    sha256="4" * 64,
-)
 
 
 class DeniedAuth:
@@ -77,55 +53,8 @@ class AdminRunAuthorizationTests(unittest.TestCase):
 @unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
 class AdminRunActionTests(unittest.TestCase):
     def setUp(self) -> None:
-        with psycopg.connect(DSN, autocommit=True) as connection:
-            connection.execute("DROP SCHEMA IF EXISTS review_agent CASCADE")
-        with psycopg.connect(DSN) as connection:
-            runner.apply_migrations(connection)
-        self.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
-        self.runtime.open()
-        self.addCleanup(self.runtime.close)
-
-    def queued_job(self, *, suffix: int) -> jobs.ReviewJob:
-        with self.runtime.transaction() as connection:
-            repository = registry.ensure_repository(
-                connection,
-                registry.RepositoryDefinition(
-                    provider="github",
-                    provider_repository_id=9000 + suffix,
-                    full_name=f"team/run-actions-{suffix}",
-                ),
-            )
-            pull_request = registry.ensure_pull_request(
-                connection, repository.id, suffix
-            )
-            subject = registry.create_or_get_subject(
-                connection,
-                pull_request.id,
-                resolve_review_subject(
-                    base_sha="b" * 40,
-                    head_sha="c" * 40,
-                    policy_revision="profile@1",
-                    resolved_config_schema_version=2,
-                    resolved_config=cast(
-                        JsonObject, review_contract.resolved_config(CONTRACT)
-                    ),
-                ),
-            )
-            run = review_runs.start_run_in_transaction(
-                connection,
-                pull_request_id=pull_request.id,
-                review_subject_id=subject.id,
-                request_key=f"github:manual:run-actions-{suffix}",
-            )
-            enqueued = jobs.enqueue_run(
-                connection,
-                review_run_id=run.run.id,
-                priority=0,
-                max_attempts=3,
-                active_job_limit=100,
-            )
-        assert isinstance(enqueued, jobs.EnqueuedJob)
-        return enqueued.job
+        self.runtime = support.reset_postgres_runtime(self, DSN)
+        self.fixture = JobScenario(self.runtime)
 
     def request(
         self,
@@ -149,7 +78,7 @@ class AdminRunActionTests(unittest.TestCase):
     def test_release_retry_is_fenced_and_audited_without_starting_a_new_run(
         self,
     ) -> None:
-        original = self.queued_job(suffix=1)
+        original = self.fixture.queued_job(suffix=1)
         with self.runtime.transaction() as connection:
             delayed = connection.execute(
                 """
@@ -192,7 +121,7 @@ class AdminRunActionTests(unittest.TestCase):
     def test_cancel_terminalizes_the_exact_running_run_and_job_with_one_audit(
         self,
     ) -> None:
-        current = self.queued_job(suffix=2)
+        current = self.fixture.queued_job(suffix=2)
         with self.runtime.transaction() as connection:
             console_run_actions.apply_action(
                 connection,
@@ -212,7 +141,7 @@ class AdminRunActionTests(unittest.TestCase):
         )
 
     def test_stale_generation_rejects_without_mutation_or_audit(self) -> None:
-        current = self.queued_job(suffix=3)
+        current = self.fixture.queued_job(suffix=3)
         with self.assertRaises(console_run_actions.RunActionStale):
             with self.runtime.transaction() as connection:
                 console_run_actions.apply_action(
@@ -234,7 +163,7 @@ class AdminRunActionTests(unittest.TestCase):
         self.assertEqual(controls.audit, ())
 
     def test_mark_stalled_requires_old_heartbeat_and_no_live_lease(self) -> None:
-        current = self.queued_job(suffix=4)
+        current = self.fixture.queued_job(suffix=4)
         with self.runtime.transaction() as connection:
             connection.execute(
                 "UPDATE review_agent.review_runs "
@@ -260,7 +189,7 @@ class AdminRunActionTests(unittest.TestCase):
     def test_a_live_part_lease_keeps_a_split_review_from_being_marked_stalled(
         self,
     ) -> None:
-        queued = self.queued_job(suffix=5)
+        queued = self.fixture.queued_job(suffix=5)
 
         def claim(connection: psycopg.Connection[tuple[object, ...]], owner: str) -> jobs.ReviewJob:
             job = jobs.claim_next_job(

@@ -6,12 +6,13 @@ from unittest.mock import patch
 import psycopg
 from psycopg.abc import Params, QueryNoTemplate
 
+from tests import support
+from tests.review_scenario import DSN, ReportingTestCase
+
 from review_agent.domain.review import DiffState, JsonObject, JsonValue
 from review_agent.operations import inspection
 from review_agent.postgres import quality_report, reporting
 from review_agent.review import decisions as review_decisions
-from tests import support
-from tests.review_scenario import DSN, ReportingTestCase
 
 
 class QualityReportTests(ReportingTestCase):

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from tests.review_scenario import TEST_REVIEW_CONTRACT, ReportingTestCase
+
 from review_agent.console import application as console_application
 from review_agent.domain.documentation_review import DocumentationOutcome
 from review_agent.domain.publication import PublicationPartType
@@ -14,7 +16,6 @@ from review_agent.postgres import (
     review_runs as postgres_review_runs,
 )
 from review_agent.review import contract as review_contract
-from tests.review_scenario import TEST_REVIEW_CONTRACT, ReportingTestCase
 
 
 class ReviewHistoryTests(ReportingTestCase):

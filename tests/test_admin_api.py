@@ -1,77 +1,17 @@
 from __future__ import annotations
 
-import asyncio
 import os
-import sys
-import tempfile
-import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import psycopg
-from fastapi.testclient import TestClient
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+from tests import support
+from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
 
-from review_agent.console.app import create_app
-from review_agent.console.auth import bootstrap_admin
-from review_agent.postgres.runtime import (
-    PostgreSQLRuntime,
-    PostgreSQLUnavailable,
-)
-from review_agent.postgres.migrations import runner
-from review_agent.settings import PostgresDatabaseUrl
-
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
-ORIGIN = "https://admin.example.test"
-PASSWORD = "local-test-password-only"
+from review_agent.postgres.runtime import PostgreSQLUnavailable
 
 
-@unittest.skipUnless(DSN, "run through scripts/check_postgres_schema.sh")
-class AdminAPITests(unittest.TestCase):
-    def setUp(self) -> None:
-        with psycopg.connect(DSN, autocommit=True) as connection:
-            connection.execute("DROP SCHEMA IF EXISTS review_agent CASCADE")
-        with psycopg.connect(DSN) as connection:
-            runner.apply_migrations(connection)
-        asyncio.run(
-            bootstrap_admin(PostgresDatabaseUrl(DSN), "admin@example.com", PASSWORD)
-        )
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        static = Path(directory.name)
-        (static / "index.html").write_text("<html>Admin</html>")
-        (static / "api-docs.html").write_text("<html>API reference</html>")
-        self.app = create_app(
-            PostgreSQLRuntime(PostgresDatabaseUrl(DSN)),
-            public_url=ORIGIN,
-            static_dir=static,
-        )
-        self.client = self.enterContext(
-            TestClient(self.app, base_url=ORIGIN, headers={"Origin": ORIGIN})
-        )
-
-    def login(self, email: str = "admin@example.com", password: str = PASSWORD) -> None:
-        self.assertEqual(
-            self.client.post(
-                "/api/auth/login", data={"username": email, "password": password}
-            ).status_code,
-            204,
-        )
-
-    def authorize_audit(self, team_id: int | None = None) -> None:
-        response = self.client.post(
-            "/api/audit/access",
-            params={"team_id": team_id} if team_id is not None else {},
-            json={
-                "purpose": "access_review",
-                "reason": "Verify administration change attribution",
-            },
-        )
-        self.assertEqual(response.status_code, 201, response.text)
-        self.client.headers["X-Audit-Access-ID"] = response.json()["id"]
-
+class AdminAPITests(AdminAPITestCase):
     @patch.dict(os.environ, {
         "REVIEW_AGENT_MODEL": "test-model",
         "REVIEW_AGENT_JOB_RETRY_SECONDS": "30",
@@ -121,10 +61,9 @@ class AdminAPITests(unittest.TestCase):
 
     def test_repository_confirmations_require_the_observed_grant_when_supplied(self) -> None:
         from review_agent.postgres import github_app
-        from tests import test_postgres_github_app
 
         self.login()
-        installation = test_postgres_github_app.PostgreSQLGitHubAppTests("runTest").installation()
+        installation = support.install_github_app(DSN)
         with psycopg.connect(DSN) as connection, connection.transaction():
             # The two grants share both a transaction and its timestamp.
             for number in (9001, 9002):

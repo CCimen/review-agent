@@ -10,11 +10,8 @@ from unittest.mock import patch
 import psycopg
 from cryptography.fernet import Fernet
 
-from tests import test_admin_api
+from tests.admin_api import AdminAPITestCase, DSN, PASSWORD
 from review_agent.console.email import SMTPSettings
-
-
-DSN = os.environ.get("REVIEW_AGENT_POSTGRES_DSN", "")
 
 
 class SMTPSettingsTests(unittest.TestCase):
@@ -51,8 +48,7 @@ class SMTPSettingsTests(unittest.TestCase):
             )
 
 
-@unittest.skipUnless(DSN, "requires an isolated PostgreSQL test database")
-class RegistrationAPITests(unittest.TestCase):
+class RegistrationAPITests(AdminAPITestCase):
     def setUp(self) -> None:
         self.enterContext(
             patch.dict(
@@ -67,13 +63,10 @@ class RegistrationAPITests(unittest.TestCase):
             )
         )
         self.smtp = self.enterContext(patch("smtplib.SMTP"))
-        self.fixture = test_admin_api.AdminAPITests("runTest")
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.client = self.fixture.client
+        super().setUp()
 
     def enable_registration(self) -> None:
-        self.fixture.login()
+        self.login()
         mail = self.client.put(
             "/api/email",
             json={
@@ -115,7 +108,7 @@ class RegistrationAPITests(unittest.TestCase):
     def test_owner_configures_email_without_restart_and_secrets_are_redacted(
         self,
     ) -> None:
-        self.fixture.login()
+        self.login()
         payload = {
             "expected_revision": 0,
             "enabled": True,
@@ -168,7 +161,7 @@ class RegistrationAPITests(unittest.TestCase):
         )
 
     def test_email_settings_protect_credentials_and_restrict_access(self) -> None:
-        self.fixture.login()
+        self.login()
         payload = {
             "expected_revision": 0,
             "enabled": True,
@@ -209,11 +202,11 @@ class RegistrationAPITests(unittest.TestCase):
         )
         member = self.client.post(
             "/api/users",
-            json={"email": "member@example.com", "password": test_admin_api.PASSWORD},
+            json={"email": "member@example.com", "password": PASSWORD},
         )
         self.assertEqual(member.status_code, 201)
         self.client.post("/api/auth/logout")
-        self.fixture.login("member@example.com")
+        self.login("member@example.com")
         self.assertEqual(self.client.get("/api/email").status_code, 403)
         self.assertEqual(self.client.put("/api/email", json=payload).status_code, 403)
         self.assertEqual(
@@ -231,7 +224,7 @@ class RegistrationAPITests(unittest.TestCase):
                 ("/api/auth/register", {"email": "staff@example.org"}, 202),
                 (
                     "/api/auth/register/complete",
-                    {"token": "x" * 43, "password": test_admin_api.PASSWORD},
+                    {"token": "x" * 43, "password": PASSWORD},
                     400,
                 ),
             ):
@@ -264,7 +257,7 @@ class RegistrationAPITests(unittest.TestCase):
                     "/api/auth/login",
                     data={
                         "username": email,
-                        "password": test_admin_api.PASSWORD,
+                        "password": PASSWORD,
                     },
                 ).status_code,
                 400,
@@ -273,7 +266,7 @@ class RegistrationAPITests(unittest.TestCase):
                 "/api/auth/register/complete",
                 json={
                     "token": token,
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                 },
             )
             self.assertEqual(completed.status_code, 204, completed.text)
@@ -281,7 +274,7 @@ class RegistrationAPITests(unittest.TestCase):
             self.assertEqual((me["email"], me["role"]), (email.lower(), "member"))
             self.assertEqual(self.client.get("/api/users").status_code, 403)
             self.client.post("/api/auth/logout")
-            self.fixture.login(email.lower())
+            self.login(email.lower())
             self.client.post("/api/auth/logout")
             self.assertEqual(
                 self.client.post(
@@ -333,14 +326,14 @@ class RegistrationAPITests(unittest.TestCase):
             response = self.client.post("/api/auth/register", json={"email": email})
             self.assertEqual(response.status_code, 202, response.text)
         self.smtp.assert_not_called()
-        self.fixture.login()
+        self.login()
         self.assertEqual(self.client.get("/api/users").json()["total"], 1)
 
     def test_verification_rechecks_policy_expiry_and_existing_accounts(self) -> None:
         self.enable_registration()
         self.client.post("/api/auth/register", json={"email": "partner@example.com"})
         token = self.token()
-        self.fixture.login()
+        self.login()
         response = self.client.put(
             "/api/registration",
             json={
@@ -353,7 +346,7 @@ class RegistrationAPITests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.client.post("/api/auth/logout")
-        complete = {"token": token, "password": test_admin_api.PASSWORD}
+        complete = {"token": token, "password": PASSWORD}
         self.assertEqual(
             self.client.post("/api/auth/register/complete", json=complete).status_code,
             403,
@@ -366,7 +359,7 @@ class RegistrationAPITests(unittest.TestCase):
             self.client.post("/api/auth/register/complete", json=complete).status_code,
             400,
         )
-        self.fixture.login()
+        self.login()
         self.client.put(
             "/api/registration",
             json={
@@ -394,19 +387,19 @@ class RegistrationAPITests(unittest.TestCase):
                 "/api/auth/register/complete",
                 json={
                     "token": token,
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                     "role": "owner",
                 },
             ).status_code,
             422,
         )
-        self.fixture.login()
+        self.login()
         self.assertEqual(
             self.client.post(
                 "/api/users",
                 json={
                     "email": "staff@example.org",
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                 },
             ).status_code,
             201,
@@ -422,7 +415,7 @@ class RegistrationAPITests(unittest.TestCase):
             ).status_code,
             400,
         )
-        self.fixture.login("staff@example.org")
+        self.login("staff@example.org")
 
     def test_delivery_failure_and_resends_preserve_limits_and_replace_old_links(
         self,
@@ -454,7 +447,7 @@ class RegistrationAPITests(unittest.TestCase):
                 "/api/auth/register/complete",
                 json={
                     "token": old_token,
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                 },
             ).status_code,
             400,
@@ -464,7 +457,7 @@ class RegistrationAPITests(unittest.TestCase):
                 "/api/auth/register/complete",
                 json={
                     "token": token,
-                    "password": test_admin_api.PASSWORD,
+                    "password": PASSWORD,
                 },
             ).status_code,
             204,

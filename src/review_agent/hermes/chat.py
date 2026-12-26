@@ -74,10 +74,9 @@ class HermesChatClient:
         self.installed_contract = review_contract.load_installed_contract(
             skill_contents=skills
         )
-        self._system_instructions = _skill_body(skills["review-agent-pr"])
-        self._documentation_instructions = (
-            _skill_body(skills["review-agent-docs"]) if "review-agent-docs" in skills else None
-        )
+        instructions = {name: _skill_body(name, raw) for name, raw in skills.items()}
+        self._system_instructions = instructions["review-agent-pr"]
+        self._documentation_instructions = instructions.get("review-agent-docs")
         self._opener = opener or request.build_opener(
             SameOriginHttpsRedirectHandler()
         )
@@ -187,7 +186,7 @@ class HermesChatClient:
             ) from exc
 
 
-def _skill_body(raw: bytes) -> str:
+def _skill_body(name: str, raw: bytes) -> str:
     """Load the skill body used as the worker's ephemeral system message."""
     content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     if not content.startswith("---\n"):
@@ -195,7 +194,7 @@ def _skill_body(raw: bytes) -> str:
     marker = content.find("\n---\n", 4)
     if marker < 0:
         raise HermesChatConfigurationError(
-            "review skill has unterminated YAML frontmatter"
+            f"review skill {name} has unterminated YAML frontmatter"
         )
     return content[marker + len("\n---\n") :].lstrip()
 

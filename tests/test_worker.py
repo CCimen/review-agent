@@ -36,6 +36,7 @@ from review_agent.postgres.runtime import (
 )
 from review_agent.hermes.chat import (
     HermesChatClient,
+    HermesChatConfigurationError,
     HermesChatSettings,
     parse_usage,
 )
@@ -250,6 +251,9 @@ class WorkerBoundaryTests(unittest.TestCase):
                 HermesChatClient(replace(settings, documentation_skill_path=None)).review(
                     claimed, timeout=self._timeout(),
                 )
+            docs_skill.write_text("---\nname: unclosed\n", encoding="utf-8")
+            with self.assertRaisesRegex(HermesChatConfigurationError, "review-agent-docs"):
+                HermesChatClient(settings)
         self.assertEqual(len(_ChatHandler.requests), 1)
         headers, body = _ChatHandler.requests[0]
         messages = body["messages"]
@@ -326,16 +330,19 @@ class WorkerBoundaryTests(unittest.TestCase):
                 "---\nname: review-agent-pr\n---\nFollow the review procedure.\n",
                 encoding="utf-8",
             )
-            client = HermesChatClient(
-                HermesChatSettings(
-                    endpoint=(
-                        f"http://127.0.0.1:{self.server.server_port}"
-                        "/v1/review-agent/review"
-                    ),
-                    bearer_token="test-token",
-                    skill_path=skill_path,
-                )
+            settings = HermesChatSettings(
+                endpoint=f"http://127.0.0.1:{self.server.server_port}/v1/review-agent/review",
+                bearer_token="test-token",
+                skill_path=skill_path,
             )
+
+            def verify(*, skill_contents: dict[str, bytes]) -> review_contract.ReviewContract:
+                self.assertEqual(skill_contents, {"review-agent-pr": skill_path.read_bytes()})
+                skill_path.write_text("Replacement instructions.", encoding="utf-8")
+                return self._contract()
+
+            with patch.object(review_contract, "load_installed_contract", side_effect=verify):
+                client = HermesChatClient(settings)
             first = self._claim(generation=1)
             second = self._claim(generation=2)
             client.review(first, timeout=self._timeout())
@@ -834,9 +841,12 @@ class WorkerBoundaryTests(unittest.TestCase):
 
     def test_worker_returns_unstarted_lease_when_installation_changes_or_is_unreadable(self) -> None:
         claimed = self._claim(generation=2)
+        claimed = replace(claimed, job=replace(claimed.job, attempt_count=1))
         for installation in (
             self._contract(),
             review_contract.ReviewContractError("receipt unreadable"),
+            PermissionError("skill unreadable"),
+            UnicodeDecodeError("utf-8", bytes([255]), 0, 1, "invalid receipt"),
         ):
             with self.subTest(installation=installation):
                 runtime = Mock(spec=PostgreSQLRuntime)

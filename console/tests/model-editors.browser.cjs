@@ -19,7 +19,11 @@ async function changeProvider(admin, url, releaseSave) {
     await quota.getByText("37% used").waitFor();
     assert.match(await quota.innerText(), /63%/);
     await quota.getByRole("columnheader", { name: touch ? "Quota by window" : "Remaining" }).waitFor();
+    const extra = "AdditionalDevelopmentCapacityForTeamReviews";
+    const unreported = quota.getByRole("row").filter({ hasText: extra });
+    assert.doesNotMatch(await unreported.innerText(), /%/);
     if (touch) {
+      await unreported.getByText("Remaining · Unknown", { exact: true }).waitFor();
       const row = quota.getByRole("row").filter({ hasText: "37% used" });
       const contents = await row.innerText();
       for (const label of ["Codex", "5 hours · Primary", "Remaining · 63%", "Resets · Unknown", "Usage allowed"]) {
@@ -27,7 +31,8 @@ async function changeProvider(admin, url, releaseSave) {
       }
     } else {
       const buckets = quota.getByRole("rowheader");
-      assert.deepEqual(await buckets.allTextContents(), ["Codex", "AdditionalDevelopmentCapacityForTeamReviews"]);
+      assert.deepEqual(await buckets.allTextContents(), ["Codex", extra]);
+      assert.equal(await unreported.getByRole("cell").nth(1).innerText(), "Unknown");
       assert(await buckets.last().evaluate(cell => cell.scrollWidth <= cell.clientWidth));
     }
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

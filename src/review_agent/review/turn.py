@@ -8,10 +8,12 @@ none of them is inferred from another:
    ``WorkerPolicy.request_timeout`` bounds each blocking read, not the turn.
    None of these says whether inference stopped or whether the review finished,
    and a normal return may carry no usage.
-2. The engine's handler ends. When it returns a response or rejects the request
-   with an HTTP error, the engine side drops the execution's context window and
-   then sets ``model_executions.finished_at``, whether or not the lease is still
-   live. A cancelled handler, an unexpected handler error and a lost engine
+2. The engine can rule out further inference. On cancellation during admission
+   it waits for the database thread and releases any reservation it acquired
+   without starting the handler. Once the handler starts, release requires a
+   response or an HTTP rejection. In both cases the engine drops the execution
+   window before setting ``model_executions.finished_at``, whether or not the
+   lease is still live. A cancelled handler, an unexpected error and a lost
    process skip both, because none of them proves that inference stopped. If
    the write is rolled back the reservation stays open with the window already
    gone. An open reservation keeps its job unclaimable and keeps occupying its

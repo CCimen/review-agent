@@ -59,9 +59,14 @@ module.exports = async function verifyUsage({ page, touch }) {
   await link("First page").waitFor();
   await link("GitHub comment (opens in a new tab)").waitFor();
   assert.deepEqual(calls.at(-1), { ...scope, requester: "alice", cursor });
-  assert.match(await link("Usage breakdown").getAttribute("href"), /sort=total_tokens/);
   if (!touch) assert.equal(await page.evaluate(() => document.activeElement.tagName), "H1");
-  await click(link("Usage breakdown"));
+  const [breakdown] = await Promise.all([
+    page.waitForRequest(/\/api\/usage\?/),
+    click(link("Usage breakdown")),
+  ]);
+  const filters = new URL(breakdown.url()).searchParams;
+  for (const [key, value] of Object.entries({ ...scope, requester: "alice", dimension: "repository", sort: "total_tokens" }))
+    assert.equal(filters.get(key), value, key);
   const repositories = page.getByRole("tab", { name: "Repositories", selected: true });
   await repositories.waitFor();
   if (!touch) assert(await repositories.evaluate(tab => document.activeElement === tab));

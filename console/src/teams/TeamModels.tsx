@@ -13,6 +13,7 @@ import { APIError, read, write, type Team } from "../api";
 import type { components } from "../api.generated";
 import { IntegerInput, maxJobs } from "../integerInput";
 import { effortLabel, providerNames } from "../modelField";
+import { stateNames } from "../models/connectionQueries";
 import { isAdmin, ScopedLink as Link, useScope } from "../scope";
 import { Form, Freshness, Saved } from "../ui";
 import { type DraftStatus, useDraftStatus } from "../unsavedChanges";
@@ -94,7 +95,13 @@ function parallelJobs(count: number) {
 }
 
 function connectionStatus(connection: ModelConnection) {
-  return `${connection.state.replaceAll("_", " ")} · ${parallelJobs(connection.max_concurrency)}`;
+  return `${stateNames[connection.state]} · ${parallelJobs(connection.max_concurrency)}`;
+}
+
+function recordedAccount(connection: ModelConnection, provider: Model["provider"]) {
+  const account = connection.accounts.find((item) => item.provider === provider);
+  if (!account?.verified) return "No identity recorded";
+  return account.label || "Identity recorded";
 }
 
 function Comparison({
@@ -237,6 +244,8 @@ function TeamModelEditor({
   const choice = selected.allowed_routes.find(
     (route) => modelKey(route) === modelKey(draft.model),
   );
+  const draftProvider = draft.model?.provider ??
+    (policy.provider === null ? policy.effective_provider : null);
   const invalidModel = !choice && draft.model !== null;
   const invalidEffort = choice
     ? !choice.reasoning_efforts.includes(draft.effort)
@@ -460,8 +469,15 @@ function TeamModelEditor({
           onChange={(limit) => change({ limit })}
         />
       )}
+      {edit && !conflict && (
+        <Text as="p">
+          {draftProvider
+            ? `Recorded account for ${providerNames[draftProvider]} · ${recordedAccount(selected, draftProvider)}`
+            : "The deployment model determines which provider account is used."}
+        </Text>
+      )}
       <Text as="p" color="secondary">
-        New reviews use the updated model. Queued and running reviews keep their
+        New reviews use the saved policy. Queued and running reviews keep their
         account and model.
       </Text>
       {conflict && !save.isPending && (
@@ -604,48 +620,60 @@ export function TeamModels({
 }
 
 function PolicySummary({ policy }: { policy: ModelPolicy }) {
+  const { connection, effective_provider: provider } = policy;
+  const shared = connection.team_id === null;
+  const narrow = useMediaQuery("(max-width: 768px)");
   return (
     <>
       <MetadataList
-        orientation="horizontal"
+        orientation={narrow ? "horizontal" : "vertical"}
         columns="multi"
         label={{ position: "top" }}
       >
-        <MetadataListItem label="Connection">
-          <Link
-            to={`/model-connections/${policy.connection.id}?team_id=${policy.team_id}`}
-          >
-            {policy.connection.name}
-          </Link>{" "}
-          · {policy.connection.team_id ? "Dedicated" : "Shared"}
-        </MetadataListItem>
         <MetadataListItem label="Model">
-          {modelLabel({
-            provider: policy.effective_provider,
-            model: policy.effective_model,
-          })}
+          {modelLabel({ provider, model: policy.effective_model })}
         </MetadataListItem>
         <MetadataListItem label="Reasoning">
           {effortLabel(policy.effective_reasoning_effort)}
+        </MetadataListItem>
+        <MetadataListItem label="Model source">
+          {policy.provider === null
+            ? "Inherited from the deployment model"
+            : "Team model policy"}
+        </MetadataListItem>
+        <MetadataListItem label="Connection">
+          <Link to={`/model-connections/${connection.id}?team_id=${policy.team_id}`}>
+            {connection.name}
+          </Link>
+        </MetadataListItem>
+        <MetadataListItem label="Status">
+          {stateNames[connection.state]}
+        </MetadataListItem>
+        <MetadataListItem label={`${providerNames[provider]} account`}>
+          {recordedAccount(connection, provider)}
+        </MetadataListItem>
+        <MetadataListItem label="Account managed by">
+          {shared ? "Platform owner" : "Team maintainers and administrators"}
         </MetadataListItem>
         <MetadataListItem label="Team capacity">
           {parallelJobs(policy.max_concurrency)} across connections
         </MetadataListItem>
         <MetadataListItem label="Connection capacity">
-          {parallelJobs(policy.connection.max_concurrency)} shared by its teams
-        </MetadataListItem>
-        <MetadataListItem label="Source">
-          {policy.provider === null
-            ? "Inherited from the deployment model"
-            : "Team model policy"}
+          {parallelJobs(connection.max_concurrency)} {shared ? "shared by its teams" : "for this team"}
         </MetadataListItem>
       </MetadataList>
-      {policy.connection.state !== "enabled" ? (
+      {connection.state !== "enabled" && (
         <Text as="p">
-          This connection is paused or needs attention. Open the connection
-          to check its status.
+          {connection.state === "disabled"
+            ? "Queued reviews wait until the connection is enabled. Running reviews can finish."
+            : "New reviews cannot start on this connection."}{" "}
+          {connection.can_manage
+            ? "Open the connection to check the next step."
+            : shared
+              ? "Contact a platform owner."
+              : "Contact a team maintainer."}
         </Text>
-      ) : null}
+      )}
     </>
   );
 }

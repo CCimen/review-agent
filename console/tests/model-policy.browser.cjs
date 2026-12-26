@@ -176,6 +176,7 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
 
   await click(btn("Model and account"));
   await capacity.waitFor();
+  await page.getByText("No identity recorded", { exact: true }).waitFor();
   await click(editPolicy);
   await selectLast(selected, /Dedicated/);
   await selectLast(page.getByRole("combobox", { name: "Model", exact: true }), /example/);
@@ -220,7 +221,8 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   await stayWhileSaving();
   policyResponse.resolve();
   await page.getByText("Team model policy saved.").waitFor();
-  await page.getByText("2 parallel jobs shared by its teams", { exact: true }).waitFor();
+  await page.getByText("2 parallel jobs for this team", { exact: true }).waitFor();
+  await page.getByText("Build reviews", { exact: true }).waitFor();
   assert.deepEqual(puts, [puts[0], { ...puts[0], expected_connection_revision: 8, reasoning_effort: "low" }]);
 
   if (touch) await limit.tap();

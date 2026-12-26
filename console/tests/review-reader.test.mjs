@@ -436,13 +436,14 @@ test("account quota preserves actual windows, small percentages, and shared scop
       ],
     ],
   );
-  assert.match(html, /includes usage by other teams/);
+  assert.match(html, /Totals include other teams/);
+  assert.match(html, /View token usage/);
   assert.match(html, /99.5%/);
   assert.match(html, /0.5% used/);
   assert.match(html, /2 hours/);
   assert.match(html, /3 days/);
   assert.match(html, /Available usage resets: 0/);
-  assert.match(html, /Stale observation/);
+  assert.match(html, /This reading may be out of date/);
   assert.match(html, /Unknown/);
   assert.match(html, /Other &lt;script&gt;bucket&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>|Weekly|Session quota/);
@@ -1808,7 +1809,10 @@ test("new model choices prefer the last choice, then a verified account, then th
 
 test("team capacity uses the newest revision of the assigned connection", async () => {
   const { TeamModels } = await server.ssrLoadModule("/src/teams/TeamModels.tsx");
-  const older = { id: 1, name: "Shared", state: "enabled", allowed_routes: [], revision: 3, max_concurrency: 4 };
+  const older = {
+    id: 1, name: "Shared", team_id: null, state: "enabled", allowed_routes: [],
+    accounts: [], revision: 3, max_concurrency: 4,
+  };
   const newer = { ...older, revision: 4, max_concurrency: 1 };
   const other = { ...older, id: 2, name: "Dedicated", revision: 5, max_concurrency: 8 };
   for (const [connection, listed] of [[older, newer], [newer, older]]) {

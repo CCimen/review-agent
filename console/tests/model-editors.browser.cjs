@@ -13,7 +13,28 @@ async function changeProvider(admin, url, releaseSave) {
   const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
   await page.goto(settings ? "/settings?days=30&team_id=1" : url);
   const editor = page.getByRole("button", { name: /Edit name, capacity/ });
-  if (!settings) await click(editor);
+  if (!settings) {
+    await editor.waitFor();
+    const quota = page.getByRole("table", { name: "Provider quota windows" });
+    await quota.getByText("37% used").waitFor();
+    assert.match(await quota.innerText(), /63%/);
+    await quota.getByRole("columnheader", { name: touch ? "Quota by window" : "Remaining" }).waitFor();
+    if (!touch) {
+      const buckets = quota.getByRole("rowheader");
+      assert.deepEqual(await buckets.allTextContents(), ["Codex", "AdditionalDevelopmentCapacityForTeamReviews"]);
+      assert(await buckets.last().evaluate(cell => cell.scrollWidth <= cell.clientWidth));
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await admin.afterRender();
+    await page.route(url => url.pathname === endpoint + "/quota/openai-codex" &&
+      url.searchParams.get("refresh") === "true", route => route.fulfill({ status: 503, json: {} }));
+    await click(btn("Refresh quota"));
+    await click(btn("Retry quota"));
+    await quota.getByText("37% used").waitFor();
+    const suggestions = "**/api/model-connections/1/models";
+    assert.equal((await page.requests()).some(r => r.url().endsWith(endpoint + "/models")), false);
+    await Promise.all([page.waitForRequest(suggestions), click(editor)]);
+  }
   const provider = page.getByRole("combobox", { name: "Provider", exact: true });
   const model = page.getByRole("combobox", { name: /^Model\b/ });
   const submit = btn(settings ? "Save settings" : "Save connection");
@@ -444,6 +465,16 @@ exports.connection = async function verifyConnection({ page, touch }) {
   const releaseSave = Promise.withResolvers();
   const choice = { provider: "openai-codex", model: "example", reasoning_efforts: ["high", "low"] };
   const connection = editableConnection();
+  connection.accounts = [{ provider: "openai-codex", verified: true, revision: 1 }];
+  admin.data[endpoint + "/quota/openai-codex"] = {
+    provider: "openai-codex", stale: false, refreshing: false, next_refresh_at: null,
+    snapshot: { fetched_at: 1700000000, reset_credits_available: null, buckets: [
+      { id: "codex", allowed: true, windows: [
+        { kind: "primary", used_percent: 37, duration_seconds: 18000, resets_at: null },
+      ] },
+      { id: "extra", name: "AdditionalDevelopmentCapacityForTeamReviews", allowed: null, windows: [] },
+    ] },
+  };
   await page.route("**" + endpoint, async route => {
     const req = route.request();
     if (req.method() === "PATCH") {

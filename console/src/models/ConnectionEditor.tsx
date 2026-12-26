@@ -72,9 +72,11 @@ function changes(base: Fields, draft: Fields): Partial<Fields> {
 
 export function ConnectionEditor({
   connection,
+  suggestModels = false,
   done,
 }: {
   connection?: Connection;
+  suggestModels?: boolean;
   done?: () => void;
 }) {
   const scope = useScope();
@@ -124,7 +126,7 @@ export function ConnectionEditor({
         scope.path(`/api/model-connections/${connection?.id}/models`),
         signal,
       ),
-    enabled: connection !== undefined,
+    enabled: suggestModels && connection !== undefined && choices.length > 0,
     refetchInterval: false,
     staleTime: 300_000,
   });
@@ -397,9 +399,9 @@ export function ConnectionEditor({
                   provider={choice.provider}
                   value={choice.model}
                   onChange={(model) => updateChoice(index, { model })}
-                  listed={listed.data}
+                  listed={suggestModels ? listed.data : undefined}
                   state={
-                    connection === undefined || listed.isError
+                    !suggestModels || listed.isError
                       ? "unavailable"
                       : listed.isPending
                         ? "loading"

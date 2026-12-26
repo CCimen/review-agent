@@ -14,7 +14,7 @@ if ! command -v pyright >/dev/null 2>&1; then
 fi
 pyright -p "$ROOT"
 python3 "$ROOT/scripts/check_app_only_candidate.py"
-PYTHONPATH="$ROOT/src" python3 -m unittest discover -s "$ROOT/tests" -v
+python3 -m unittest discover -s "$ROOT/tests" -t "$ROOT" -v
 
 python3 - "$ROOT" <<'PY'
 from pathlib import Path

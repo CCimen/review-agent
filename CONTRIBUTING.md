@@ -11,9 +11,13 @@ python3 -m pip install --requirement requirements/requirements-admin.txt --requi
 npm install --global pyright@1.1.408
 ```
 
-The tests and checks put `src` on the import path themselves. To run a command
-from the checkout, install the package in editable mode, held to those pins,
-and call the command by name. `pyproject.toml` maps each command to its module
+From the repository root, run `python3 -m unittest` for the Python suite or
+`python3 -m unittest tests.test_review_suggestions` for one module. Both use
+the local `src` tree without an editable install. Database tests are skipped
+by default. Use the PostgreSQL script below to run them.
+
+To run a CLI command by name, install the package in editable mode with the
+same dependency pins. `pyproject.toml` maps each command to its module
 in `src/review_agent/cli/`, and `PYTHONPATH=src python3 -m review_agent.cli.admin`
 runs the same code without installing:
 

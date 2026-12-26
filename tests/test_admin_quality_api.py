@@ -28,7 +28,7 @@ from review_agent.postgres import quality_feedback
 from review_agent.postgres.runtime import PostgreSQLRuntime
 from review_agent.postgres.migrations import runner
 from review_agent.settings import PostgresDatabaseUrl
-from tests import test_postgres_reporting_cli
+from tests.review_scenario import ReviewScenario
 
 
 ADMIN_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -144,9 +144,7 @@ class AdminQualityPostgreSQLTests(unittest.TestCase):
         self.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
         self.runtime.open()
         self.addCleanup(self.runtime.close)
-        helper = test_postgres_reporting_cli.PostgreSQLOperatorReportingTests("runTest")
-        helper.runtime = self.runtime
-        self.helper = helper
+        self.helper = ReviewScenario(self.runtime)
         self.helper.register_repository()
 
     def test_review_findings_use_the_exact_published_occurrence(self) -> None:

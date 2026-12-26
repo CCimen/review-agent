@@ -70,7 +70,10 @@ class SuggestionSelectionTests(unittest.TestCase):
                 reads.clear()
                 invalid = [
                     replace(
-                        self.candidate(index=i, finding_line=1, start_line=1, end_line=1),
+                        self.candidate(
+                            index=i, finding_line=1, start_line=1, end_line=1,
+                            expected_text="before", replacement_text="before = True",
+                        ),
                         path=f"src/{i}.py", patch=text,
                     )
                     for i in range(size)
@@ -84,6 +87,7 @@ class SuggestionSelectionTests(unittest.TestCase):
                 self.assertEqual(reads, [(self.path, 2, 2)])
                 self.assertEqual(result.statuses[0], "suggestion_range_not_in_changed_hunk")
                 self.assertEqual(result.statuses[size], "recorded")
+                self.assertEqual(list(result.selected), [size])
                 check.assert_called_once()
 
     def test_accepts_exact_atomic_changed_range(self) -> None:
@@ -112,20 +116,6 @@ class SuggestionSelectionTests(unittest.TestCase):
         self.assertFalse(domain_suggestions.ranges_overlap(first, separate))
         self.assertFalse(domain_suggestions.ranges_overlap(first, other_path))
 
-    def test_rejects_ambiguous_terminal_newline(self) -> None:
-        candidate = self.candidate(
-            expected_text="safe = False\n", replacement_text="safe = True\n"
-        )
-        result = self.select(candidate)
-        self.assertFalse(result.selected)
-        self.assertEqual(result.statuses[0], "suggestion_text_invalid")
-
-    def test_rejects_expected_text_that_does_not_match_trusted_head(self) -> None:
-        result = self.select(self.candidate(expected_text="safe = maybe"))
-
-        self.assertFalse(result.selected)
-        self.assertEqual(result.statuses[0], "suggestion_expected_text_mismatch")
-
     def test_multiline_edit_must_match_and_hash_every_target_line(self) -> None:
         incomplete = self.select(self.candidate(end_line=3))
         self.assertFalse(incomplete.selected)
@@ -142,34 +132,21 @@ class SuggestionSelectionTests(unittest.TestCase):
             result.selected[0]["expected_hash"], hashlib.sha256(expected.encode()).hexdigest(),
         )
 
-    def test_rejects_context_only_range(self) -> None:
-        candidate = self.candidate(
-            finding_line=1, start_line=1, end_line=1,
-            expected_text="before", replacement_text="before = True",
-        )
-        result = self.select(candidate)
-        self.assertFalse(result.selected)
-        self.assertEqual(result.statuses[0], "suggestion_range_not_in_changed_hunk")
-
-    def test_rejects_range_that_does_not_include_finding_line(self) -> None:
-        result = self.select(self.candidate(start_line=1, end_line=1))
-
-        self.assertFalse(result.selected)
-        self.assertEqual(result.statuses[0], "suggestion_must_include_finding_line")
-
-    def test_rejects_noop_placeholder_and_markdown_fence(self) -> None:
+    def test_rejected_edits_report_the_specific_reason(self) -> None:
+        marker = "<!-- review-agent:suggestion key=sha256:" + ("0" * 64) + " -->"
         cases = (
-            ("safe = False", "suggestion_has_no_change"),
-            ("TODO", "suggestion_contains_placeholder"),
-            ("```python", "suggestion_text_invalid"),
-            (
-                "<!-- review-agent:suggestion key=sha256:" + ("0" * 64) + " -->",
-                "suggestion_text_invalid",
-            ),
+            (self.candidate(start_line=1, end_line=1), "suggestion_must_include_finding_line"),
+            (self.candidate(expected_text="safe = maybe"), "suggestion_expected_text_mismatch"),
+            (self.candidate(expected_text="safe = False\n"), "suggestion_text_invalid"),
+            (self.candidate(replacement_text="safe = True\n"), "suggestion_text_invalid"),
+            (self.candidate(replacement_text="safe = False"), "suggestion_has_no_change"),
+            (self.candidate(replacement_text="TODO"), "suggestion_contains_placeholder"),
+            (self.candidate(replacement_text="```python"), "suggestion_text_invalid"),
+            (self.candidate(replacement_text=marker), "suggestion_text_invalid"),
         )
-        for replacement, reason in cases:
-            with self.subTest(replacement=replacement):
-                result = self.select(self.candidate(replacement_text=replacement))
+        for candidate, reason in cases:
+            with self.subTest(edit=candidate.raw):
+                result = self.select(candidate)
                 self.assertFalse(result.selected)
                 self.assertEqual(result.statuses[0], reason)
 

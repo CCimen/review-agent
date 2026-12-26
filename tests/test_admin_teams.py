@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 
 import psycopg
 
-from tests import test_admin_api, test_postgres_reporting_cli
+from tests import test_admin_api
+from tests.review_scenario import ReviewScenario
 from unittest.mock import Mock, patch
 
 from review_agent.postgres.runtime import PostgreSQLRuntime
@@ -27,8 +28,7 @@ class AdminTeamTests(unittest.TestCase):
         self.fixture.login()
 
     def test_repository_review_requesters_can_be_added_and_revoked(self) -> None:
-        helper = test_postgres_reporting_cli.PostgreSQLOperatorReportingTests("runTest")
-        helper.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
+        helper = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
         helper.runtime.open()
         self.addCleanup(helper.runtime.close)
         helper.repository = "example/payments"
@@ -111,8 +111,7 @@ class AdminTeamTests(unittest.TestCase):
                 "reason": "Review visibility",
             },
         )
-        helper = test_postgres_reporting_cli.PostgreSQLOperatorReportingTests("runTest")
-        helper.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
+        helper = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
         helper.runtime.open()
         self.addCleanup(helper.runtime.close)
         runs = []
@@ -271,8 +270,7 @@ class AdminTeamTests(unittest.TestCase):
                 "reason": "Review visibility",
             },
         )
-        helper = test_postgres_reporting_cli.PostgreSQLOperatorReportingTests("runTest")
-        helper.runtime = PostgreSQLRuntime(PostgresDatabaseUrl(DSN))
+        helper = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
         helper.runtime.open()
         self.addCleanup(helper.runtime.close)
         batches = []

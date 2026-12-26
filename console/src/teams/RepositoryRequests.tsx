@@ -4,11 +4,11 @@ import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { type RepositoryRequestPage, type Team, read } from "../api";
+import type { Team } from "../api";
 import type { components } from "../api.generated";
 import { ApprovalDocumentationSummary } from "../documentation/TeamDocumentation";
+import { useRepositoryRequests } from "../repositories/useRepositoryRequests";
 import { isAdmin, ScopedLink as Link, useScope } from "../scope";
 import { ConfirmAction } from "../shared/ConfirmAction";
 import { Empty, Freshness, time } from "../ui";
@@ -37,25 +37,7 @@ export function RepositoryRequests({
   // with what still needs a decision.
   const [status, setStatus] = useState(team ? "" : "pending");
   const [before, setBefore] = useState<number | null>(null);
-  const params = new URLSearchParams();
-  if (status) params.set("status", status);
-  if (before) params.set("before_id", String(before));
-  if (team) params.set("team_id", String(team.id));
-  const query = useQuery({
-    queryKey: [
-      "repository-requests",
-      team?.id,
-      status,
-      before,
-      "scoped",
-      scope.key,
-    ],
-    queryFn: ({ signal }) =>
-      read<RepositoryRequestPage>(
-        `/api/repository-requests?${params}`,
-        signal,
-      ),
-  });
+  const query = useRepositoryRequests({ teamId: team?.id, status, before });
   const admin = isAdmin(scope.current.role);
   useEffect(() => {
     if (!team) document.title = "Review Agent · Repository requests";

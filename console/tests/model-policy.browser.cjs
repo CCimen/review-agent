@@ -378,6 +378,12 @@ async function verify(browser, width) {
       repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" }],
   } }));
   await page.goto("/repository-requests");
+  await approval.waitFor();
+  if (touch) await click(btn("Open navigation"));
+  const repositorySection = page.getByRole("link", { name: "Repositories", exact: true });
+  await repositorySection.waitFor();
+  assert.equal(await repositorySection.getAttribute("aria-current"), "page");
+  if (touch) await page.keyboard.press("Escape");
   for (const [status, detail, refused] of [
     [504, "Upstream timed out", false],
     [503, "GitHub App credentials are not configured for approval", true],

@@ -37,7 +37,7 @@ import {
   Users,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { matchPath, useLocation, useNavigate } from "react-router-dom";
 import { useOverview } from "../activityQueries";
 import { type Account, type RepositoryPage, read } from "../api";
 import {
@@ -71,7 +71,7 @@ const sections = [
     icon: BookOpen,
     group: "Workspace",
   },
-  { path: "/teams", label: "Teams", icon: Users, group: "Workspace" },
+  { path: "/teams", detail: "/teams/:teamId", label: "Teams", icon: Users, group: "Workspace" },
   {
     path: "/usage",
     label: "Usage",
@@ -81,6 +81,7 @@ const sections = [
   },
   {
     path: "/model-connections",
+    detail: "/model-connections/:connectionId",
     label: "Model connections",
     icon: Bot,
     group: "Administration",
@@ -121,6 +122,27 @@ const sections = [
     admin: true,
   },
 ];
+
+// Pages outside the navigation rail still need a breadcrumb and a parent section.
+const secondaryPages = [
+  { path: "/history", label: "Pull requests", section: "/", searchable: true },
+  { path: "/history/:runId", label: "Review request", section: "/" },
+  { path: "/overview", label: "Statistics", section: "/", searchable: true },
+  { path: "/account", label: "Your account", section: null, searchable: true },
+  { path: "/access", label: "Repository access", section: "/repositories" },
+  { path: "/repository-requests", label: "Repository requests", section: "/repositories" },
+  { path: "/findings/:fingerprint", label: "Finding", section: "/quality" },
+];
+
+function pageLocation(pathname: string) {
+  const page = secondaryPages.find(({ path }) => matchPath(path, pathname));
+  if (page) return page;
+  const section = sections.find(({ path, detail }) =>
+    matchPath(path, pathname) || (detail && matchPath(detail, pathname)),
+  );
+  if (section) return { section: section.path, label: section.label };
+  return { section: null, label: "Page not found" };
+}
 
 function ExpandedRailContent({ children }: { children: ReactNode }) {
   return useSideNavCollapse().isCollapsed ? null : children;
@@ -208,64 +230,10 @@ export function ConsoleLayout({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
-  const activeSection =
-    pathname === "/history" ||
-    pathname.startsWith("/history/") ||
-    pathname === "/overview"
-      ? "/"
-      : pathname === "/access"
-        ? "/repositories"
-        : pathname.startsWith("/findings/")
-          ? "/quality"
-          : (sections.find(
-              (section) =>
-                section.path !== "/" &&
-                (pathname === section.path ||
-                  pathname.startsWith(`${section.path}/`)),
-            )?.path ?? "/");
-  /* The breadcrumb named the section it fell back to, so an address the
-     console does not serve read "Activity" above a page saying it was not
-     found. These are the routes reached from somewhere other than the rail. */
-  const offNav = [
-    "/history",
-    "/overview",
-    "/access",
-    "/account",
-    "/repository-requests",
-  ];
-  const known =
-    pathname === "/" ||
-    offNav.includes(pathname) ||
-    pathname.startsWith("/history/") ||
-    pathname.startsWith("/findings/") ||
-    sections.some(
-      (section) =>
-        section.path !== "/" &&
-        (pathname === section.path || pathname.startsWith(`${section.path}/`)),
-    );
-  const title = !known
-    ? "Page not found"
-    : pathname.startsWith("/history/")
-      ? "Review request"
-      : pathname === "/history"
-        ? "Pull requests"
-        : pathname === "/overview"
-          ? "Statistics"
-          : pathname.startsWith("/findings/")
-            ? "Finding"
-            : pathname === "/repository-requests"
-              ? "Repository requests"
-              : pathname === "/access"
-                ? "Repository access"
-                : pathname === "/account"
-                  ? "Your account"
-                  : (sections.find((section) => section.path === activeSection)
-                      ?.label ?? "Activity");
+  const { section: activeSection, label: title } = pageLocation(pathname);
   const commands = [
     ...navigation,
-    { path: "/history", label: "Pull requests", key: "P" },
-    { path: "/overview", label: "Statistics", key: "T" },
-    { path: "/account", label: "Your account", key: "U" },
+    ...secondaryPages.filter((page) => page.searchable),
   ].filter((section) =>
     section.label.toLowerCase().includes(search.toLowerCase()),
   );

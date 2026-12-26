@@ -54,11 +54,20 @@ async function controlDeadlines(page) {
   // Hold real fetches open until their confirmation and read deadlines fire.
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timers = new Map();
     window.expire = {};
     AbortSignal.timeout = ms => {
       if (![10_000, 15_000, 30_000].includes(ms)) return timeout(ms);
       const timer = new AbortController();
-      window.expire[ms] = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
+      const group = timers.get(ms) ?? [];
+      timers.set(ms, group);
+      // A captured deadline includes concurrent reads, never a later retry.
+      const count = group.push(timer);
+      window.expire[ms] = () => {
+        for (const active of group.slice(0, count)) {
+          active.abort(new DOMException("Deadline", "TimeoutError"));
+        }
+      };
       return timer.signal;
     };
   });

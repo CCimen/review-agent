@@ -1,9 +1,8 @@
-"""Bounded pull-request context and review-memory plugin."""
+"""Review Agent package and public plugin entry point."""
 
-from __future__ import annotations
-
+from collections.abc import Callable
 from importlib import import_module
-from typing import Any, Callable, Protocol, cast
+from typing import Any, Protocol
 
 
 class ToolRegistry(Protocol):
@@ -21,119 +20,7 @@ class ToolRegistry(Protocol):
     ) -> None: ...
 
 
-class _InstalledReviewContract(Protocol):
-    plugin_result_max_chars: int
-
-
-class _ReviewContractModule(Protocol):
-    def load_installed_contract(self) -> _InstalledReviewContract: ...
-
-
-def _installed_result_max_chars() -> int:
-    """Read the result budget from the verified installed behavior receipt."""
-    review_contract = cast(
-        _ReviewContractModule, import_module(f"{__name__}.review.contract")
-    )
-    contract = review_contract.load_installed_contract()
-    return contract.plugin_result_max_chars
-
-
 def register(ctx: ToolRegistry) -> None:
-    # Import concrete owners after package initialization so submodules can import
-    # package-owned contracts without creating a static package import cycle.
-    capacity = import_module(f"{__name__}.capacity")
-    result_chars, turn_chars = import_module(f"{__name__}.hermes.window").default_budget()
-    limits = capacity.configure(
-        result_max_chars=_installed_result_max_chars(),
-        result_chars=result_chars,
-        turn_chars=turn_chars,
-    )
-    schemas = import_module(f"{__name__}.tools.schemas")
-    schemas.apply_capacity(limits)
-    source_tools = import_module(f"{__name__}.tools.source")
-    finding_tools = import_module(f"{__name__}.tools.findings")
-    deliver_tool = import_module(f"{__name__}.tools.deliver")
-    part_tools = import_module(f"{__name__}.tools.parts")
-    related_code_tool = import_module(f"{__name__}.tools.related_code")
-    runtime_api = import_module(f"{__name__}.hermes.runtime_api")
-    docs_tools = import_module(f"{__name__}.tools.documentation")
-    docs_findings = import_module(f"{__name__}.documentation.findings")
-    ctx.register_platform_handler("api_server", getattr(runtime_api, "wire_api"))
-
-    ctx.register_tool(name="review_agent_docs_begin", toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_DOCS_BEGIN"), handler=getattr(docs_tools, "docs_begin"))
-    ctx.register_tool(name="review_agent_docs_scope", toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_DOCS_SCOPE"), handler=getattr(docs_tools, "docs_scope"))
-    ctx.register_tool(name="review_agent_docs_file", toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_DOCS_FILE"), handler=getattr(docs_tools, "docs_file"))
-    ctx.register_tool(name="review_agent_docs_deliver", toolset="review_agent", schema={
-        "name": "review_agent_docs_deliver",
-        "description": "Validate one complete documentation assessment against recorded exact evidence and hand its advisory check to the publisher. The engine computes finding identity, suppression, outcome, and coverage. No repository edits.",
-        "parameters": {
-            "type": "object", "properties": {
-                "run_id": {"type": "integer", "minimum": 1},
-                "assessment": getattr(docs_findings, "DOCUMENTATION_ASSESSMENT_SCHEMA"),
-            }, "required": ["run_id", "assessment"], "additionalProperties": False,
-        },
-    }, handler=getattr(docs_tools, "docs_deliver"))
-
-    ctx.register_tool(
-        name="review_agent_begin",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_BEGIN"),
-        handler=getattr(source_tools, "review_begin"),
-    )
-    ctx.register_tool(
-        name="review_agent_pr_diff",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_PR_DIFF"),
-        handler=getattr(source_tools, "pr_diff"),
-    )
-    ctx.register_tool(
-        name="review_agent_pr_files",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_PR_FILES"),
-        handler=getattr(source_tools, "pr_files"),
-    )
-    ctx.register_tool(
-        name="review_agent_pr_file",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_PR_FILE"),
-        handler=getattr(source_tools, "pr_file"),
-    )
-    ctx.register_tool(
-        name="review_agent_java_guidance",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_JAVA_GUIDANCE"),
-        handler=getattr(source_tools, "review_java_guidance"),
-    )
-    ctx.register_tool(
-        name="review_agent_related_code",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_RELATED_CODE"),
-        handler=getattr(related_code_tool, "related_code"),
-    )
-    ctx.register_tool(
-        name="review_agent_memory_context",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_MEMORY_CONTEXT"),
-        handler=getattr(finding_tools, "finding_history"),
-    )
-    ctx.register_tool(
-        name="review_agent_memory_record",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_MEMORY_RECORD"),
-        handler=getattr(finding_tools, "record_review_findings"),
-    )
-    ctx.register_tool(
-        name="review_agent_part_report",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_PART_REPORT"),
-        handler=getattr(part_tools, "review_part_report"),
-    )
-    ctx.register_tool(
-        name="review_agent_deliver",
-        toolset="review_agent",
-        schema=getattr(schemas, "REVIEW_AGENT_DELIVER"),
-        handler=getattr(deliver_tool, "review_deliver"),
-    )
+    # Load the host only after the package is initialized. Its tools import
+    # package modules and should also be usable without starting the gateway.
+    import_module(f"{__name__}.hermes.plugin").register(ctx)

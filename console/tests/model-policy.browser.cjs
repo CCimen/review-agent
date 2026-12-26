@@ -181,8 +181,19 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   await selectLast(selected, /Dedicated/);
   const preview = page.getByText("Recorded account for OpenAI Codex · Build reviews", { exact: true });
   await preview.waitFor();
-  await selectLast(page.getByRole("combobox", { name: "Model", exact: true }), /example/);
-  assert(await preview.isVisible());
+  const model = page.getByRole("combobox", { name: "Model", exact: true });
+  await click(model);
+  const alternate = page.getByRole("option", { name: /Anthropic · alternate/ });
+  await alternate.waitFor();
+  if (touch) await alternate.tap();
+  else {
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+  }
+  await page.getByText("Recorded account for Anthropic · Identity recorded", { exact: true }).waitFor();
+  await selectLast(model, /example/);
+  await preview.waitFor();
   if (touch) await limit.tap();
   else await limit.focus();
   await limit.fill("6");

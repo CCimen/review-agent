@@ -622,20 +622,27 @@ exports.connection = async function verifyConnection({ page, touch }) {
 
 // The first choice can become visible before the runtime check finishes.
 exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
-  const { btn, click, data } = await asOwner(page, touch);
+  const { btn, click, data, afterRender } = await asOwner(page, touch);
   const path = "/api/model-connections/1";
-  data[path] = { ...editableConnection(), allowed_routes: [] };
+  const provider = "openai-codex";
+  data[path] = { ...editableConnection(), allowed_routes: [], accounts: [{ provider, verified: false }] };
+  data[path + "/runtime"].accounts = [{ provider, availability: "disconnected" }];
   const runtime = Promise.withResolvers();
-  await page.route(path + "/runtime", route => runtime.promise.then(() => route.fallback()));
+  if (touch) await page.route(path + "/runtime", route => runtime.promise.then(() => route.fallback()));
   const lookupCount = async () => (await page.requests()).filter(
     request => new URL(request.url()).pathname === path + "/models",
   ).length;
   await page.goto("/model-connections/1");
+  if (!touch) await page.getByText("No credential found", { exact: true }).waitFor();
   await click(page.getByRole("button", { name: /Edit name, capacity/ }));
-  await click(btn("Add a model choice"));
-  await page.getByText("Loading the models Hermes lists for this account.").waitFor();
+  await afterRender();
   assert.equal(await lookupCount(), 0);
-  runtime.resolve();
+  await click(btn("Add a model choice"));
+  if (touch) {
+    await page.getByText("Loading the models Hermes lists for this account.").waitFor();
+    assert.equal(await lookupCount(), 0);
+    runtime.resolve();
+  }
   await page.getByText(/^Suggestions are the models/).waitFor();
   const model = page.getByRole("combobox", { name: /^Model\b/ });
   if (touch) await model.tap();

@@ -234,13 +234,15 @@ export function ScopeProvider({
     "/operations",
     "/access",
   ].some((route) => pathname === route || pathname.startsWith(`${route}/`));
-  // Returning to the directory must not auto-select a stale sole membership.
+  const showDenied = denied && (routeTeamId !== null || !globalPage);
+  // A stale sole membership can auto-select the denied team on return.
+  // Refresh only for an explicit URL so the selector cannot trigger itself.
+  const deniedTeamId = showDenied ? routeTeamId ?? requestedTeamId : null;
   useEffect(() => {
-    if (denied && routeTeamId !== null && current.role === "member") {
+    if (deniedTeamId !== null && current.role === "member") {
       void client.resetQueries({ queryKey: teamSelectorKey(identity), exact: true });
     }
-  }, [client, current.role, denied, identity, routeTeamId]);
-  const showDenied = denied && (routeTeamId !== null || !globalPage);
+  }, [client, current.role, deniedTeamId, identity]);
   useLayoutEffect(() => {
     if (showDenied) document.title = "Review Agent · Team access is unavailable";
   }, [showDenied]);

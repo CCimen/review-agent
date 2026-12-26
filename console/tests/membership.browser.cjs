@@ -32,9 +32,28 @@ exports.revocation = async function verifyMembershipRevocation({ page, touch }) 
   access.resolve();
   await page.getByText("Team access is unavailable", { exact: true }).waitFor();
   assert(!(await page.title()).includes(team.name));
+  await returnToDirectory(page, click);
+};
+
+async function returnToDirectory(page, click) {
   await click(page.getByRole("link", { name: "Choose an available team" }));
   await page.getByRole("heading", { name: "Teams", exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.has("team_id"), false);
+}
+
+// Outside a team detail page the selection comes from the query string.
+exports.deniedHistory = async function verifyDeniedHistory({ page, touch }) {
+  const { click, data, owner } = await asOwner(page, touch);
+  owner.role = "member";
+  const loaded = Promise.withResolvers();
+  await page.route("**/api/teams/1", route => loaded.promise.then(() =>
+    route.fulfill({ status: 404, json: {} })));
+  const selector = page.waitForResponse("**/api/teams?limit=100");
+  await page.goto("/history?team_id=1");
+  await selector;
+  data["/api/teams"] = { items: [], total: 0 };
+  loaded.resolve();
+  await returnToDirectory(page, click);
 };
 
 // A rejected removal can mean the target disappeared while the actor still has access.

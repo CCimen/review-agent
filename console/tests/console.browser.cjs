@@ -21,6 +21,7 @@ for (const [name, verify, options] of [
   ["review settings and history", require("./model-editors.browser.cjs").settings],
   ["connection configuration", require("./model-editors.browser.cjs").connection],
   ["finding decisions", require("./findings.browser.cjs")],
+  ["denied history workspace", require("./membership.browser.cjs").deniedHistory],
   ["membership revocation", require("./membership.browser.cjs").revocation],
   ["membership refresh after a missing target", require("./membership.browser.cjs").missingTarget],
   ["team membership, policy drafts and access", require("./model-policy.browser.cjs")],

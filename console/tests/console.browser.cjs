@@ -24,6 +24,7 @@ for (const [name, verify, options] of [
   ["denied history workspace", require("./membership.browser.cjs").deniedHistory],
   ["membership selector timeout and retry", require("./membership.browser.cjs").stalledSelector],
   ["membership demotion across tabs", require("./membership.browser.cjs").demotion],
+  ["membership check across admin team role changes", require("./membership.browser.cjs").adminAccess],
   ["membership removal and dashboard refresh", require("./membership.browser.cjs").afterRemoval],
   ["pending membership changes", require("./membership.browser.cjs").pendingWrites],
   ["membership revocation", require("./membership.browser.cjs").revocation],

@@ -34,10 +34,10 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const mutationKey = ["membership-write", scope.current.id, team.id];
   const writing = useIsMutating({ mutationKey }) > 0;
   const [removalError, setRemovalError] = useState<Error | null>(null);
-  // The detail can retain a cached role while this tab is closed. Keep
-  // the check result until sign-out, independently of the member pages.
+  // Match the lifetime of the account and team. A refreshed team role
+  // cannot confirm the platform account, even after a long visit elsewhere.
   const accessCheck = useQuery({
-    queryKey: ["membership-access", team.id, scope.key],
+    queryKey: ["membership-access", ...scope.teamKey],
     gcTime: Infinity,
     enabled: false,
     retry: false,

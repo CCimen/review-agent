@@ -115,7 +115,7 @@ exports.demotion = async function verifyDemotion({ page, touch }) {
   owner.access_revision++;
   unavailable = false;
   await click(retry);
-  await page.getByText(member.email).waitFor();
+  await page.getByText(member.email, { exact: true }).waitFor();
   assert.equal(await controls.count(), 0);
 };
 
@@ -161,6 +161,39 @@ exports.stalledSelector = async function verifySelectorRetry({ page, touch }) {
   await click(btn("Retry"));
   await page.getByRole("heading", { name: "Statistics", exact: true }).waitFor();
   await page.getByText("Why requests failed", { exact: true }).waitFor();
+};
+
+// A platform admin can still edit without a team role, but only after /me succeeds.
+exports.adminAccess = async function verifyAdminAccess({ page, touch }) {
+  const { btn, click, team, owner, selectLast } = await openMembers(page, touch, "admin");
+  await click(btn("Add or change a member"));
+  await page.getByRole("textbox", { name: /^Account email/ }).fill("unknown@example.test");
+  await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
+  const account = Promise.withResolvers();
+  let offline = true;
+  await page.route("/api/me", route => offline
+    ? route.fulfill({ status: 503, json: {} })
+    : account.promise.then(() => route.fallback()));
+  await page.route(members, route => {
+    team.role = touch ? null : "viewer";
+    return route.fulfill({ status: 404, json: {} });
+  });
+  const detail = page.waitForResponse("/api/teams/1");
+  await click(btn("Save membership"));
+  await (await detail).finished();
+  const retry = btn("Retry access check");
+  await retry.waitFor({ timeout: 4000 });
+  const controls = btn("Remove member").or(btn("Add or change a member"));
+  assert.equal(await controls.count(), 0);
+  offline = false;
+  owner.access_revision++;
+  const confirming = page.waitForRequest("/api/me");
+  await click(retry);
+  await confirming;
+  await page.getByText("Checking team access…").waitFor();
+  assert.equal(await controls.count(), 0);
+  account.resolve();
+  await btn("Remove member").waitFor();
 };
 
 // A missing account rejects the PUT without revoking access or discarding edits.

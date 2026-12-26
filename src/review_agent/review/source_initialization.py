@@ -451,9 +451,8 @@ def initialize_review(
     else:
         changed_files_reported = reported_count or 0
 
+    planned = 0
     if phase == "fetching_pr":
-        # A split releases the calling session's lease, so nothing may follow it.
-        planned = 0
         if split_window is not None:
             if files is None:
                 git_files = registered_git_changes(
@@ -463,19 +462,9 @@ def initialize_review(
                 files, pull = inventory(pull, phase, git_files)
                 del git_files
             planned = _split_large_review(source, runtime, files, split_window)
-        if planned:
-            return InitializedReview(
-                repository=repository,
-                pr_number=number,
-                subject=subject,
-                pull=pull,
-                file_index=file_index,
-                changed_files_reported=changed_files_reported,
-                phase="collecting_diff",
-                started_at=persisted.started_at,
-                parts_planned=planned,
-            )
-        review_runs.advance_live_phase(runtime, subject, "collecting_diff")
+        # A split already advanced the phase and released this session's lease.
+        if not planned:
+            review_runs.advance_live_phase(runtime, subject, "collecting_diff")
         phase = "collecting_diff"
 
     return InitializedReview(
@@ -487,5 +476,6 @@ def initialize_review(
         changed_files_reported=changed_files_reported,
         phase=phase,
         started_at=persisted.started_at,
-        parts=persisted.parts,
+        parts=0 if planned else persisted.parts,
+        parts_planned=planned,
     )

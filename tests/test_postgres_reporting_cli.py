@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -2055,6 +2056,21 @@ class PostgreSQLOperatorReportingTests(unittest.TestCase):
         coverage = inspection.coverage(self.runtime, run_id=int(stale.run.id))
         self.assertEqual(coverage.changed_files_registered, 1)
         self.assertTrue(coverage.coverage_hash.startswith("sha256:"))
+
+    def test_large_coverage_hash_matches_one_ordered_json_array(self) -> None:
+        paths = tuple(f"src/räknare-{n:04}.ts" for n in range(2_000))
+        started = self.start(pr_number=43, request_suffix="4301", paths=paths[::-1])
+        coverage = inspection.coverage(self.runtime, run_id=int(started.run.id))
+
+        material = json.dumps(
+            [{"path": path, "diff_state": "unseen", "unavailable_reason": None} for path in paths],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        self.assertEqual(
+            coverage.coverage_hash, "sha256:" + hashlib.sha256(material.encode()).hexdigest()
+        )
 
     def test_failure_status_delivery_exhaustion_is_visible_to_operator(self) -> None:
         started = self.start(pr_number=43, request_suffix="4301")

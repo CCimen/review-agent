@@ -149,6 +149,7 @@ class ReviewDiffReuseTests(unittest.TestCase):
         )
 
         overview = self.read("")
+        self.assertEqual(overview["diff_source"], "per_file_patch")
         self.assertTrue(overview["more_paths_available"])
         self.assertEqual(self.record.call_args.args[2].unavailable_paths, ())
         batch = self.read_batch(["ready.py", *paths])
@@ -210,11 +211,13 @@ class ReviewDiffReuseTests(unittest.TestCase):
                     state="ok", truncated=truncated,
                     body=b"diff --git a/a.py b/a.py\n--- /dev/null\n+++ b/a.py\n@@ -0,0 +1 @@\n+rendered\n",
                 )
+                overview = self.read("")
                 first = self.read("a.py")
                 missing = self.read("b.py")
                 again = self.read("a.py")
                 self.assertEqual(first, again)
-                self.assertEqual(first["diff_source"], "per_file_patch" if truncated else "rendered")
+                self.assertEqual(overview["diff_source"], "per_file_patch" if truncated else "rendered")
+                self.assertEqual(first["diff_source"], overview["diff_source"])
                 self.assertEqual(missing["diff_source"], "per_file_patch")
                 self.assertEqual(self.client.get_review_diff.call_count, 1)
                 self.assertEqual(self.client.get_changed_files_page.call_count, 1)

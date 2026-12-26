@@ -88,12 +88,6 @@ SuggestionStatus = Literal[
 ]
 
 
-@dataclass(frozen=True)
-class SuggestionValidation:
-    suggestion: ValidatedSuggestion | None
-    rejection_reason: SuggestionStatus | Literal[""]
-
-
 @dataclass(frozen=True, slots=True)
 class SuggestionCandidate:
     index: int
@@ -153,23 +147,12 @@ def _canonical_code_text(value: object) -> str | None:
     return text
 
 
-def suggestion_eligibility_rejection(
-    *,
-    rule_id: str,
-    category: str,
-    path: str,
-    symbol: str,
-    anchor: str,
-    title: str,
-    evidence: str,
-    impact: str,
-    smallest_fix: str,
-) -> SuggestionStatus | Literal[""]:
+def _eligibility_rejection(candidate: SuggestionCandidate) -> SuggestionStatus | None:
     """Fail closed for high-risk domains that must never get one-click patches."""
     # The inline publisher rejects boundary whitespace. Keep the finding in the summary.
-    if path != path.strip():
+    if candidate.path != candidate.path.strip():
         return "suggestion_validation_failed"
-    if category.strip().casefold().replace("_", "-") in {
+    if candidate.category.strip().casefold().replace("_", "-") in {
         "security",
         "privacy",
         "migration",
@@ -184,11 +167,14 @@ def suggestion_eligibility_rejection(
     }:
         return "suggestion_high_risk_category"
     searchable = "\n".join(
-        (rule_id, path, symbol, anchor, title, evidence, impact, smallest_fix)
+        (
+            candidate.rule_id, candidate.path, candidate.symbol, candidate.anchor,
+            candidate.title, candidate.evidence, candidate.impact, candidate.smallest_fix,
+        )
     )
     if _HIGH_RISK_FINDING_RE.search(searchable):
         return "suggestion_high_risk_domain"
-    return ""
+    return None
 
 
 def suggestion_key(
@@ -236,74 +222,42 @@ def _suggestion_range(
     return start_line, end_line
 
 
-def validate_suggestion(
-    raw: object,
-    *,
-    repository: str,
-    pr_number: int,
-    head_sha: str,
-    fingerprint: str,
-    path: str,
-    finding_line: int,
-    patch: str | None,
-    head_text: str,
-    head_text_start_line: int = 1,
-) -> SuggestionValidation:
-    """Validate an optional model patch against trusted head bytes and diff lines."""
-    target = _suggestion_range(raw, finding_line, patch)
-    if isinstance(target, str):
-        return SuggestionValidation(None, target)
-    start_line, end_line = target
-    if not domain_diff.is_suggestible_right_side_range(
-        patch, start_line=start_line, end_line=end_line
-    ):
-        return SuggestionValidation(None, "suggestion_range_not_in_changed_hunk")
-    return _validate_replacement(
-        raw, target, repository=repository, pr_number=pr_number, head_sha=head_sha,
-        fingerprint=fingerprint, path=path, head_text=head_text, head_text_start_line=head_text_start_line,
-    )
-
-
 def _validate_replacement(
-    raw: object, target: tuple[int, int], *, repository: str, pr_number: int,
-    head_sha: str, fingerprint: str, path: str, head_text: str, head_text_start_line: int,
-) -> SuggestionValidation:
+    candidate: SuggestionCandidate, target: tuple[int, int], head_text: str,
+) -> ValidatedSuggestion | SuggestionStatus:
+    """Compare the proposed edit with the requested range read from the PR head."""
     start_line, end_line = target
-    raw_mapping = cast(Mapping[str, object], raw)
+    raw_mapping = cast(Mapping[str, object], candidate.raw)
     expected = _canonical_code_text(raw_mapping.get("expected_text"))
     replacement = _canonical_code_text(raw_mapping.get("replacement_text"))
     if expected is None or replacement is None:
-        return SuggestionValidation(None, "suggestion_text_invalid")
+        return "suggestion_text_invalid"
     replacement_lines = 0 if not replacement else replacement.count("\n") + 1
     if replacement_lines > MAX_SUGGESTION_REPLACEMENT_LINES:
-        return SuggestionValidation(None, "suggestion_replacement_too_large")
+        return "suggestion_replacement_too_large"
     if replacement.strip() in {"...", "…"} or _PLACEHOLDER_RE.search(replacement):
-        return SuggestionValidation(None, "suggestion_contains_placeholder")
+        return "suggestion_contains_placeholder"
 
     trusted_lines = head_text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
-    start_index = start_line - head_text_start_line
-    end_index = end_line - head_text_start_line + 1
-    if start_index < 0 or end_index > len(trusted_lines):
-        return SuggestionValidation(None, "suggestion_range_outside_head_file")
-    trusted_text = "\n".join(trusted_lines[start_index:end_index])
+    line_count = end_line - start_line + 1
+    if len(trusted_lines) < line_count:
+        return "suggestion_range_outside_head_file"
+    trusted_text = "\n".join(trusted_lines[:line_count])
     if expected != trusted_text:
-        return SuggestionValidation(None, "suggestion_expected_text_mismatch")
+        return "suggestion_expected_text_mismatch"
     if replacement == trusted_text:
-        return SuggestionValidation(None, "suggestion_has_no_change")
+        return "suggestion_has_no_change"
 
-    return SuggestionValidation(
-        {
-            "path": resolve_review_path(path),
-            "start_line": start_line,
-            "end_line": end_line,
-            "expected_hash": hashlib.sha256(trusted_text.encode("utf-8")).hexdigest(),
-            "replacement_text": replacement,
-            "suggestion_key": suggestion_key(
-                repository, pr_number, head_sha, fingerprint
-            ),
-        },
-        "",
-    )
+    return {
+        "path": resolve_review_path(candidate.path),
+        "start_line": start_line,
+        "end_line": end_line,
+        "expected_hash": hashlib.sha256(trusted_text.encode("utf-8")).hexdigest(),
+        "replacement_text": replacement,
+        "suggestion_key": suggestion_key(
+            candidate.repository, candidate.pr_number, candidate.head_sha, candidate.fingerprint
+        ),
+    }
 
 
 def ranges_overlap(
@@ -341,17 +295,7 @@ def select_suggestions(
         if candidate.suppressed:
             statuses[candidate.index] = "suggestion_finding_suppressed"
             continue
-        rejection = suggestion_eligibility_rejection(
-            rule_id=candidate.rule_id,
-            category=candidate.category,
-            path=candidate.path,
-            symbol=candidate.symbol,
-            anchor=candidate.anchor,
-            title=candidate.title,
-            evidence=candidate.evidence,
-            impact=candidate.impact,
-            smallest_fix=candidate.smallest_fix,
-        )
+        rejection = _eligibility_rejection(candidate)
         if rejection:
             statuses[candidate.index] = rejection
             continue
@@ -398,27 +342,14 @@ def select_suggestions(
                 statuses[candidate.index] = "suggestion_head_file_unavailable"
                 continue
             try:
-                validation = _validate_replacement(
-                    candidate.raw, target,
-                    repository=candidate.repository,
-                    pr_number=candidate.pr_number,
-                    head_sha=candidate.head_sha,
-                    fingerprint=candidate.fingerprint,
-                    path=candidate.path,
-                    head_text=head_text,
-                    head_text_start_line=start_line,
-                )
+                validation = _validate_replacement(candidate, target, head_text)
             except ValueError:
                 statuses[candidate.index] = "suggestion_validation_failed"
                 continue
-            if validation.suggestion is None:
-                statuses[candidate.index] = (
-                    validation.rejection_reason
-                    if validation.rejection_reason
-                    else "suggestion_validation_failed"
-                )
+            if isinstance(validation, str):
+                statuses[candidate.index] = validation
                 continue
-            suggestion = validation.suggestion
+            suggestion = validation
 
         if any(ranges_overlap(suggestion, item) for item in selected.values()):
             statuses[candidate.index] = (

@@ -92,20 +92,12 @@ class SuggestibleRightSideRangeTests(unittest.TestCase):
     def test_accepts_added_line_with_omitted_hunk_counts(self):
         patch = "@@ -8 +8 @@\n-old\n+new"
 
-        self.assertTrue(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=8, end_line=8
-            )
-        )
+        self.assertEqual(domain_diff.suggestible_right_side_ranges(patch, [(8, 8)]), {(8, 8)})
 
     def test_accepts_insertion_only_hunk(self):
         patch = "@@ -3,0 +4,2 @@\n+first\n+second"
 
-        self.assertTrue(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=4, end_line=5
-            )
-        )
+        self.assertEqual(domain_diff.suggestible_right_side_ranges(patch, [(4, 5)]), {(4, 5)})
 
     def test_accepts_mixed_context_and_added_lines(self):
         patch = (
@@ -117,25 +109,15 @@ class SuggestibleRightSideRangeTests(unittest.TestCase):
             " tail two"
         )
 
-        self.assertTrue(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=10, end_line=11
-            )
-        )
-        self.assertFalse(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=12, end_line=13
-            )
+        self.assertEqual(
+            domain_diff.suggestible_right_side_ranges(patch, [(10, 11), (12, 13)]),
+            {(10, 11)},
         )
 
     def test_accepts_added_line_followed_by_no_newline_marker(self):
         patch = "@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file"
 
-        self.assertTrue(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=1, end_line=1
-            )
-        )
+        self.assertEqual(domain_diff.suggestible_right_side_ranges(patch, [(1, 1)]), {(1, 1)})
 
     def test_selects_one_of_multiple_hunks(self):
         patch = (
@@ -149,36 +131,21 @@ class SuggestibleRightSideRangeTests(unittest.TestCase):
             "+new second"
         )
 
-        self.assertTrue(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=21, end_line=21
-            )
-        )
-        self.assertFalse(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=2, end_line=20
-            )
+        self.assertEqual(
+            domain_diff.suggestible_right_side_ranges(patch, [(21, 21), (2, 20)]),
+            {(21, 21)},
         )
 
     def test_rejects_deleted_only_hunk(self):
         patch = "@@ -4,2 +3,0 @@\n-old\n-lines"
 
-        self.assertFalse(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=3, end_line=3
-            )
-        )
+        self.assertFalse(domain_diff.suggestible_right_side_ranges(patch, [(3, 3)]))
 
     def test_rejects_invalid_ranges(self):
         patch = "@@ -1 +1 @@\n-old\n+new"
 
-        for start_line, end_line in [(0, 1), (2, 1), (2, 2), (True, 1)]:
-            with self.subTest(start_line=start_line, end_line=end_line):
-                self.assertFalse(
-                    domain_diff.is_suggestible_right_side_range(
-                        patch, start_line=start_line, end_line=end_line
-                    )
-                )
+        invalid = [(0, 1), (2, 1), (2, 2), (True, 1)]
+        self.assertFalse(domain_diff.suggestible_right_side_ranges(patch, invalid))
 
     def test_rejects_malformed_hunk_header_or_body(self):
         malformed = [
@@ -191,20 +158,12 @@ class SuggestibleRightSideRangeTests(unittest.TestCase):
 
         for patch in malformed:
             with self.subTest(patch=patch):
-                self.assertFalse(
-                    domain_diff.is_suggestible_right_side_range(
-                        patch, start_line=1, end_line=1
-                    )
-                )
+                self.assertFalse(domain_diff.suggestible_right_side_ranges(patch, [(1, 1)]))
 
     def test_rejects_patch_when_another_hunk_is_malformed(self):
         patch = "@@ -1 +1 @@\n-old\n+new\n@@ -10,2 +10,2 @@\n context"
 
-        self.assertFalse(
-            domain_diff.is_suggestible_right_side_range(
-                patch, start_line=1, end_line=1
-            )
-        )
+        self.assertFalse(domain_diff.suggestible_right_side_ranges(patch, [(1, 1)]))
 
 
 class AssembleFallbackDiffTests(unittest.TestCase):

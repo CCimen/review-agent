@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import LiteralString, cast
@@ -13,7 +13,7 @@ from typing import LiteralString, cast
 import psycopg
 from psycopg import sql
 from psycopg.pq import TransactionStatus
-from psycopg.rows import TupleRow, class_row
+from psycopg.rows import TupleRow, class_row, dict_row
 
 from ..domain.finding import (
     SUPPRESSIVE_DECISION_KINDS,
@@ -44,6 +44,7 @@ from .team_access import ReadScope, repository_source
 
 
 EXPORT_SCHEMA_VERSION = 18
+_COVERAGE_HASH_BATCH_SIZE = 1024
 
 
 class ReportingError(ValueError):
@@ -149,6 +150,15 @@ class ReviewRunReport:
     started_at: datetime
     last_heartbeat_at: datetime
     completed_at: datetime | None
+
+    def __post_init__(self) -> None:
+        try:
+            status = FailureStatusDelivery(self.failure_status_delivery_status)
+        except ValueError as exc:
+            raise ReportingError(
+                "stored review run has an unknown delivery state"
+            ) from exc
+        object.__setattr__(self, "failure_status_delivery_status", status)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +278,11 @@ class PublicationReport:
     suggestion_status: str | None
     suggestion_review_id: int | None
 
+    def __post_init__(self) -> None:
+        # Psycopg decodes SQL arrays as mutable lists and numeric as Decimal.
+        object.__setattr__(self, "comment_ids", tuple(self.comment_ids))
+        object.__setattr__(self, "queue_age_seconds", float(self.queue_age_seconds))
+
 
 @dataclass(frozen=True, slots=True)
 class CoverageReport:
@@ -357,62 +372,12 @@ class _FindingTotalsRow:
 
 
 @dataclass(frozen=True, slots=True)
-class _RunRow:
-    id: ReviewRunId
-    repository: str
-    pr_number: int
-    base_sha: str
-    head_sha: str
-    status: str
-    phase: str
-    findings_count: int | None
-    failure_code: str | None
-    failure_detail: str | None
-    failure_status_comment_id: int | None
-    failure_status_delivery_status: FailureStatusDelivery
-    failure_status_delivery_attempt_count: int
-    failure_status_delivery_max_attempts: int
-    failure_status_delivery_failure_code: str | None
-    started_at: datetime
-    last_heartbeat_at: datetime
-    completed_at: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
 class _RunTotalsRow:
     total: int
     stalled_running: int
     p50: Decimal | None
     p95: Decimal | None
     average_findings: Decimal | None
-
-
-@dataclass(frozen=True, slots=True)
-class _PublicationReportRow:
-    id: int
-    review_run_id: ReviewRunId
-    review_number: int
-    repository: str
-    pr_number: int
-    status: str
-    comment_ids: list[int]
-    failure_code: str | None
-    queue_age_seconds: Decimal
-    delivery_attempt_count: int
-    delivery_max_attempts: int
-    delivery_recovery_count: int
-    delivery_available_at: datetime
-    delivery_lease_expires_at: datetime | None
-    generated_at: datetime
-    posting_started_at: datetime | None
-    posted_at: datetime | None
-    publish_failed_at: datetime | None
-    superseded_at: datetime | None
-    superseded_by_publication_id: int | None
-    supersession_rendered_at: datetime | None
-    supersession_failure_code: str | None
-    suggestion_status: str | None
-    suggestion_review_id: int | None
 
 
 # Operator lists need to filter in SQL before LIMIT, so they cannot reuse the
@@ -1007,33 +972,6 @@ def finding_stats(
     )
 
 
-def _run(row: _RunRow) -> ReviewRunReport:
-    try:
-        delivery_status = FailureStatusDelivery(row.failure_status_delivery_status)
-    except ValueError as exc:
-        raise ReportingError("stored review run has an unknown delivery state") from exc
-    return ReviewRunReport(
-        id=row.id,
-        repository=row.repository,
-        pr_number=row.pr_number,
-        base_sha=row.base_sha,
-        head_sha=row.head_sha,
-        status=row.status,
-        phase=row.phase,
-        findings_count=row.findings_count,
-        failure_code=row.failure_code,
-        failure_detail=row.failure_detail,
-        failure_status_comment_id=row.failure_status_comment_id,
-        failure_status_delivery_status=delivery_status,
-        failure_status_delivery_attempt_count=row.failure_status_delivery_attempt_count,
-        failure_status_delivery_max_attempts=row.failure_status_delivery_max_attempts,
-        failure_status_delivery_failure_code=row.failure_status_delivery_failure_code,
-        started_at=row.started_at,
-        last_heartbeat_at=row.last_heartbeat_at,
-        completed_at=row.completed_at,
-    )
-
-
 _RUN_SELECT = """
     SELECT run.id, repository.full_name AS repository,
            pull_request.number AS pr_number, subject.base_sha, subject.head_sha,
@@ -1077,15 +1015,15 @@ def list_runs(
         conditions.append("run.status IN ('failed', 'superseded')")
     where = "WHERE " + " AND ".join(conditions) if conditions else ""
     parameters.append(limit)
-    with connection.cursor(row_factory=class_row(_RunRow)) as cursor:
+    with connection.cursor(row_factory=class_row(ReviewRunReport)) as cursor:
         rows = cursor.execute(
             _trusted_sql(
                 f"{_RUN_SELECT} {where} "
                 "ORDER BY run.started_at DESC, run.id DESC LIMIT %s"
             ),
             tuple(parameters),
-        ).fetchall()
-    return tuple(_run(row) for row in rows)
+        )
+        return tuple(rows)
 
 
 def runs_by_id(
@@ -1097,12 +1035,12 @@ def runs_by_id(
     _require_transaction(connection)
     if not run_ids:
         return ()
-    with connection.cursor(row_factory=class_row(_RunRow)) as cursor:
+    with connection.cursor(row_factory=class_row(ReviewRunReport)) as cursor:
         rows = cursor.execute(
             f"{_RUN_SELECT} WHERE run.id = ANY(%s::bigint[])",
             ([int(run_id) for run_id in run_ids],),
-        ).fetchall()
-    by_id = {row.id: _run(row) for row in rows}
+        )
+        by_id = {row.id: row for row in rows}
     if len(by_id) != len(run_ids):
         raise ReportingError("one or more review runs disappeared")
     return tuple(by_id[run_id] for run_id in run_ids)
@@ -1348,25 +1286,20 @@ def run_diagnostics(
         for row in attempt_rows
     )
     attempts_total = int(attempt_rows[0][11]) if attempt_rows else 0
-    parts = tuple(
-        PartDiagnostics(
-            part=int(row[0]),
-            reported_at=cast(datetime | None, row[1]),
-            findings=cast(int | None, row[2]),
-            notes=cast(int | None, row[3]),
+    with connection.cursor(row_factory=class_row(PartDiagnostics)) as cursor:
+        parts = tuple(
+            cursor.execute(
+                """
+                SELECT part, reported_at,
+                       jsonb_array_length(report -> 'findings') AS findings,
+                       jsonb_array_length(report -> 'notes') AS notes
+                FROM review_agent.review_parts
+                WHERE review_run_id = %s
+                ORDER BY part
+                """,
+                (run_id,),
+            )
         )
-        for row in connection.execute(
-            """
-            SELECT part, reported_at,
-                   jsonb_array_length(report -> 'findings'),
-                   jsonb_array_length(report -> 'notes')
-            FROM review_agent.review_parts
-            WHERE review_run_id = %s
-            ORDER BY part
-            """,
-            (run_id,),
-        ).fetchall()
-    )
     coverage = coverage_report(connection, run_id=run_id)
     return RunDiagnostics(
         run=run,
@@ -1380,16 +1313,8 @@ def run_diagnostics(
         attempts_truncated=attempts_total > len(attempts),
         parts=parts,
         usage=_attempt_usage(connection, "%s", (run_id,)),
-        coverage=CoverageReport(
-            state=coverage.state,
-            coverage_hash=coverage.coverage_hash,
-            changed_files_reported=coverage.changed_files_reported,
-            changed_files_registered=coverage.changed_files_registered,
-            registration_complete=coverage.registration_complete,
-            changed_paths_with_complete_diff=coverage.changed_paths_with_complete_diff,
-            changed_paths_with_source_reads=coverage.changed_paths_with_source_reads,
-            supporting_context_paths_read=coverage.supporting_context_paths_read,
-            context_ranges_read=coverage.context_ranges_read,
+        coverage=replace(
+            coverage,
             unavailable_paths=coverage.unavailable_paths[:RUN_DIAGNOSTIC_PATH_LIMIT],
             truncated_paths=coverage.truncated_paths[:RUN_DIAGNOSTIC_PATH_LIMIT],
         ),
@@ -1416,7 +1341,7 @@ def list_publications(
         parameters.append(pr_number)
     where = "WHERE " + " AND ".join(conditions) if conditions else ""
     parameters.append(limit)
-    with connection.cursor(row_factory=class_row(_PublicationReportRow)) as cursor:
+    with connection.cursor(row_factory=class_row(PublicationReport)) as cursor:
         rows = cursor.execute(
             _trusted_sql(f"""
             SELECT publication.id, publication.review_run_id,
@@ -1469,36 +1394,8 @@ def list_publications(
             LIMIT %s
             """),
             tuple(parameters),
-        ).fetchall()
-    return tuple(
-        PublicationReport(
-            id=row.id,
-            review_run_id=row.review_run_id,
-            review_number=row.review_number,
-            repository=row.repository,
-            pr_number=row.pr_number,
-            status=row.status,
-            comment_ids=tuple(row.comment_ids),
-            failure_code=row.failure_code,
-            queue_age_seconds=float(row.queue_age_seconds),
-            delivery_attempt_count=row.delivery_attempt_count,
-            delivery_max_attempts=row.delivery_max_attempts,
-            delivery_recovery_count=row.delivery_recovery_count,
-            delivery_available_at=row.delivery_available_at,
-            delivery_lease_expires_at=row.delivery_lease_expires_at,
-            generated_at=row.generated_at,
-            posting_started_at=row.posting_started_at,
-            posted_at=row.posted_at,
-            publish_failed_at=row.publish_failed_at,
-            superseded_at=row.superseded_at,
-            superseded_by_publication_id=row.superseded_by_publication_id,
-            supersession_rendered_at=row.supersession_rendered_at,
-            supersession_failure_code=row.supersession_failure_code,
-            suggestion_status=row.suggestion_status,
-            suggestion_review_id=row.suggestion_review_id,
         )
-        for row in rows
-    )
+        return tuple(rows)
 
 
 def coverage_report(
@@ -1506,30 +1403,33 @@ def coverage_report(
 ) -> CoverageReport:
     _require_transaction(connection)
     summary = postgres_coverage.summarize(connection, run_id)
-    rows = connection.execute(
-        "SELECT path, diff_state, unavailable_reason FROM "
-        "review_agent.review_run_files WHERE review_run_id = %s "
-        "ORDER BY path",
-        (run_id,),
-    ).fetchall()
-    material = json.dumps(
-        [
-            {
-                "path": str(row[0]),
-                "diff_state": str(row[1]),
-                "unavailable_reason": str(row[2]) if row[2] is not None else None,
-            }
-            for row in rows
-        ],
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-    unavailable = tuple(str(row[0]) for row in rows if row[1] == "unavailable")
-    truncated = tuple(str(row[0]) for row in rows if row[1] == "truncated")
+    # Hash one canonical JSON array without encoding the entire file list at once.
+    digest = hashlib.sha256(b"[")
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    unavailable: list[str] = []
+    truncated: list[str] = []
+    with connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            "SELECT path, diff_state, unavailable_reason FROM "
+            "review_agent.review_run_files WHERE review_run_id = %s "
+            "ORDER BY path",
+            (run_id,),
+        )
+        separator = b""
+        while rows := cursor.fetchmany(_COVERAGE_HASH_BATCH_SIZE):
+            # Strip the batch's brackets. Only the outer array belongs in the hash.
+            digest.update(separator)
+            digest.update(encoder.encode(rows)[1:-1].encode("utf-8"))
+            separator = b","
+            for row in rows:
+                if row["diff_state"] == "unavailable":
+                    unavailable.append(row["path"])
+                elif row["diff_state"] == "truncated":
+                    truncated.append(row["path"])
+    digest.update(b"]")
     return CoverageReport(
         state=summary.state,
-        coverage_hash="sha256:" + hashlib.sha256(material.encode("utf-8")).hexdigest(),
+        coverage_hash="sha256:" + digest.hexdigest(),
         changed_files_reported=summary.changed_files_reported,
         changed_files_registered=summary.changed_files_registered,
         registration_complete=summary.registration_complete,
@@ -1537,8 +1437,8 @@ def coverage_report(
         changed_paths_with_source_reads=summary.changed_paths_with_source_reads,
         supporting_context_paths_read=summary.supporting_context_paths_read,
         context_ranges_read=summary.context_ranges_read,
-        unavailable_paths=unavailable,
-        truncated_paths=truncated,
+        unavailable_paths=tuple(unavailable),
+        truncated_paths=tuple(truncated),
     )
 
 

@@ -970,54 +970,6 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(load_page.call_count, 1)
         self.assertEqual(load_page.call_args.kwargs["cursor"], "a.py ")
 
-    def test_pr_diff_falls_back_when_the_whole_diff_is_unavailable(self) -> None:
-        pull = {
-            "changed_files": 1,
-            "base": {"sha": "a" * 40},
-            "head": {"sha": "b" * 40},
-        }
-        for state, truncated in (("diff_unavailable", False), ("ok", True)):
-            with self.subTest(state=state, truncated=truncated):
-                client = Mock()
-                client.get_review_diff.return_value = SimpleNamespace(
-                    state=state,
-                    body=b"partial diff",
-                    truncated=truncated,
-                )
-                source = SimpleNamespace(
-                    run_id=41,
-                    lease=SimpleNamespace(job_id=7, lease_generation=3),
-                    client=client,
-                )
-                with (
-                    patch.object(
-                        source_tools,
-                        "gateway_source_session",
-                        return_value=source,
-                    ),
-                    patch.object(
-                        source_tools,
-                        "pull_request_identity",
-                        return_value=(self.repository, 1, pull),
-                    ),
-                    patch.object(
-                        source_tools,
-                        "review_run_snapshot",
-                        return_value=pull,
-                    ),
-                    patch.object(
-                        source_tools,
-                        "_pr_diff_from_patches",
-                        return_value=json.dumps({"diff_source": "per_file_patch"}),
-                    ) as fallback,
-                ):
-                    result = json.loads(
-                        source_tools.pr_diff.__wrapped__({"run_id": 41})
-                    )
-
-                self.assertEqual(result["diff_source"], "per_file_patch")
-                fallback.assert_called_once()
-
     def test_diff_pages_carry_exact_exposure_from_both_sources(self) -> None:
         patch_text = "@@ -0,0 +1 @@\n+" + "å" * 4000 + "\n"
         text = (
@@ -1098,7 +1050,11 @@ class ToolContractTests(unittest.TestCase):
             self.assertEqual(exposure.page.content_sha256, hashlib.sha256(text.encode("utf-8")).hexdigest())
 
     def test_terminal_per_file_handoff_records_only_registered_paths(self) -> None:
-        source = SimpleNamespace(run_id=41)
+        pull = {"changed_files": 1, "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}
+        source = SimpleNamespace(
+            run_id=41, lease=SimpleNamespace(job_id=7, lease_generation=3), client=Mock()
+        )
+        source.client.get_review_diff.return_value = SimpleNamespace(state="diff_unavailable")
         registered = RunFile(
             path="missing.py",
             change_status="modified",
@@ -1118,7 +1074,9 @@ class ToolContractTests(unittest.TestCase):
             with (
                 self.subTest(index_state=index_state, registered=item is not None),
                 patch.object(diff_cache, "snapshots", diff_cache.ReviewDiffCache()),
-                patch.object(source_tools, "_validate_diff_fill"),
+                patch.object(source_tools, "gateway_source_session", return_value=source),
+                patch.object(source_tools, "pull_request_identity", return_value=(self.repository, 1, pull)),
+                patch.object(source_tools, "review_run_snapshot", return_value=pull),
                 patch.object(
                     source_tools,
                     "_enumerate_changed_file_index",
@@ -1142,17 +1100,7 @@ class ToolContractTests(unittest.TestCase):
                 ),
             ):
                 result = json.loads(
-                    source_tools._pr_diff_from_patches(
-                        source=source,
-                        pull={"changed_files": 1},
-                        repository=self.repository,
-                        number=1,
-                        run_id=41,
-                        path="missing.py",
-                        max_chars=10_000,
-                        start_char=0,
-                        key=diff_cache.DiffSnapshotKey(self.repository, 1, 41, 7, 3, "a" * 40, "b" * 40, 1),
-                    )
+                    source_tools.pr_diff.__wrapped__({"run_id": 41, "path": "missing.py"})
                 )
 
             exposure = record.call_args.args[2]

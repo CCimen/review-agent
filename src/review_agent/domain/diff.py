@@ -381,22 +381,14 @@ def _parse_right_side_hunks(patch: str) -> list[_RightSideHunk] | None:
     return hunks or None
 
 
-def is_suggestible_right_side_range(
-    patch: str | None, *, start_line: int, end_line: int
-) -> bool:
-    """Return whether a RIGHT-side range is safe to anchor as a suggestion.
-
-    The inclusive range must be fully contained in one valid hunk and touch at
-    least one added line. Context-only ranges are intentionally ineligible.
-    ``patch`` is the hunk-only per-file patch returned by GitHub's PR-files API.
-    """
-    return bool(suggestible_right_side_ranges(patch, [(start_line, end_line)]))
-
-
 def suggestible_right_side_ranges(
     patch: str | None, ranges: Iterable[tuple[int, int]],
 ) -> set[tuple[int, int]]:
-    """Parse once per patch, retaining only the requested eligible ranges."""
+    """Parse a file's patch once and return the requested eligible RIGHT-side ranges.
+
+    Each inclusive range must fit in exactly one valid hunk and touch at least
+    one added line. Context-only ranges are ineligible.
+    """
     if not patch:
         return set()
     try:

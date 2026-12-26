@@ -83,12 +83,14 @@ export function groupDetails(
 
 export function UsageRows({
   data,
+  hasDetails,
   grouping,
   compact,
   offset,
   params,
 }: {
   data: UsageReport;
+  hasDetails: boolean;
   grouping: (typeof groupings)[number];
   compact: boolean;
   offset: number;
@@ -104,14 +106,19 @@ export function UsageRows({
       next.set("dimension", "requester");
       next.set("repository", row.repository);
     } else if (dimension === "requester" && row.requester) {
-      next.set("view", "requests");
-      next.set("start", data.window_start);
-      next.set("end", data.window_end);
+      if (hasDetails) {
+        next.set("view", "requests");
+        next.set("start", data.window_start);
+        next.set("end", data.window_end);
+      } else {
+        next.set("dimension", "repository");
+      }
       next.set("requester", row.requester);
     } else {
       return undefined;
     }
-    for (const key of ["repository", "requester", "sort"]) {
+    if (params.has("sort")) next.set("sort", data.sort);
+    for (const key of ["repository", "requester"]) {
       const current = params.get(key);
       if (current && !next.has(key)) next.set(key, current);
     }
@@ -246,7 +253,11 @@ export function UsageRows({
     <Table
       aria-label={`${grouping.label} ranked by usage`}
       data={data.items}
-      columns={columns}
+      columns={
+        hasDetails
+          ? columns
+          : columns.filter((column) => column.key !== "last_request_at")
+      }
       idKey="key"
       hasHover
       dividers="rows"

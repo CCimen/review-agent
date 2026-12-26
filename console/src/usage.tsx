@@ -11,7 +11,7 @@ import { Token } from "@astryxdesign/core/Token";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { UsageRefresh } from "./usage/UsageRefresh";
 import { useEffect, useRef, type InputHTMLAttributes } from "react";
 import {
   Navigate,
@@ -20,12 +20,11 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import type { UsageReport } from "./api";
-import { isTemporaryFailure, read } from "./api";
+import { APIError, isTemporaryFailure, read } from "./api";
 import { ReviewPurposeFilter, selectedReviewPurpose } from "./reviewPurpose";
 import { ScopedAnchor, isAdmin, useScope } from "./scope";
 import {
   Empty,
-  Freshness,
   Loading,
   Period,
   calendarFilter,
@@ -117,14 +116,37 @@ function UsageContent() {
   if (requester) queryParams.set("requester", requester);
   const query = useQuery({
     queryKey: ["usage", queryParams.toString(), "scoped", scope.key],
-    queryFn: ({ signal }) =>
-      read<UsageReport>(scope.path(`/api/usage?${queryParams}`), signal),
+    queryFn: async ({ signal }) => {
+      const report = (params: URLSearchParams) =>
+        read<UsageReport>(scope.path(`/api/usage?${params}`), signal);
+      try {
+        return await report(queryParams);
+      } catch (error) {
+        // A rolled-back server rejects the new sort before it can return totals.
+        if (
+          sort !== "manual_requests" ||
+          !(error instanceof APIError) ||
+          error.status !== 422
+        )
+          throw error;
+        const fallback = new URLSearchParams(queryParams);
+        fallback.set("sort", "requests");
+        const legacy = await report(fallback);
+        if (legacy.totals.manual_requests != null) throw error;
+        return legacy;
+      }
+    },
     staleTime: 60_000,
     refetchInterval: false,
   });
   const data =
     query.isError && !isTemporaryFailure(query.error) ? undefined : query.data;
   const totals = data?.totals;
+  // A tab can outlive a rollback to the grouped-report-only API.
+  const hasDetails =
+    totals?.manual_requester_count != null &&
+    totals.manual_requests != null &&
+    totals.active_days != null;
   const missingUsers = totals?.unknown_requester_requests ?? 0;
   const missingUserHint = missingUsers
     ? `${number.format(missingUsers)} ${missingUsers === 1 ? "request has" : "requests have"} no recorded user`
@@ -132,7 +154,8 @@ function UsageContent() {
   const userHint =
     totals &&
     [
-      `${number.format(totals.manual_requester_count)} with manual starts`,
+      hasDetails &&
+        `${number.format(totals.manual_requester_count)} with manual starts`,
       missingUserHint,
     ]
       .filter(Boolean)
@@ -182,17 +205,7 @@ function UsageContent() {
     <VStack gap={5} ref={ref}>
       <HStack gap={3} wrap="wrap" hAlign="between" vAlign="center">
         <Heading level={1}>Usage</Heading>
-        <HStack gap={3} wrap="wrap" vAlign="center">
-          <Freshness query={query} interval={false} showingData={!!data} />
-          {!query.isError && (
-            <Button
-              label={query.isFetching ? "Refreshing…" : "Refresh"}
-              icon={<RefreshCw size="1em" aria-hidden="true" />}
-              onClick={() => void query.refetch()}
-              isDisabled={query.isFetching}
-            />
-          )}
-        </HStack>
+        <UsageRefresh query={query} showingData={!!data} />
       </HStack>
       <HStack gap={4} wrap="wrap" hAlign="between" vAlign="end">
         <Grid
@@ -222,7 +235,7 @@ function UsageContent() {
             />
           </GridSpan>
         </Grid>
-        {data && !historical && !search && (
+        {data && hasDetails && !historical && !search && (
           <HStack gap={2} wrap="wrap" vAlign="center">
             <Button
               as={ScopedAnchor}
@@ -332,7 +345,8 @@ function UsageContent() {
           )}
           <Text type="supporting">
             Requests started {rangeLabel(data.window_start, data.window_end)}.
-            {data.totals.requests > 0 &&
+            {hasDetails &&
+              data.totals.requests > 0 &&
               ` ${number.format(data.totals.manual_requests)} manual · ${number.format(data.totals.active_days)} active UTC ${data.totals.active_days === 1 ? "day" : "days"}.`}
           </Text>
         </VStack>
@@ -369,7 +383,7 @@ function UsageContent() {
         >
           {grouping.value === item.value && (
             <VStack gap={4}>
-              {item.value === "requester" && (
+              {hasDetails && item.value === "requester" && (
                 <Text as="p" color="secondary">
                   Select a login to see dated requests. Token totals include
                   automatic events associated with that login.
@@ -418,16 +432,20 @@ function UsageContent() {
                 />
                 <Selector
                   label="Sort by"
-                  value={sort}
+                  value={data?.sort ?? sort}
                   onChange={(value) => update({ sort: value })}
                   width="100%"
                   presentation="adaptive"
                   options={[
                     { value: "requests", label: "Requests" },
-                    {
-                      value: "manual_requests",
-                      label: compact ? "Manual" : "Manual starts",
-                    },
+                    ...(hasDetails || (!data && sort === "manual_requests")
+                      ? [
+                          {
+                            value: "manual_requests",
+                            label: compact ? "Manual" : "Manual starts",
+                          },
+                        ]
+                      : []),
                     {
                       value: "total_tokens",
                       label: compact ? "Tokens" : "Recorded tokens",
@@ -448,6 +466,7 @@ function UsageContent() {
                 <>
                   <UsageRows
                     data={data}
+                    hasDetails={hasDetails}
                     grouping={grouping}
                     compact={compact}
                     offset={offset}

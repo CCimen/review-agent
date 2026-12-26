@@ -7,8 +7,10 @@ import psycopg
 
 from tests import support
 from tests.admin_api import DSN, PASSWORD, AdminAPITestCase
+from tests.review_scenario import ReviewScenario
 
-from review_agent.postgres.runtime import PostgreSQLUnavailable
+from review_agent.postgres.runtime import PostgreSQLRuntime, PostgreSQLUnavailable
+from review_agent.settings import PostgresDatabaseUrl
 
 
 class AdminAPITests(AdminAPITestCase):
@@ -238,6 +240,23 @@ class AdminAPITests(AdminAPITestCase):
             self.assertEqual(
                 self.client.get(f"/api/overview?{query}").status_code, 422, query
             )
+
+    def test_usage_requests_filter_by_exact_case_insensitive_login(self) -> None:
+        self.login()
+        reviews = ReviewScenario(PostgreSQLRuntime(PostgresDatabaseUrl(DSN)))
+        reviews.runtime.open()
+        self.addCleanup(reviews.runtime.close)
+        alice = reviews.start(pr_number=1, request_suffix="alice").run
+        bot = reviews.start(pr_number=2, request_suffix="alice-bot").run
+        with reviews.runtime.transaction() as connection:
+            for run, login in ((alice, "Alice"), (bot, "Alice-bot")):
+                connection.execute(
+                    "UPDATE review_agent.review_runs SET trigger_user = %s WHERE id = %s",
+                    (login, run.id),
+                )
+        response = self.client.get("/api/usage/requests", params={"requester": "aLiCe"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([row["id"] for row in response.json()["items"]], [alice.id])
 
     def test_usage_requires_current_platform_admin_access_and_bounded_filters(
         self,

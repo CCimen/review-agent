@@ -14,15 +14,9 @@ import { isTemporaryFailure, read } from "../api";
 import type { components } from "../api.generated";
 import { reviewPurposeLabel, selectedReviewPurpose } from "../reviewPurpose";
 import { ScopedAnchor, ScopedLink as Link, useScope } from "../scope";
-import {
-  Empty,
-  ExternalLink,
-  Freshness,
-  Loading,
-  number,
-  useFilters,
-} from "../ui";
+import { Empty, ExternalLink, Loading, number, useFilters } from "../ui";
 import { useTableLayout } from "../useTableLayout";
+import { UsageRefresh } from "./UsageRefresh";
 
 type View = "requests" | "unmatched";
 type UsageRequest = components["schemas"]["UsageRequest"];
@@ -367,7 +361,7 @@ export function UsageDetails({ view }: { view: View }) {
           </>
         )}
       </VStack>
-      <Freshness query={query} interval={false} showingData={!!data} />
+      <UsageRefresh query={query} showingData={!!data} />
       {query.isPending && <Loading label={`Loading ${title}`} />}
       {data &&
         (data.items.length === 0 ? (

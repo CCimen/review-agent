@@ -615,6 +615,12 @@ class UsageReportTests(ReportingTestCase):
         unmatched = console_application.unmatched_grants(self.runtime, access=access, window=window)
         self.assertEqual([row.requester for row in unmatched.items], ["Bob", "Eve"])
         self.assertEqual([row.checked_since for row in unmatched.items], [start, later])
+        # Alice's request matches only its own repository and only in the original window.
+        alice = replace(window, requester="Alice")
+        page = console_application.unmatched_grants(self.runtime, access=self.admin_access, window=alice)
+        self.assertEqual([row.repository for row in page.items], [other.repository])
+        page = console_application.unmatched_grants(self.runtime, access=access, window=replace(alice, start=later))
+        self.assertEqual([(row.requester, row.checked_since) for row in page.items], [("Alice", later)])
         docs = replace(window, purpose=ReviewPurpose.DOCUMENTATION)
         page = console_application.unmatched_grants(self.runtime, access=access, window=docs, limit=1)
         self.assertEqual([row.requester for row in page.items], ["Alice"])

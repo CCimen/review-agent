@@ -28,7 +28,10 @@ module.exports = async function verifyUsage({ page, touch }) {
   };
   data["/api/usage/unmatched"] = {
     ...bounds, next_cursor: null,
-    items: [{ key: "1|2", repository: "demo/payments", requester: "bob", granted_at: granted, checked_since: granted }],
+    items: [
+      { key: "1|2", repository: "demo/payments", requester: "bob", granted_at: granted, checked_since: granted },
+      { key: "1|3", repository: "demo/payments", requester: "eve", granted_at: "2025-12-01T00:00:00Z", checked_since: start },
+    ],
   };
   const calls = [];
   page.on("request", req => {
@@ -36,6 +39,7 @@ module.exports = async function verifyUsage({ page, touch }) {
     if (url.pathname.startsWith("/api/usage/")) calls.push(Object.fromEntries(url.searchParams));
   });
   const link = name => page.getByRole("link", { name, exact: true });
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
   const path = "/usage?team_id=1&purpose=code&repository=demo%2Fpayments&dimension=requester&sort=total_tokens";
   await page.goto(path);
   await link("alice").waitFor();
@@ -46,6 +50,10 @@ module.exports = async function verifyUsage({ page, touch }) {
   const scope = { team_id: "1", purpose: "code", repository: "demo/payments", start, end };
   assert.equal(await link("GitHub comment (opens in a new tab)").getAttribute("href"),
     "https://github.com/demo/payments/pull/32#issuecomment-9007199254740993");
+  assert.deepEqual(calls.at(-1), { ...scope, requester: "alice" });
+  data["/api/usage/requests"].items[0].total_tokens = 583;
+  await click(refresh);
+  await page.getByText("583 tokens", { exact: true }).waitFor();
   assert.deepEqual(calls.at(-1), { ...scope, requester: "alice" });
   await click(link("Next page"));
   await link("First page").waitFor();
@@ -66,4 +74,39 @@ module.exports = async function verifyUsage({ page, touch }) {
   await click(link("bob"));
   await page.getByText("No matching starts").waitFor();
   assert.deepEqual(calls.at(-1), { ...scope, requester: "bob", start: granted });
+  await page.goBack();
+  data["/api/usage/requests"].window_start = start;
+  await click(link("eve"));
+  await page.getByText("No matching starts").waitFor();
+  assert.deepEqual(calls.at(-1), { ...scope, requester: "eve" });
+
+  // An open console may refresh against an earlier server after a rollback.
+  const report = data["/api/usage"];
+  report.sort = "manual_requests";
+  await page.goto(path.replace("total_tokens", "manual_requests"));
+  await link("Grant follow-up").waitFor();
+  const grouped = /\/api\/usage\?/;
+  await page.route(grouped, route => new URL(route.request().url()).searchParams.get("sort") === "manual_requests"
+    ? route.fulfill({ status: 422, json: {} }) : route.fallback());
+  report.sort = "requests";
+  for (const row of [report.totals, ...report.items]) {
+    for (const key of ["manual_requester_count", "manual_requests", "active_days", "last_request_at"])
+      delete row[key];
+  }
+  await click(refresh);
+  await link("Grant follow-up").waitFor({ state: "hidden" });
+  assert.equal(await link("Request log").count(), 0);
+  assert.doesNotMatch(await page.locator("body").innerText(), /NaN|Last start/);
+  const fallback = new URL(await link("alice").getAttribute("href"), page.url());
+  assert.equal(fallback.searchParams.get("sort"), "requests");
+  assert.equal(fallback.searchParams.get("dimension"), "repository");
+  assert.equal(fallback.searchParams.get("requester"), "alice");
+  assert.equal(fallback.searchParams.has("view"), false);
+  await page.unroute(grouped);
+  report.sort = "manual_requests";
+  Object.assign(report.totals, { manual_requester_count: 0, manual_requests: 0, active_days: 1 });
+  Object.assign(report.items[0], { manual_requests: 0, active_days: 1, last_request_at: granted });
+  await click(refresh);
+  await link("Grant follow-up").waitFor();
+  assert.match(await link("alice").getAttribute("href"), /view=requests/);
 };

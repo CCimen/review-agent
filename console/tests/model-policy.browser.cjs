@@ -1,39 +1,20 @@
 const assert = require("node:assert/strict");
-const path = require("node:path");
-const { chromium } = require("playwright-core");
-const dist = path.resolve(__dirname, "../dist");
+const { asOwner, controlDeadlines, editableConnection, setTeamModels } = require("./admin.browser.cjs");
+
 const { properties } = require("../openapi.json").components.schemas.DeploymentSettings;
 const defaults = Object.fromEntries(Object.entries(properties).map(([k, v]) => [k, v.default]));
 
-async function verify(browser, width) {
-  const touch = width < 768;
-  const page = await browser.newPage({
-    viewport: { width, height: 850 }, hasTouch: touch, isMobile: touch,
-    reducedMotion: "reduce", baseURL: "http://console.test",
-  });
-  page.setDefaultTimeout(10000);
-  await page.addInitScript(theme => localStorage.setItem("review-agent.theme", theme), touch ? "dark" : "light");
-  const errors = [];
-  page.on("pageerror", e => errors.push(e.message));
-  const team = { id: 1, name: "Platform", description: "API", role: "maintainer", revision: 1, repository_count: 1 };
+module.exports = async function verifyModelPolicy({ page, touch }) {
+  const { btn, click, selectLast, afterRender, owner, session, team, data } = await asOwner(page, touch);
+  await controlDeadlines(page);
   const member = { user_id: "member", email: "member@example.test", role: "viewer", active: true };
   const members = [member];
   const otherMember = id => ({ ...member, user_id: id, email: id + "@example.test", role: "maintainer" });
   let earlier = otherMember("first");
   let loseRemovalResponse = false;
-  const shared = { id: 1, name: "Shared", team_id: null, runtime_key: "shared", state: "enabled",
-    revision: 2, max_concurrency: 4, allowed_routes: [] };
-  const assigned = { ...shared, revision: 3, max_concurrency: 1 };
-  const choice = { provider: "openai-codex", model: "example", reasoning_efforts: ["high", "low"] };
-  let dedicated = { ...shared, id: 2, name: "Dedicated", team_id: 1, runtime_key: "dedicated",
-    revision: 7, allowed_routes: [choice] };
-  let policy = { team_id: 1, connection: shared, connection_id: null, revision: 5, max_concurrency: 4,
-    provider: null, model: null, reasoning_effort: null, effective_provider: "openai-codex",
-    effective_model: "example", effective_reasoning_effort: "high" };
+  const { choice, dedicated, policy } = setTeamModels(data);
   const puts = [];
   const policyResponse = Promise.withResolvers();
-  let logouts = 0;
-  let accessRevision = 1;
   let releaseSave;
   const reasons = [];
   let refreshSettings = Promise.withResolvers();
@@ -41,26 +22,14 @@ async function verify(browser, width) {
     settings: { ...defaults, model_provider: "openai-codex", model: "original" },
     revision: 1, defaults_revision: "a".repeat(64), startup_loads: [], history: [],
   };
-  const connection = { ...shared, accounts: [], can_configure: true, can_manage: true,
-    allowed_routes: [{ provider: "openai-codex", model: "original", reasoning_efforts: ["high"] }] };
-  const repository = {
-    repository_id: 7, repository: "demo/payments", enabled: true, access: "available",
-    revision: "a".repeat(64),
-  };
-  const models = [
-    { provider: "openai-codex", model: "original" },
-    { provider: "anthropic", model: "replacement" },
-  ];
+  const connection = editableConnection();
+  data["/api/model-connections/1"] = connection;
+  data["/api/settings"] = settingsPage;
   const writes = [];
-  await page.route("**/*", async route => {
+  await page.route("/api/**", async route => {
     const req = route.request();
     const url = new URL(req.url());
-    if (url.origin !== "http://console.test") return route.abort();
     const api = url.pathname;
-    if (api.startsWith("/assets/")) return route.fulfill({ path: path.join(dist, api) });
-    if (!api.startsWith("/api/")) return route.fulfill({ path: path.join(dist, "index.html") });
-    if (api === "/api/auth/logout" && req.method() === "POST") logouts++;
-    if (api === "/api/me" && logouts) return route.fulfill({ status: 401, json: {} });
     if (api === "/api/teams/1" && req.method() === "PATCH") {
       const patch = req.postDataJSON();
       writes.push(patch);
@@ -82,17 +51,19 @@ async function verify(browser, width) {
     if (api === "/api/teams/1/model-policy" && req.method() === "PUT") {
       puts.push(req.postDataJSON());
       if (puts.length === 1) {
-        dedicated = { ...dedicated, revision: 8, max_concurrency: 2,
-          allowed_routes: [{ ...choice, reasoning_efforts: ["low"] }] };
+        Object.assign(dedicated, { revision: 8, max_concurrency: 2,
+          allowed_routes: [{ ...choice, reasoning_efforts: ["low"] }] });
         return route.fulfill({ status: 409, json: { detail: "Connection changed" } });
       }
-      policy = { ...policy, revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6,
-        provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" };
+      Object.assign(policy, { revision: 6, connection: dedicated, connection_id: 2, max_concurrency: 6,
+        provider: choice.provider, model: choice.model, reasoning_effort: "low", effective_reasoning_effort: "low" });
       return policyResponse.promise.then(() => route.fulfill({ json: policy }));
     }
-    if (api === "/api/findings/abcdef12/decisions") {
-      writes.push(req.postDataJSON());
-      return route.fulfill({ json: {} });
+    if (api === "/api/teams/1/members") {
+      const json = url.searchParams.get("offset") === "50"
+        ? { items: members, next_offset: null }
+        : { items: [earlier ?? members[0] ?? otherMember("next")], next_offset: 50 };
+      return route.fulfill({ json });
     }
     if (api === "/api/settings" && req.method() === "PUT") {
       await releaseSave.promise;
@@ -121,494 +92,8 @@ async function verify(browser, width) {
       Object.assign(connection, { name, allowed_routes, max_concurrency });
       connection.revision++;
     }
-    if (api === "/api/model-connections/1/enabled" && req.method() === "POST") {
-      writes.push(req.postDataJSON());
-      return route.fulfill({ status: 409, json: { detail: "Reload the connection." } });
-    }
-    if (api === "/api/access/repositories/7/disable" && req.method() === "POST") {
-      writes.push(req.postDataJSON());
-      repository.enabled = false;
-      repository.revision = "b".repeat(64);
-      return route.fulfill({ status: 504 });
-    }
-    const data = {
-      "/api/access/repositories": {
-        capability: { configured: true, default_profile: "standard" }, items: [repository], next_after_id: null,
-      },
-      "/api/access/installations": { items: [], next_after_id: null },
-      "/api/settings": settingsPage,
-      "/api/findings/abcdef12": { finding: { title: "Check totals", occurrence_id: 7 },
-        can_decide: true, decisions: [
-          { id: 2, decision: "reopen", expires_at: null },
-          { id: 1, decision: "duplicate", expires_at: "2030-07-07T10:00:00Z" },
-        ] },
-      "/api/providers/models": { capability: { configured: true }, items: models },
-      "/api/model-connections/1": connection,
-      "/api/model-connections/01": connection,
-      "/api/model-connections/1/pause-impact": {
-        revision: 2, team_names: url.searchParams.get("team_id") === "1" ? [] : ["Payments"], has_more: false,
-      },
-      "/api/model-connections/1/models": models,
-      "/api/me": { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: accessRevision },
-      "/api/teams": { items: [team], total: 1 }, "/api/teams/1": team,
-      "/api/teams/1/members": url.searchParams.get("offset") === "50"
-        ? { items: members, next_offset: null }
-        : { items: [earlier ?? members[0] ?? otherMember("next")], next_offset: 50 },
-      "/api/teams/1/repositories": { items: [], next_after_id: null },
-      "/api/teams/1/model-policy": policy, "/api/model-connections": { items: [assigned, dedicated], next_after_id: null },
-      "/api/overview": { active_requests: 0 }, "/api/version": { version: "development" },
-      "/api/operations": { queues: [], workers: [] }, "/api/operations/events": { items: [], next_cursor: null },
-      "/api/providers/runtime": { capability: { configured: false } },
-      "/api/providers": { capability: { configured: false }, items: [] },
-      "/api/access/connection": { status: "connected", issues: [] },
-    };
-    return route.fulfill({ json: data[api] || {} });
+    return route.fallback();
   });
-
-  const btn = name => page.getByRole("button", { name, exact: true });
-  const click = el => touch ? el.tap() : el.press("Enter");
-  async function selectLast(field, name) {
-    await click(field);
-    const option = page.getByRole("option", { name });
-    await option.waitFor();
-    if (touch) await option.tap();
-    else {
-      await page.keyboard.press("End");
-      await page.keyboard.press("Enter");
-    }
-    await option.waitFor({ state: "hidden" });
-  }
-
-  // An upgrade can replace the admin service while the tab stays open.
-  const source = "b".repeat(40);
-  const served = revision => route => route.fulfill({ json: { version: "v1.0.0", revision } });
-  let updateChecks = 0;
-  await page.route("**/api/deployment/stable", route => {
-    updateChecks++;
-    return route.fulfill({ json: {
-      version: "v1.0.10", revision: source, checked_at: "2026-12-01T12:00:00Z",
-      runtime_image: "ghcr.io/ccimen/review-agent@sha256:" + "a".repeat(64),
-      admin_image: "ghcr.io/ccimen/review-agent-admin@sha256:" + "b".repeat(64),
-    } });
-  });
-  await page.route("**/api/version", served("a".repeat(40)), { times: 1 });
-  await page.goto("/operations");
-  await click(btn("Version and upgrades"));
-  await page.getByRole("textbox", { name: "Compare release revision" }).fill(source);
-  await page.getByText(/differs from this release/).waitFor();
-  await page.route("**/api/version", served(source), { times: 1 });
-  await click(btn("Refresh version"));
-  const match = page.getByText(/matches this release/);
-  await match.waitFor();
-  await page.context().setOffline(true);
-  await page.waitForFunction(() => !navigator.onLine);
-  await click(btn("Refresh version"));
-  await page.getByText(/Refresh paused/).waitFor();
-  assert.equal(await match.count(), 0);
-  await page.context().setOffline(false);
-  await page.getByText(/does not report a source revision/).waitFor();
-  await page.route("**/api/version", route => route.fulfill({ status: 503, json: {} }), { times: 2 });
-  await click(btn("Refresh version"));
-  await page.getByText(/Version unavailable\. Refresh/).waitFor();
-  assert.equal(await match.count(), 0);
-
-  assert.equal(updateChecks, 0);
-  await page.route("**/api/version", served("a".repeat(40)), { times: 1 });
-  await page.evaluate(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      value: {
-        async writeText(text) {
-          if (window.copiedImages) throw new DOMException("Denied", "NotAllowedError");
-          window.copiedImages = text;
-        },
-      },
-    });
-  });
-  await click(btn("Check for updates"));
-  await page.getByText(/Newer upstream release v1.0.10/).waitFor();
-  const copyImages = page.getByRole("button", { name: /both image lines/i });
-  await click(copyImages);
-  assert.equal(await page.evaluate(() => window.copiedImages),
-    "REVIEW_AGENT_IMAGE=ghcr.io/ccimen/review-agent@sha256:" + "a".repeat(64) +
-    "\nREVIEW_AGENT_ADMIN_IMAGE=ghcr.io/ccimen/review-agent-admin@sha256:" + "b".repeat(64));
-  await click(copyImages);
-  await page.getByText(/Could not copy/).waitFor();
-  assert.equal(await btn("Copy both image lines").count(), 1);
-  assert.equal(updateChecks, 1);
-  await page.route("**/api/deployment/stable", route => route.fulfill({ status: 502, json: {} }));
-  await click(btn("Check for updates"));
-  await page.getByText(/Update check unavailable/).waitFor();
-  assert.equal(await page.getByText(/REVIEW_AGENT_ADMIN_IMAGE=/).count(), 0);
-
-  const pause = btn("Pause connection");
-  await page.goto("/model-connections/1?team_id=1");
-  await click(pause);
-  await page.getByText("No teams currently assigned in this view").waitFor();
-  await page.getByText("Pauses the whole connection").waitFor();
-  await page.getByText(/new requests can still queue/i).waitFor();
-  await click(btn("Cancel"));
-  assert.equal(writes.length, 0);
-
-  // Pausing affects dispatch. Recheck access and the connection, not the team directory.
-  await page.goto("/model-connections/1");
-  await click(pause);
-  await page.getByText("Payments", { exact: true }).waitFor();
-  const pauseRequests = [];
-  const recordPause = request => pauseRequests.push(new URL(request.url()).pathname);
-  page.on("request", recordPause);
-  await page.route("**/api/model-connections/1/enabled", route => {
-    connection.state = "disabled";
-    return route.fulfill({ json: connection });
-  }, { times: 1 });
-  await click(pause.nth(1));
-  await btn("Enable connection").waitFor();
-  page.off("request", recordPause);
-  assert.equal(pauseRequests.filter(path => path === "/api/model-connections/1/enabled").length, 1);
-  assert(pauseRequests.includes("/api/me"));
-  assert(!pauseRequests.includes("/api/teams"));
-  connection.state = "enabled";
-
-  // Hold real fetches open until their confirmation and read deadlines fire.
-  await page.addInitScript(() => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    window.expire = {};
-    AbortSignal.timeout = ms => {
-      if (![10_000, 15_000, 30_000].includes(ms)) return timeout(ms);
-      const timer = new AbortController();
-      window.expire[ms] = () => timer.abort(new DOMException("Deadline", "TimeoutError"));
-      return timer.signal;
-    };
-  });
-
-  // Only an outage before any conflict permits pausing without a preview.
-  await page.goto("/model-connections/1");
-  const outage = page.waitForRequest("**/pause-impact");
-  await page.route("**/pause-impact", () => {}, { times: 1 });
-  await click(pause);
-  await outage;
-  await page.getByText("Checking team assignments…").waitFor();
-  assert(await pause.nth(1).isDisabled());
-  await page.evaluate(() => window.expire[10_000]());
-  await page.getByText(/pause without a preview/).waitFor();
-  assert(await pause.nth(1).isEnabled());
-  await click(pause.nth(1));
-  await page.getByText("Reload the connection.", { exact: true }).waitFor();
-  assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
-
-  // A newer preview cannot authorize a pause against the older detail.
-  await page.goto("/model-connections/01");
-  await pause.waitFor();
-  const detail = page.waitForRequest("**/api/model-connections/01", { timeout: 5000 });
-  await page.route("**/api/model-connections/01", () => {}, { times: 1 });
-  await page.route("**/pause-impact", r => r.fulfill({
-    json: { revision: 3, team_names: ["New owner"], has_more: false },
-  }), { times: 1 });
-  await click(pause);
-  await detail;
-  await page.getByText("This connection changed. Reload it before pausing.").waitFor();
-  assert.equal(await page.getByText("New owner").count(), 0);
-  assert(await pause.nth(1).isDisabled());
-  assert.equal(writes.length, 0);
-
-  // A failed preview must stay blocked while access is being rechecked.
-  await page.goto("/model-connections/1");
-  await pause.waitFor();
-  const access = Promise.withResolvers();
-  await page.route("**/api/model-connections/1", async route => {
-    await access.promise;
-    await route.fallback();
-  }, { times: 1 });
-  await page.route("**/pause-impact", r => r.fulfill({ status: 403 }), { times: 1 });
-  await Promise.all([
-    page.waitForRequest("**/api/model-connections/1", { timeout: 5000 }),
-    click(pause),
-  ]);
-  await page.getByText("Cannot verify access").waitFor();
-  await click(btn("Cancel"));
-  await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });
-  await click(pause.first());
-  await btn("Retry").waitFor();
-  assert(await pause.nth(1).isDisabled());
-  assert.equal(writes.length, 0);
-  access.resolve();
-  await click(btn("Retry"));
-
-  // Team assignments can change without a new connection revision.
-  const payment = page.getByText("Payments", { exact: true });
-  await payment.waitFor();
-  await page.route("**/pause-impact", r => r.fulfill({
-    json: { revision: 2, has_more: true,
-      team_names: ["Accounts", "Apps", "Billing", "Catalog", "Data", "Design", "Identity", "Messaging", "Orders", "Search"] },
-  }), { times: 1 });
-  await click(btn("Refresh list"));
-  const orders = page.getByText("Orders", { exact: true });
-  await orders.waitFor();
-  await page.getByText("Only the first 10 teams are shown.", { exact: true }).waitFor();
-  assert.equal(await payment.count(), 0);
-  assert.equal(writes.length, 0);
-
-  // A conflict invalidates the open preview even before a newer detail arrives.
-  await click(pause.nth(1));
-  await page.getByText("Reload the connection.", { exact: true }).waitFor();
-  assert(await pause.nth(1).isDisabled());
-  assert.equal(await orders.count(), 0);
-  assert.deepEqual(writes.splice(0), [{ enabled: false, expected_revision: 2, reason: "Pause connection" }]);
-  await click(btn("Cancel"));
-  await page.route("**/pause-impact", r => r.fulfill({ status: 503 }), { times: 1 });
-  await click(pause.first());
-  await btn("Retry").waitFor();
-  assert(await pause.nth(1).isDisabled());
-  await click(btn("Retry"));
-  await payment.waitFor();
-
-  // Offline confirmations must fail immediately and never run on reconnect.
-  await page.route("**/enabled", r => r.abort("internetdisconnected"), { times: 1 });
-  await page.context().setOffline(true);
-  await page.waitForFunction(() => !navigator.onLine);
-  await click(pause.nth(1));
-  await page.getByText(/Could not confirm the action/).waitFor();
-  assert(await btn("Close").isEnabled());
-  await page.context().setOffline(false);
-  await page.waitForFunction(() => navigator.onLine);
-  assert.equal(writes.length, 0);
-
-  const approval = btn("Approve repository");
-  await page.route("**/api/repository-requests?*", r => r.fulfill({ json: {
-    pending: 1, items: [{ id: 8, team_id: 1, team_name: team.name, status: "pending",
-      repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" }],
-  } }));
-  const repositorySection = page.getByRole("link", { name: "Repositories", exact: true });
-  await page.goto("/repositories/extra");
-  await page.getByRole("heading", { name: "Page not found", level: 1, exact: true }).waitFor();
-  await page.getByText("All teams / Page not found", { exact: true }).waitFor();
-  if (touch) await click(btn("Open navigation"));
-  await repositorySection.waitFor();
-  assert.equal(await page.locator('a[aria-current="page"]').count(), 0);
-
-  await page.goto("/repository-requests");
-  await approval.waitFor();
-  if (touch) await click(btn("Open navigation"));
-  await repositorySection.waitFor();
-  assert.equal(await repositorySection.getAttribute("aria-current"), "page");
-  if (touch) await page.keyboard.press("Escape");
-  for (const [status, detail, refused] of [
-    [504, "Upstream timed out", false],
-    [503, "GitHub App credentials are not configured for approval", true],
-    [502, "GitHub could not verify this repository. Check its current name and App grant", true],
-  ]) {
-    const headers = refused ? { "Review-Agent-Write-Status": "not-started" } : {};
-    let attempts = 0;
-    await page.route("**/8/approve", r => {
-      attempts++;
-      return r.fulfill({ status, headers, json: { detail } });
-    });
-    await click(approval);
-    await click(approval.nth(1));
-    await page.getByText(detail).waitFor();
-    await page.getByText(refused ? /This attempt did not start. An earlier attempt may still complete/ : /It may still complete/).waitFor();
-    if (refused) assert.equal(await page.getByText(/It may still complete/).count(), 0);
-    assert(await approval.nth(1).isDisabled());
-    await click(btn("Close"));
-    await page.unroute("**/8/approve");
-    assert.equal(attempts, 1);
-  }
-
-  let connected = false;
-  await page.route("**/api/access/connection", r => r.fulfill({ json: {
-    status: connected ? "connected" : "unavailable", issues: [],
-  } }));
-  await page.goto("/access");
-  const checkApp = btn("Check connection now");
-  await checkApp.waitFor();
-  connected = true;
-  await click(checkApp);
-  await page.getByText("GitHub App · Connected", { exact: true }).waitFor();
-  if (!touch) assert(await checkApp.evaluate(el => el === document.activeElement));
-
-  // An installation can arrive after the admin returns from GitHub.
-  await page.getByText("No installations", { exact: true }).waitFor();
-  const installation = {
-    installation_id: 73, account: "demo", status: "active", repository_selection: "selected",
-    repository_activation: "explicit", updated_at: "2026-09-08T08:00:00Z",
-  };
-  await page.route("**/api/access/installations?*", r => r.fulfill({ json: {
-    capability: { configured: true, default_profile: "standard" }, items: [installation], next_after_id: null,
-  } }));
-  await page.route("**/installations/73/approve", r => {
-    installation.repository_activation = r.request().postDataJSON().policy;
-    return r.fulfill({ json: installation });
-  });
-  await page.route("**/installations/73/sync", r => r.fulfill({ json: {
-    installation, repositories_seen: 101, repositories_enabled: 5, repositories_removed: 3,
-  } }));
-  await click(btn("Refresh access"));
-  await click(btn("Change activation policy"));
-  await selectLast(page.getByRole("combobox").filter({ hasText: "Only explicitly enabled" }), "All accessible repositories");
-  const inventory = Promise.withResolvers();
-  await page.route("**/api/access/repositories?*", async r => {
-    await inventory.promise;
-    await r.fallback();
-  }, { times: 1 });
-  await click(btn("Save activation policy"));
-  await page.getByText("Automatic on first authorized request", { exact: true }).waitFor();
-  assert.equal(await page.getByText(/The saved policy changed/).count(), 0);
-  inventory.resolve();
-  const savedPolicy = page.getByText("Activation policy saved.");
-  await savedPolicy.waitFor();
-  await click(btn("Sync repositories"));
-  await page.getByText(/Synced 101 .* 5 enabled .* 3 removed/).waitFor();
-  assert.equal(await savedPolicy.count(), 0);
-
-  // A repository outage must not prevent turning off automatic activation.
-  await page.route("**/api/access/repositories?*", r => r.fulfill({ status: 403 }), { times: 1 });
-  await click(btn("Refresh access"));
-  await page.getByText(/Could not load repositories/).waitFor();
-  assert(await btn("Sync repositories").isDisabled());
-  await click(page.getByRole("combobox").filter({ hasText: "All accessible repositories" }));
-  if (touch) await click(page.getByRole("option", { name: "Only explicitly enabled repositories" }));
-  else {
-    await page.keyboard.press("Home");
-    await page.keyboard.press("Enter");
-  }
-  await click(btn("Save activation policy"));
-  await savedPolicy.waitFor();
-  assert.equal(installation.repository_activation, "explicit");
-
-  // A fresh repository can still be disabled during an installation outage.
-  await page.route("**/api/access/installations?*", r => r.fulfill({ status: 403 }), { times: 1 });
-  await click(btn("Refresh access"));
-  await page.getByText(/Could not load installations/).waitFor();
-  const disable = btn("Disable reviews");
-  await click(disable);
-  // Installation and repository refreshes finish independently.
-  const confirmDisable = disable.nth(1).and(page.locator(":enabled"));
-  await confirmDisable.waitFor();
-  await click(disable.first());
-  await click(btn("Retry"));
-  await btn("Retry").waitFor({ state: "hidden" });
-  const stalled = page.waitForRequest("**/7/disable");
-  await page.route("**/7/disable", r => touch ? undefined : r.fulfill({ status: 504 }), { times: 1 });
-  await click(disable);
-  const disableRefresh = Promise.withResolvers();
-  await page.route("**/api/access/repositories?*", async route => {
-    await disableRefresh.promise;
-    await route.fallback();
-  }, { times: 1 });
-  await click(confirmDisable);
-  await stalled;
-  if (touch) {
-    await btn("Saving…").waitFor();
-    assert(await disable.isDisabled());
-    await page.evaluate(() => window.expire[30_000]());
-  }
-  await page.getByText(/It may still complete/).waitFor();
-  await page.getByText("Could not confirm the action.").waitFor();
-  await click(btn("Close"));
-  assert.equal(writes.length, 0);
-
-  // The server applied this change even though the gateway timed out.
-  await click(disable);
-  assert(await disable.nth(1).isDisabled());
-  disableRefresh.resolve();
-  await click(confirmDisable);
-  await btn("Enable reviews").waitFor();
-  assert(await btn("Refresh repositories").isEnabled());
-  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "a".repeat(64) }]);
-
-  // Older list responses must never offer an unconditional write.
-  const revision = repository.revision;
-  delete repository.revision;
-  await click(btn("Refresh repositories"));
-  await page.getByText(/Access version unavailable/).waitFor();
-  assert.equal(await disable.or(btn("Enable reviews")).count(), 0);
-  repository.revision = revision;
-  repository.profile = "latest-profile";
-  await click(btn("Refresh repositories"));
-  await page.getByText(/latest-profile/).waitFor();
-  await click(btn("Enable reviews"));
-  const profile = page.getByRole("textbox", { name: /Profile/ });
-  const enable = btn("Enable reviews").nth(1);
-  await profile.fill("edited");
-  const compact = page.getByText(/^GitHub access available/);
-  const wide = page.getByText("Provider access", { exact: true });
-  await page.setViewportSize({ width: touch ? 1440 : 390, height: 850 });
-  await (touch ? wide : compact).waitFor();
-  assert.equal(await profile.inputValue(), "edited");
-  await page.setViewportSize({ width, height: 850 });
-  await (touch ? compact : wide).waitFor();
-  assert.equal(await profile.inputValue(), "edited");
-  const list = "**/api/access/repositories?*";
-  const refresh = page.waitForRequest(list);
-  let reads = 0;
-  await page.route(list, route => ++reads === 1 ? undefined : route.fulfill({ status: 503 }), { times: 2 });
-  await click(btn("Refresh repositories"));
-  await refresh;
-  await btn("Refresh repositories").and(page.locator(":disabled")).waitFor();
-  assert(await enable.isDisabled());
-  await page.evaluate(() => window.expire[15_000]());
-  await btn("Retry").waitFor();
-  assert(await enable.isDisabled());
-  await click(btn("Retry"));
-  await btn("Retry").waitFor({ state: "hidden" });
-  await btn("Refresh repositories").and(page.locator(":enabled")).waitFor();
-  assert(await enable.isEnabled());
-  assert.equal(await profile.inputValue(), "edited");
-  await click(btn("Cancel"));
-  await click(btn("Enable reviews"));
-  repository.profile = "concurrent-change";
-  repository.revision = "c".repeat(64);
-  await click(btn("Refresh repositories"));
-  await page.getByText(/concurrent-change/).waitFor();
-  assert.equal(await page.getByRole("textbox", { name: /Profile/ }).inputValue(), "latest-profile");
-  assert(await btn("Enable reviews").nth(1).isDisabled());
-
-  // An invalid profile can also return 409, without changing the grant.
-  await click(btn("Cancel"));
-  await click(btn("Enable reviews"));
-  const profileInput = page.getByRole("textbox", { name: /Profile/ });
-  await profileInput.fill("Invalid");
-  const recheck = Promise.withResolvers();
-  await page.route("**/api/access/repositories?*", async route => {
-    await recheck.promise;
-    await route.fallback();
-  }, { times: 1 });
-  await page.route("**/7/enable", r => r.fulfill({ status: 409, json: { detail: "Invalid profile" } }), { times: 1 });
-  await click(btn("Enable reviews").nth(1));
-  await page.getByText("Invalid profile", { exact: true }).waitFor();
-  assert.equal(await profileInput.inputValue(), "Invalid");
-  await profileInput.fill("corrected");
-
-  // Another admin's profile can appear after a conflict or a lost response.
-  await page.route("**/7/enable", r => {
-    writes.push(r.request().postDataJSON());
-    Object.assign(repository, { enabled: true, profile: "other-profile", revision: "d".repeat(64) });
-    return r.fulfill(touch ? { status: 504 } : { status: 409, json: { detail: "Repository access changed." } });
-  });
-  const retry = btn("Enable reviews").nth(1);
-  assert(await retry.isDisabled());
-  recheck.resolve();
-  await click(retry.and(page.locator(":enabled")));
-  await page.getByText(/other-profile/).waitFor();
-  await page.getByRole("alert").getByText(touch ? /It may still complete/ : /Cancel this confirmation/).waitFor();
-  assert.equal(await profileInput.inputValue(), "corrected");
-  assert(await btn("Enable reviews").nth(1).isDisabled());
-  await profileInput.press("Enter");
-  await click(btn(touch ? "Close" : "Cancel"));
-  await disable.waitFor();
-  assert.deepEqual(writes.splice(0), [
-    { profile: "corrected", expected_revision: "c".repeat(64), reason: "Enable reviews" },
-  ]);
-
-  // Success must release the original action without a manual close or refresh.
-  await page.route("**/7/disable", r => {
-    writes.push(r.request().postDataJSON());
-    Object.assign(repository, { enabled: false, revision: "e".repeat(64) });
-    return r.fulfill({ json: repository });
-  }, { times: 1 });
-  await click(disable);
-  await click(disable.nth(1).and(page.locator(":enabled")));
-  await btn("Enable reviews").waitFor();
-  assert.deepEqual(writes.splice(0), [{ reason: "Disable reviews", expected_revision: "d".repeat(64) }]);
 
   const twoPerRepository = page.getByRole("radio", { name: "Up to two", exact: true });
   const jobs = page.getByRole("spinbutton", { name: /Maximum active reviews/ });
@@ -630,7 +115,7 @@ async function verify(browser, width) {
       await click(btn("Sign out"));
       const stay = btn("Keep editing");
       await stay.waitFor();
-      assert.equal(logouts, 0);
+      assert.equal(session.logouts, 0);
       await click(stay);
       assert(await submit.isDisabled());
       await jobs.fill(String(defaults.active_job_limit));
@@ -644,7 +129,7 @@ async function verify(browser, width) {
     await click(btn("Sign out"));
     const guard = page.getByRole("dialog", { name: /^Discard/ });
     await guard.or(btn("Sign in")).first().waitFor();
-    assert.equal(logouts, 0);
+    assert.equal(session.logouts, 0);
     await click(guard.getByRole("button", { name: "Keep editing" }));
     await guard.waitFor({ state: "hidden" });
     if (!touch) await btn("Sign out").and(page.locator(":focus")).waitFor();
@@ -863,7 +348,7 @@ async function verify(browser, width) {
 
       // An owner's team membership changed. Keep the draft and its original revision.
       await page.route("**/api/settings", () => {}, { times: 2 });
-      accessRevision++;
+      owner.access_revision++;
       const read = page.waitForRequest("**/api/settings");
       await page.clock.fastForward(10_001);
       await read;
@@ -890,7 +375,7 @@ async function verify(browser, width) {
       await leaveDuringSave();
       // The new access revision replaces the focused tab after /me has returned.
       const previousTab = await general.elementHandle();
-      accessRevision++;
+      owner.access_revision++;
       await page.clock.fastForward(10_001);
       await previousTab.waitForElementState("hidden");
       await click(general);
@@ -1127,53 +612,6 @@ async function verify(browser, width) {
       ]);
     }
   }
-
-  await page.goto("/findings/abcdef12?repository=example/api&occurrence_id=7");
-  const days = page.getByRole("spinbutton", { name: /Valid for/ });
-  const savedDecision = page.getByText("Decision recorded.", { exact: true });
-  const confirm = btn("Confirm decision");
-  assert.equal(await days.inputValue(), "180");
-  const expiry = page.getByText(/^Expiry · /);
-  assert.equal(await expiry.count(), 1);
-  assert.match(await expiry.innerText(), /2030/);
-  await days.fill("3651");
-  await days.press("Tab");
-  assert(await confirm.isDisabled());
-  await days.fill("7");
-  const decisions = "**/api/findings/abcdef12/decisions";
-  await page.route(decisions, r => r.abort("internetdisconnected"), { times: 1 });
-  await page.context().setOffline(true);
-  await page.waitForFunction(() => !navigator.onLine);
-  await click(confirm);
-  await page.getByText("Decision failed.", { exact: true }).waitFor();
-  await page.context().setOffline(false);
-  await page.waitForFunction(() => navigator.onLine);
-  assert.equal(writes.length, 0);
-
-  const decision = page.getByRole("combobox", { name: "Decision" });
-  const held = Promise.withResolvers();
-  await page.route(decisions, r => held.promise.then(() => r.fallback()), { times: 1 });
-  const sending = page.waitForRequest(decisions);
-  await click(confirm);
-  await sending;
-  await page.getByRole("combobox", { name: "Decision", disabled: true }).waitFor();
-  assert(!(await days.isEditable()));
-  await days.evaluate(input => input.form.requestSubmit());
-  held.resolve();
-  await savedDecision.waitFor();
-  assert.equal(writes.length, 1);
-  await days.fill("3651");
-  await days.press("Tab");
-  assert(await confirm.isDisabled());
-  await selectLast(decision, /^reopen$/);
-  await days.waitFor({ state: "hidden" });
-  assert(await confirm.isEnabled());
-  await click(confirm);
-  await savedDecision.waitFor();
-  assert.deepEqual(writes.map(w => w.decision), ["false_positive", "reopen"]);
-  assert.equal(writes[0].expires_days, 7);
-  assert(!("expires_days" in writes[1]));
-  writes.length = 0;
 
   const limit = page.getByRole("spinbutton");
   const capacity = page.getByText("1 parallel job shared by its teams", { exact: true });
@@ -1464,19 +902,19 @@ async function verify(browser, width) {
 
   await click(btn("Sign out"));
   await dialog.or(btn("Sign in")).first().waitFor();
-  assert.equal(logouts, 0);
+  assert.equal(session.logouts, 0);
   assert(await dialog.isVisible());
   await click(btn("Keep editing"));
   await dialog.waitFor({ state: "hidden" });
-  assert.equal(logouts, 0);
+  assert.equal(session.logouts, 0);
   assert.equal(await limit.inputValue(), "9");
   await click(btn("Sign out"));
   await click(dialog.getByRole("button", { name: "Sign out", exact: true }));
   await btn("Sign in").waitFor();
-  assert.equal(logouts, 1);
+  assert.equal(session.logouts, 1);
   assert.equal(puts.length, 2);
 
-  const owner = { id: "owner", email: "owner@example.test", active: true, role: "owner", access_revision: 1 };
+  owner.access_revision = 1;
   await page.route("**/api/me", route => route.fulfill({ json: owner }));
   await page.goto(teamUrl);
   await click(btn("Edit details"));
@@ -1598,9 +1036,6 @@ async function verify(browser, width) {
   late.resolve();
   assert((await editing.response())?.ok());
   const teamRefresh = await checking;
-  async function afterRender() {
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  }
   async function stillDenied() {
     await afterRender();
     assert(await denied.isVisible());
@@ -1619,342 +1054,4 @@ async function verify(browser, width) {
   const refreshed = page.waitForResponse("**/api/me");
   account.resolve();
   await refreshed;
-
-  // On a fresh visit there is no cached account or team to fall back to.
-  await page.addInitScript(() => {
-    const timeout = AbortSignal.timeout, timer = new AbortController();
-    AbortSignal.timeout = ms => ms === 15_000 ? timer.signal : timeout(ms);
-    window.expireRead = () => {
-      AbortSignal.timeout = timeout;
-      timer.abort(new DOMException("Deadline", "TimeoutError"));
-    };
-  });
-  const stalledReadUrl = touch ? "**/api/me" : "**/api/teams/1";
-  await page.route("**/api/teams/1", route => route.fulfill({ json: team }));
-  await page.route(stalledReadUrl, () => {}, { times: 1 });
-  const loading = page.waitForRequest(stalledReadUrl);
-  await page.goto(teamUrl);
-  await loading;
-  await page.evaluate(() => window.expireRead());
-  await click(btn("Retry"));
-  await btn("Edit details").waitFor();
-  // A missing selected team refreshes the list without discarding a new draft.
-  const directory = "**/api/teams?search=*";
-  const missingTeam = Promise.withResolvers();
-  await page.route("**/api/teams/999", r => missingTeam.promise.then(() => r.fulfill({ status: 404, json: {} })));
-  await page.goto("/teams?team_id=999");
-  await page.getByRole("link", { name: team.name, exact: true }).waitFor();
-  await click(btn("Create team"));
-  let submissions = 0;
-  await page.route("**/api/teams", route => {
-    if (route.request().method() !== "POST") return route.fallback();
-    submissions++;
-    return route.fulfill({ status: 409, json: { detail: duplicate } });
-  });
-  await teamName.fill("Taken");
-  await description.fill("Billing");
-  await page.route(directory, r => r.fulfill({ json: { items: [], total: 0 } }), { times: 1 });
-  missingTeam.resolve();
-  await page.getByText("No teams yet", { exact: true }).waitFor();
-  await page.keyboard.type(" automation");
-  assert.equal(await teamName.inputValue(), "Taken");
-  assert.equal(await description.inputValue(), "Billing automation");
-  assert.equal(submissions, 0);
-  await click(btn("Create team"));
-  await page.getByText(duplicate, { exact: true }).waitFor();
-  await teamName.fill("Available");
-  await page.getByText("The previous team details were rejected.", { exact: true }).waitFor();
-  assert.equal(await page.getByText(duplicate, { exact: true }).count(), 0);
-  assert(await btn("Create team").isEnabled());
-
-  const teamLink = page.getByRole("link", { name: team.name, exact: true });
-  const teamHeading = page.getByRole("heading", { name: team.name, level: 1, exact: true });
-  const remaining = { ...team, id: 2, name: "Other workspace", role: "viewer" };
-  const otherLink = page.getByRole("link", { name: remaining.name, exact: true });
-  const focused = el => el.evaluate(node => node === document.activeElement);
-  const teamsHeading = page.getByRole("heading", { name: "Teams", level: 1, exact: true });
-
-  // An admin can open a row while the selected team's role is still loading.
-  const loadRole = Promise.withResolvers();
-  let approved = false;
-  const twoTeams = r => r.fulfill({ json: {
-    items: [team, { ...remaining, pending_requests: approved ? 0 : 1 }], total: 2,
-  } });
-  await page.route(directory, twoTeams);
-  await page.route("**/api/teams/1", r => loadRole.promise.then(() => r.fulfill({ json: team })), { times: 1 });
-  await page.goto("/teams?team_id=1");
-  await click(teamLink);
-  await page.waitForURL("/teams/1?team_id=1");
-  await teamLink.waitFor({ state: "detached" });
-  await page.goBack();
-  await teamLink.waitFor();
-  assert(await focused(teamLink));
-  await page.keyboard.press("Tab");
-  assert(await focused(otherLink));
-  const loadedRole = page.waitForResponse("**/api/teams/1");
-  loadRole.resolve();
-  await (await loadedRole).finished();
-  await afterRender();
-  assert(await focused(otherLink));
-
-  // Two visits to the same URL can point back to different rows.
-  await page.goForward();
-  await teamHeading.waitFor();
-  if (touch) await click(btn("Open navigation"));
-  await click(page.getByRole("link", { name: "Teams", exact: true }));
-  await page.waitForURL("/teams?team_id=1");
-  await page.route("**/api/teams/2", r => r.fulfill({ json: remaining }));
-  await page.route("**/api/teams/2/repositories?*", r => r.fulfill({ json: { items: [] } }));
-  await click(otherLink);
-  await page.getByRole("heading", { name: remaining.name, level: 1, exact: true }).waitFor();
-  await page.goBack();
-  await otherLink.waitFor();
-  assert(await focused(otherLink));
-  await page.goBack();
-  await teamHeading.waitFor();
-  await page.goBack();
-  await teamLink.waitFor();
-  assert(await focused(teamLink));
-
-  // A new trip through the queue replaces the forward trip to a team.
-  await click(page.getByRole("navigation", { name: "Team administration" })
-    .getByRole("link", { name: "Repository requests" }));
-  await page.getByRole("heading", { name: "Repository requests", level: 1 }).waitFor();
-  await page.goBack();
-  await teamLink.waitFor();
-  assert(!await focused(teamLink));
-
-  // Approving another team's last request changes the admin's own revision.
-  const request = { id: 8, team_id: 2, team_name: remaining.name, status: "pending",
-    repository_name: repository.repository, submitted_at: "2026-04-04T00:00:00Z" };
-  await page.route("**/api/repository-requests?team_id=2", r => r.fulfill({ json:
-    approved ? { pending: 0, items: [] } : { pending: 1, items: [request] },
-  }));
-  await page.route("**/api/teams/2/documentation", r => r.fulfill({ json: { default_mode: "off", items: [] } }));
-  await page.route("**/8/approve", r => {
-    approved = true;
-    return r.fulfill({ json: { ...request, status: "approved" } });
-  });
-  const requestsLink = page.getByRole("row").filter({ has: otherLink }).locator('a[href*="tab=requests"]');
-  await click(requestsLink);
-  await click(approval);
-  const approvalAccount = Promise.withResolvers();
-  await page.route("**/api/me", r => approvalAccount.promise.then(() =>
-    r.fulfill({ json: { ...owner, access_revision: 2 } })));
-  const checkingApproval = page.waitForRequest("**/api/me");
-  await click(approval.nth(1));
-  await checkingApproval;
-  await page.getByText("0 pending", { exact: true }).waitFor();
-  await page.goBack();
-  await otherLink.waitFor();
-  assert.equal(await requestsLink.count(), 0);
-  assert(await focused(otherLink));
-  // The new access revision replaces the list after the reader moved on.
-  await page.keyboard.press("Shift+Tab");
-  assert(await focused(teamLink));
-  const refreshedList = page.waitForRequest(directory);
-  approvalAccount.resolve();
-  await refreshedList;
-  await teamLink.waitFor();
-  assert(await focused(teamLink));
-  // A new visit through history still returns to the team that was opened.
-  await page.goForward();
-  await page.getByText("0 pending", { exact: true }).waitFor();
-  await page.goBack();
-  await otherLink.waitFor();
-  assert(await focused(otherLink));
-
-  // A later poll can remove a link even when Back found fresh data.
-  await page.route(directory, r => r.fulfill({ json: { items: [team], total: 1 } }), { times: 1 });
-  await page.clock.fastForward(10_001);
-  await otherLink.waitFor({ state: "detached" });
-  assert(await focused(teamsHeading));
-  await page.unroute(directory, twoTeams);
-
-  // A renamed team may be absent from the very first search result on Back.
-  await page.route(directory, r => r.fulfill({ json: { items: [team], total: 1 } }), { times: 1 });
-  await page.goto("/teams?search=" + encodeURIComponent(team.name));
-  await click(teamLink);
-  await teamHeading.waitFor();
-  await page.route(directory, r => r.fulfill({ json: { items: [], total: 0 } }), { times: 1 });
-  await page.goBack();
-  await page.getByText("No matching teams", { exact: true }).waitFor();
-  assert(await focused(teamsHeading));
-
-  // Search can start before an evicted list has any row to restore.
-  await page.goForward();
-  await teamHeading.waitFor();
-  const firstResults = Promise.withResolvers();
-  await page.route(directory, r => firstResults.promise.then(() =>
-    r.fulfill({ json: { items: [team], total: 1 } })), { times: 1 });
-  await page.goBack();
-  const findTeam = page.getByRole("combobox", { name: "Find a team", exact: true });
-  await findTeam.focus();
-  assert.equal(await teamLink.count(), 0);
-  firstResults.resolve();
-  await teamLink.waitFor();
-  assert(await focused(findTeam));
-  await page.keyboard.press("End");
-  await page.keyboard.type("X");
-  assert.equal(await findTeam.inputValue(), team.name + "X");
-
-  // A member can start using the directory before their only workspace loads.
-  const workspace = Promise.withResolvers();
-  let directoryReads = 0;
-  let selectorReads = 0;
-  await page.route(directory, r => {
-    directoryReads++;
-    return r.fallback();
-  });
-  const reader = { ...owner, id: "reader", role: "member" };
-  await page.route("**/api/me", r => r.fulfill({ json: reader }));
-  await page.route("**/api/teams?limit=100", async r => {
-    selectorReads++;
-    await workspace.promise;
-    await r.fulfill({ json: { items: [team], total: 1 } });
-  });
-  const demoted = { ...team, revision: team.revision + 1, role: "viewer" };
-  await page.route("**/api/teams/1", r => r.fulfill({ json: demoted }));
-  await page.goto("/teams");
-  await teamLink.focus();
-  const selectedTeam = page.waitForResponse("**/api/teams/1");
-  workspace.resolve();
-  await (await selectedTeam).finished();
-  await page.waitForURL("/teams?team_id=1");
-  await afterRender();
-  assert(await focused(teamLink));
-  assert.equal(directoryReads, 1);
-  assert.equal(selectorReads, 1);
-  await page.getByRole("row").filter({ has: teamLink }).getByText(/Viewer/).waitFor();
-  await page.keyboard.press("Enter");
-  await page.waitForURL("/teams/1?team_id=1");
-  const kept = { items: [remaining], total: 1 };
-  async function expectRevocation(path, response) {
-    // Neither the regular poll nor the new list may hide a stale row for us.
-    const change = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    await page.route(path, r => change.promise.then(() => r.fulfill(response)));
-    await page.route(directory, r => release.promise.then(() => r.fulfill({ json: kept })));
-    const polls = Promise.all([page.waitForRequest(path), page.waitForRequest(directory)]);
-    await page.clock.fastForward(10_001);
-    await polls;
-    const replacement = page.waitForRequest(directory);
-    change.resolve();
-    await replacement;
-    assert.equal(await teamLink.count(), 0);
-    release.resolve();
-    await otherLink.waitFor();
-  }
-  // Back can reuse this account's list, but a denial must replace it.
-  await page.route(directory, () => {});
-  await page.goBack();
-  await teamLink.waitFor();
-  await expectRevocation("**/api/teams/1", { status: 404, json: {} });
-
-  await page.route("**/api/teams?*", r => r.fulfill({ json: { items: [team, remaining], total: 2 } }));
-  // An initial list request that outlives the selector must still time out.
-  await page.route(directory, () => {}, { times: 1 });
-  const stalledList = page.waitForRequest(directory);
-  await page.goto("/teams");
-  await stalledList;
-  await page.evaluate(() => window.expireRead());
-  const accessRow = page.getByRole("row").filter({ has: teamLink });
-  await accessRow.getByText(/Maintainer/).waitFor();
-
-  // Returning to all teams can reuse the list but not its superseded role.
-  await page.route("**/api/teams/1", r => r.fulfill({ json: demoted }));
-  await click(teamLink);
-  await page.waitForURL("/teams/1?team_id=1");
-  // Going Back before the detail renders can cancel the read after HTTP completion.
-  await teamHeading.waitFor();
-  await page.goBack();
-  await accessRow.getByText(/Viewer/).waitFor();
-  if (touch) {
-    await accessRow.getByText("Your access", { exact: true }).waitFor();
-    assert((await teamLink.boundingBox()).height >= 44);
-  }
-  assert(await focused(teamLink));
-
-  async function returnToStaleList(remove = teamLink) {
-    await page.clock.fastForward(6_000);
-    const release = Promise.withResolvers();
-    const json = remove === teamLink ? kept : { items: [team], total: 1 };
-    await page.route(directory, r => release.promise.then(() => r.fulfill({ json })), { times: 1 });
-    await page.goBack();
-    await teamLink.waitFor();
-    assert(await focused(teamLink));
-    return async () => {
-      release.resolve();
-      await remove.waitFor({ state: "detached" });
-    };
-  }
-  // A refresh removes the newly focused row but retains the original one.
-  await page.goForward();
-  await teamHeading.waitFor();
-  const removeAfterTab = await returnToStaleList(otherLink);
-  await page.keyboard.press("Tab");
-  assert(await focused(otherLink));
-  await removeAfterTab();
-  assert(await focused(teamsHeading));
-  // The selector catches up after the list. Adding team_id is still this visit.
-  const selectorUrl = "**/api/teams?limit=100";
-  const oneTeam = r => r.fulfill({ json: { items: [team], total: 1 } });
-  await page.route(selectorUrl, oneTeam, { times: 1 });
-  await page.route(directory, oneTeam, { times: 1 });
-  await page.clock.fastForward(10_001);
-  await page.waitForURL("/teams?team_id=1");
-  await afterRender();
-  assert(await focused(teamsHeading));
-
-  // Forward and Back revisit the same entry. A refresh must not steal typing.
-  await page.goForward();
-  await teamHeading.waitFor();
-  const removeWhileTyping = await returnToStaleList();
-  await findTeam.focus();
-  await removeWhileTyping();
-  assert(await focused(findTeam));
-
-  // A single workspace resolving on the detail page adds team_id on Back.
-  const sole = Promise.withResolvers();
-  await page.route(selectorUrl, r => sole.promise.then(() => oneTeam(r)), { times: 1 });
-  await page.goto("/teams");
-  await teamLink.waitFor();
-  await click(teamLink);
-  await teamHeading.waitFor();
-  const resolved = page.waitForResponse(selectorUrl);
-  sole.resolve();
-  await (await resolved).finished();
-  const removeOnReturn = await returnToStaleList();
-  await page.waitForURL("/teams?team_id=1");
-  await removeOnReturn();
-  assert(await focused(teamsHeading));
-  await page.goForward();
-  await teamHeading.waitFor();
-  await page.goBack();
-  await page.waitForURL("/teams?team_id=1");
-  await otherLink.waitFor();
-  assert(await focused(teamsHeading));
-
-  // Losing another membership changes access, not the selected workspace's role.
-  const selectedOther = page.waitForResponse("**/api/teams/2");
-  await page.goto("/teams?team_id=2");
-  await (await selectedOther).finished();
-  await teamLink.waitFor();
-  await otherLink.waitFor();
-  await page.route("**/api/teams?limit=100", r => r.fulfill({ json: kept }));
-  await expectRevocation("**/api/me", { json: { ...reader, access_revision: reader.access_revision + 1 } });
-  assert.deepEqual(errors, []);
-  console.log(width, touch ? "touch" : "keyboard", "passed: provider changes, repository limit, capacity, 409 and explicit retry, focused draft, navigation, reload and logout");
-  await page.close();
-}
-
-(async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME });
-  try {
-    for (const width of [390, 1440]) await require("./run-controls.browser.cjs")(browser, dist, width);
-    for (const width of [390, 1440]) await verify(browser, width);
-    for (const width of [390, 1440]) await require("./ownership.browser.cjs")(browser, dist, width);
-  } finally {
-    await browser.close();
-  }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+};

@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "check": "tsc -b",
     "test": "node --test tests/*.test.mjs",
-    "test:browser": "node tests/model-policy.browser.cjs",
+    "test:browser": "node --test tests/console.browser.cjs",
     "astryx": "node node_modules/@astryxdesign/cli/clients/cli/bin/astryx.mjs",
     "dev:preview": "vite --config preview/vite.config.ts",
     "check:preview": "tsc --project preview/tsconfig.json",

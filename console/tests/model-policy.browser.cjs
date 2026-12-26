@@ -178,6 +178,21 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   await capacity.waitFor();
   await page.getByText("No identity recorded", { exact: true }).waitFor();
   await click(editPolicy);
+  if (touch) await limit.tap();
+  else await limit.focus();
+  await limit.fill("6");
+  await limit.press("Tab");
+  // The first shared review records an identity without bumping either revision.
+  // Policy and list polls can see that change in either order.
+  const shared = data["/api/model-connections"].items[0];
+  policy.connection = { ...shared };
+  const verifiedSource = touch ? policy.connection : shared;
+  verifiedSource.accounts = [{ ...shared.accounts[0], verified: true }];
+  await page.clock.fastForward(10_001);
+  await page.getByText("Identity recorded", { exact: true }).waitFor();
+  await page.getByText("Recorded account for OpenAI Codex · Identity recorded", { exact: true }).waitFor();
+  assert.equal(await limit.inputValue(), "6");
+  assert(await save.isEnabled());
   await selectLast(selected, /Dedicated/);
   const preview = page.getByText("Recorded account for OpenAI Codex · Build reviews", { exact: true });
   await preview.waitFor();
@@ -194,10 +209,6 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   await page.getByText("Recorded account for Anthropic · Identity recorded", { exact: true }).waitFor();
   await selectLast(model, /example/);
   await preview.waitFor();
-  if (touch) await limit.tap();
-  else await limit.focus();
-  await limit.fill("6");
-  await limit.press("Tab");
   assert.match(await selected.innerText(), /Dedicated/);
   assert(await capacity.isVisible());
   await click(save);

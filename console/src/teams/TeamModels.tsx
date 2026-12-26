@@ -76,13 +76,30 @@ function useLatestConnection(
   ...observations: (ModelConnection | undefined)[]
 ) {
   const [known, setKnown] = useState(current);
-  let latest = current;
-  for (const item of [known, ...observations]) {
-    if (item?.id === current.id && item.revision > latest.revision)
+  let latest = known.id === current.id ? known : current;
+  for (const item of [current, ...observations]) {
+    if (item?.id !== current.id || item === latest || item.revision < latest.revision)
+      continue;
+    if (item.revision > latest.revision) {
       latest = item;
+      continue;
+    }
+    // First use can verify one provider without changing either revision.
+    // A slower policy, list or detail response must not undo that observation.
+    for (const account of item.accounts) {
+      if (!account.verified) continue;
+      const previous = latest.accounts.find(
+        (a) => a.provider === account.provider && a.revision === account.revision,
+      );
+      if (previous && !previous.verified) {
+        latest = {
+          ...latest,
+          accounts: latest.accounts.map((a) => (a === previous ? account : a)),
+        };
+      }
+    }
   }
-  if (latest.id !== known.id || latest.revision > known.revision)
-    setKnown(latest);
+  if (latest !== known) setKnown(latest);
   return latest;
 }
 
@@ -472,7 +489,7 @@ function TeamModelEditor({
       {edit && !conflict && (
         <Text as="p">
           {draftProvider
-            ? `Recorded account for ${providerNames[draftProvider]} · ${recordedAccount(selected, draftProvider)}`
+            ? `Recorded account for ${providerNames[draftProvider]} · ${recordedAccount(latest, draftProvider)}`
             : "The deployment model determines which provider account is used."}
         </Text>
       )}

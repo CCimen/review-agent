@@ -3,6 +3,7 @@ const { asOwner, controlDeadlines, editableConnection } = require("./admin.brows
 
 const { properties } = require("../openapi.json").components.schemas.DeploymentSettings;
 const defaults = Object.fromEntries(Object.entries(properties).map(([k, v]) => [k, v.default]));
+const secondaryReset = 1_700_604_800;
 
 // Both editors guard a dirty provider change while navigating and saving.
 async function changeProvider(admin, url, releaseSave) {
@@ -17,21 +18,29 @@ async function changeProvider(admin, url, releaseSave) {
     await editor.waitFor();
     const quota = page.getByRole("table", { name: "Provider quota windows" });
     await quota.getByText("37% used").waitFor();
-    assert.match(await quota.innerText(), /63%/);
     await quota.getByRole("columnheader", { name: touch ? "Quota by window" : "Remaining" }).waitFor();
     const extra = "AdditionalDevelopmentCapacityForTeamReviews";
     const unreported = quota.getByRole("row").filter({ hasText: extra });
     assert.doesNotMatch(await unreported.innerText(), /%/);
+    const reset = await page.evaluate(seconds =>
+      new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+      secondaryReset);
+    for (const [label, used, remaining, resets] of [
+      ["5 hours · Primary", "37% used", "63%", "Unknown"],
+      ["7 days · Secondary", "100% used", "0%", reset],
+    ]) {
+      const row = quota.getByRole("row").filter({ hasText: label });
+      const values = touch ? [`Remaining · ${remaining}`, `Resets · ${resets}`] : [remaining, resets];
+      for (const text of ["Codex", used, ...values]) {
+        assert(await row.getByText(text, { exact: true }).isVisible(), `${label}: ${text}`);
+      }
+      assert.match(await row.innerText(), /Usage allowed/);
+    }
     if (touch) {
       await unreported.getByText("Remaining · Unknown", { exact: true }).waitFor();
-      const row = quota.getByRole("row").filter({ hasText: "37% used" });
-      const contents = await row.innerText();
-      for (const label of ["Codex", "5 hours · Primary", "Remaining · 63%", "Resets · Unknown", "Usage allowed"]) {
-        assert(contents.includes(label), label);
-      }
     } else {
       const buckets = quota.getByRole("rowheader");
-      assert.deepEqual(await buckets.allTextContents(), ["Codex", extra]);
+      assert.deepEqual(await buckets.allTextContents(), ["Codex", "Codex", extra]);
       assert.equal(await unreported.getByRole("cell").nth(1).innerText(), "Unknown");
       assert(await buckets.last().evaluate(cell => cell.scrollWidth <= cell.clientWidth));
     }
@@ -482,6 +491,7 @@ exports.connection = async function verifyConnection({ page, touch }) {
     snapshot: { fetched_at: 1700000000, reset_credits_available: null, buckets: [
       { id: "codex", allowed: true, windows: [
         { kind: "primary", used_percent: 37, duration_seconds: 18000, resets_at: null },
+        { kind: "secondary", used_percent: 100, duration_seconds: 604800, resets_at: secondaryReset },
       ] },
       { id: "extra", name: "AdditionalDevelopmentCapacityForTeamReviews", allowed: null, windows: [] },
     ] },

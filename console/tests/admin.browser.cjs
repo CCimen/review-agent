@@ -77,7 +77,7 @@ function editableConnection() {
 
 function setTeamModels(data) {
   const shared = sharedConnection();
-  shared.accounts = [{ provider: "openai-codex", verified: false, label: "" }];
+  shared.accounts = [{ provider: "openai-codex", revision: 1, verified: false, label: "" }];
   const assigned = { ...shared, revision: 3, max_concurrency: 1 };
   const choice = { provider: "openai-codex", model: "example", reasoning_efforts: ["high", "low"] };
   const dedicated = { ...shared, id: 2, name: "Dedicated", team_id: 1, runtime_key: "dedicated",

@@ -15,7 +15,12 @@ from ..domain.model_connections import (
     ModelProvider,
     RuntimeAccount,
 )
-from .accounts import account_identity, codex_account_claims, read_accounts
+from .accounts import (
+    HERMES_PROVIDERS,
+    account_identity,
+    codex_account_claims,
+    read_accounts,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -229,7 +234,7 @@ class QuotaCache:
     """One bounded refresh task per provider, retained when a caller disconnects."""
 
     def __init__(self) -> None:
-        self._entries = {provider: _CacheEntry() for provider in ModelProvider}
+        self._entries = {provider: _CacheEntry() for provider in HERMES_PROVIDERS}
 
     async def close(self) -> None:
         await asyncio.gather(
@@ -243,9 +248,9 @@ class QuotaCache:
     async def read(
         self, provider: ModelProvider, *, refresh: bool = False, wait: bool = False
     ) -> ObservedQuota:
+        entry = self._entries[provider]
         accounts = await asyncio.to_thread(read_accounts)
         account = next(item for item in accounts if item.provider is provider)
-        entry = self._entries[provider]
         if entry.identity_sha256 != account.identity_sha256:
             entry.identity_sha256 = account.identity_sha256
             entry.snapshot = None

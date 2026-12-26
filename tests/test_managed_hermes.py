@@ -16,6 +16,7 @@ import psycopg
 from tests import support
 from tests.job_scenario import JobScenario
 from review_agent.hermes import (
+    accounts as hermes_accounts,
     quota as hermes_quota,
     runtime_api as hermes_runtime_api,
     window as hermes_window,
@@ -250,6 +251,21 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         self.cache.put(key, "patches", patches)
         self.assertIsNotNone(self.cache.get(key, "rendered"))
         self.assertIs(self.cache.get(key, "patches"), patches)
+
+    async def test_known_provider_without_hermes_support_never_reads_accounts(self) -> None:
+        with patch.object(hermes_accounts, "HERMES_PROVIDERS", (ModelProvider.CODEX,)):
+            quota = await self.client.get(
+                "/v1/review-agent/quota/anthropic", headers=self.headers
+            )
+            review = await self.client.post(
+                MANAGED_REVIEW_PATH,
+                json={**self.body, "provider": "anthropic"},
+                headers=self.headers,
+            )
+        self.assertEqual(quota.status, 404)
+        self.assertEqual(review.status, 409)
+        self.accounts.assert_not_called()
+        self.assertEqual(self.calls, 0)
 
     async def test_native_endpoint_checks_account_and_contract_before_inference(
         self,

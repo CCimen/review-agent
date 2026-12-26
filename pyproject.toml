@@ -87,6 +87,8 @@ include = [
     "tests/test_postgres_finding_history.py",
     "tests/test_postgres_quality_report.py",
     "tests/test_postgres_reporting_cli.py",
+    "tests/test_postgres_review_history.py",
+    "tests/test_postgres_usage.py",
     "tests/test_review_suggestions.py",
 ]
 exclude = [

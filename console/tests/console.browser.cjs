@@ -18,6 +18,7 @@ for (const [name, verify, options] of [
   ["pause preview and conflict recovery", require("./pause-connection.browser.cjs")],
   ["repository requests", require("./access.browser.cjs").requests],
   ["installation and repository access", require("./access.browser.cjs").activation],
+  ["first model choice", require("./model-editors.browser.cjs").firstChoice],
   ["review settings and history", require("./model-editors.browser.cjs").settings],
   ["connection configuration", require("./model-editors.browser.cjs").connection],
   ["finding decisions", require("./findings.browser.cjs")],

@@ -179,7 +179,10 @@ module.exports = async function verifyTeamPolicy({ page, touch }) {
   await page.getByText("No identity recorded", { exact: true }).waitFor();
   await click(editPolicy);
   await selectLast(selected, /Dedicated/);
+  const preview = page.getByText("Recorded account for OpenAI Codex · Build reviews", { exact: true });
+  await preview.waitFor();
   await selectLast(page.getByRole("combobox", { name: "Model", exact: true }), /example/);
+  assert(await preview.isVisible());
   if (touch) await limit.tap();
   else await limit.focus();
   await limit.fill("6");

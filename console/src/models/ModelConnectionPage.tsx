@@ -291,7 +291,10 @@ function ConnectionContent({ connection }: { connection: Connection }) {
             <ConnectionEditor
               key={connection.team_id ?? "shared"}
               connection={connection}
-              suggestModels={editing && runtime.data?.configured === true}
+              modelLookup={
+                editing && runtime.isPending ? "loading"
+                  : editing && runtime.data?.configured ? "ready" : "unavailable"
+              }
             />
           </VStack>
         </Collapsible>

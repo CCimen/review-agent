@@ -1824,3 +1824,20 @@ test("team capacity uses the newest revision of the assigned connection", async 
     assert.match(textContent(html), /1 parallel job shared by its teams/);
   }
 });
+
+test("dedicated connection recovery directs the team to the role that can act", async () => {
+  const { TeamModels } = await server.ssrLoadModule("/src/teams/TeamModels.tsx");
+  function summary(state, maintain) {
+    const connection = { id: 2, name: "Dedicated", team_id: 1, state, accounts: [],
+      can_manage: maintain, allowed_routes: [], revision: 1, max_concurrency: 4 };
+    const policy = { team_id: 1, connection, max_concurrency: 2, effective_provider: "openai-codex", effective_model: "test" };
+    return textContent(renderConsolePage(createElement(TeamModels, { team: { id: 1 }, maintain }), [
+      [scopedKey(["team-model-policy", 1], "member"), policy],
+      [scopedKey(["model-connections", "team-options", 1, 0], "member"), { items: [connection] }],
+    ], "/teams", "member"));
+  }
+  for (const maintain of [false, true]) {
+    assert.match(summary("needs_attention", maintain), /platform owner must reconcile/);
+  }
+  assert.match(summary("disabled", false), /Contact a team maintainer/);
+});

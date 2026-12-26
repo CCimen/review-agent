@@ -619,6 +619,14 @@ export function TeamModels({
   );
 }
 
+function recoveryInstructions(connection: ModelConnection) {
+  if (connection.state === "needs_attention") {
+    return "A platform owner must reconcile this connection after a runtime restart.";
+  }
+  if (connection.can_manage) return "Open the connection to check the next step.";
+  return connection.team_id === null ? "Contact a platform owner." : "Contact a team maintainer.";
+}
+
 function PolicySummary({ policy }: { policy: ModelPolicy }) {
   const { connection, effective_provider: provider } = policy;
   const shared = connection.team_id === null;
@@ -667,11 +675,7 @@ function PolicySummary({ policy }: { policy: ModelPolicy }) {
           {connection.state === "disabled"
             ? "Queued reviews wait until the connection is enabled. Running reviews can finish."
             : "New reviews cannot start on this connection."}{" "}
-          {connection.can_manage
-            ? "Open the connection to check the next step."
-            : shared
-              ? "Contact a platform owner."
-              : "Contact a team maintainer."}
+          {recoveryInstructions(connection)}
         </Text>
       )}
     </>

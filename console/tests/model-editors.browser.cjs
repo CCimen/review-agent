@@ -19,7 +19,13 @@ async function changeProvider(admin, url, releaseSave) {
     await quota.getByText("37% used").waitFor();
     assert.match(await quota.innerText(), /63%/);
     await quota.getByRole("columnheader", { name: touch ? "Quota by window" : "Remaining" }).waitFor();
-    if (!touch) {
+    if (touch) {
+      const row = quota.getByRole("row").filter({ hasText: "37% used" });
+      const contents = await row.innerText();
+      for (const label of ["Codex", "5 hours · Primary", "Remaining · 63%", "Resets · Unknown", "Usage allowed"]) {
+        assert(contents.includes(label), label);
+      }
+    } else {
       const buckets = quota.getByRole("rowheader");
       assert.deepEqual(await buckets.allTextContents(), ["Codex", "AdditionalDevelopmentCapacityForTeamReviews"]);
       assert(await buckets.last().evaluate(cell => cell.scrollWidth <= cell.clientWidth));
@@ -612,4 +618,28 @@ exports.connection = async function verifyConnection({ page, touch }) {
   assert.deepEqual(writes.splice(0), [
     { name: "Updated", allowed_routes: savedRoutes, expected_revision: revision + 3, max_concurrency: 7 },
   ]);
+};
+
+// The first choice can become visible before the runtime check finishes.
+exports.firstChoice = async function verifyFirstChoice({ page, touch }) {
+  const { btn, click, data } = await asOwner(page, touch);
+  const path = "/api/model-connections/1";
+  data[path] = { ...editableConnection(), allowed_routes: [] };
+  const runtime = Promise.withResolvers();
+  await page.route(path + "/runtime", route => runtime.promise.then(() => route.fallback()));
+  const lookupCount = async () => (await page.requests()).filter(
+    request => new URL(request.url()).pathname === path + "/models",
+  ).length;
+  await page.goto("/model-connections/1");
+  await click(page.getByRole("button", { name: /Edit name, capacity/ }));
+  await click(btn("Add a model choice"));
+  await page.getByText("Loading the models Hermes lists for this account.").waitFor();
+  assert.equal(await lookupCount(), 0);
+  runtime.resolve();
+  await page.getByText(/^Suggestions are the models/).waitFor();
+  const model = page.getByRole("combobox", { name: /^Model\b/ });
+  if (touch) await model.tap();
+  else await model.focus();
+  await page.getByRole("option", { name: /original/ }).waitFor();
+  assert.equal(await lookupCount(), 1);
 };

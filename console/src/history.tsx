@@ -48,7 +48,7 @@ import {
   reviewPurposeLabel,
 } from "./reviewPurpose";
 import { ReviewFindings } from "./reviewFindings";
-import { DocumentationReviewEvidence } from "./documentation";
+import { DocumentationReviewEvidence } from "./documentation/DocumentationReviewEvidence";
 import { ReviewUsageSummary } from "./reviewUsage";
 import {
   ReviewProgress,

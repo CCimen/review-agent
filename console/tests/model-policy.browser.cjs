@@ -249,6 +249,25 @@ async function verify(browser, width) {
   await click(btn("Cancel"));
   assert.equal(writes.length, 0);
 
+  // Pausing affects dispatch. Recheck access and the connection, not the team directory.
+  await page.goto("/model-connections/1");
+  await click(pause);
+  await page.getByText("Payments", { exact: true }).waitFor();
+  const pauseRequests = [];
+  const recordPause = request => pauseRequests.push(new URL(request.url()).pathname);
+  page.on("request", recordPause);
+  await page.route("**/api/model-connections/1/enabled", route => {
+    connection.state = "disabled";
+    return route.fulfill({ json: connection });
+  }, { times: 1 });
+  await click(pause.nth(1));
+  await btn("Enable connection").waitFor();
+  page.off("request", recordPause);
+  assert.equal(pauseRequests.filter(path => path === "/api/model-connections/1/enabled").length, 1);
+  assert(pauseRequests.includes("/api/me"));
+  assert(!pauseRequests.includes("/api/teams"));
+  connection.state = "enabled";
+
   // Hold real fetches open until their confirmation and read deadlines fire.
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);

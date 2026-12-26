@@ -18,7 +18,8 @@ import type { Account } from "./api";
 import { isTemporaryFailure, read, write } from "./api";
 import type { components } from "./api.generated";
 import { ScopedAnchor, ScopedLink as Link, isAdmin } from "./scope";
-import { ConfirmAction } from "./teams";
+import { useTeamRefresh } from "./teams/useTeamRefresh";
+import { ConfirmAction } from "./shared/ConfirmAction";
 import { useTableLayout } from "./useTableLayout";
 import { Empty, ExternalLink, Form, Freshness, Saved, time } from "./ui";
 
@@ -607,6 +608,7 @@ function RepositoryAction({
   const [profile, setProfile] = useState("");
   const action = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef(false);
+  const refresh = useTeamRefresh();
   useEffect(() => {
     if (restoreFocus.current && canConfirm) {
       restoreFocus.current = false;
@@ -630,8 +632,9 @@ function RepositoryAction({
   return (
     <VStack ref={action}>
       <ConfirmAction
-        done={() => {
+        onConfirmed={() => {
           restoreFocus.current = true;
+          return refresh();
         }}
         key={enabled ? "disable" : "enable"}
         label={enabled ? "Disable reviews" : "Enable reviews"}

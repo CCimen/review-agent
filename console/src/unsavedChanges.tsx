@@ -7,7 +7,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { useContext, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useBeforeUnload, useBlocker, useParams } from "react-router-dom";
-import { SignOutGuard } from "./console";
+import { SignOutGuard } from "./shared/signOutGuard";
 import { teamIdFromPath, teamTab, useScope } from "./scope";
 
 // Two forms on the team page can be dirty together. Only the page may

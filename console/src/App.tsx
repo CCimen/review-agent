@@ -29,17 +29,19 @@ import {
   isAdmin,
   useScope,
 } from "./scope";
-import { RepositoryRequests, TeamDetail, TeamsPage } from "./teams";
+import { RepositoryRequests } from "./teams/RepositoryRequests";
+import { TeamDetail } from "./teams/TeamDetail";
+import { TeamsPage } from "./teams/TeamsPage";
 
 import { Access, RepositoryTabs } from "./access";
-import { Login, MyAccount, Users } from "./accounts";
+import { Login } from "./accounts/Login";
+import { MyAccount } from "./accounts/MyAccount";
+import { Users } from "./accounts/Users";
 import { ActivityPage } from "./activity";
-import { ConsoleLayout } from "./console";
-import {
-  DocumentationOverviewPage,
-  RepositoryDocumentationSection,
-  useInterruptedMoves,
-} from "./documentation";
+import { ConsoleLayout } from "./layout/ConsoleLayout";
+import { DocumentationOverviewPage } from "./documentation/DocumentationOverviewPage";
+import { RepositoryDocumentationSection } from "./documentation/RepositoryDocumentation";
+import { useInterruptedMoves } from "./documentation/RepositoryOwnership";
 import { RepositoryReviewRequestersSection } from "./reviewRequesters";
 import { History, ReviewPage } from "./history";
 import { OperationsPage } from "./operations";
@@ -62,7 +64,7 @@ import {
 } from "./ui";
 
 const ModelConnectionPage = lazy(() =>
-  import("./modelConnections").then((module) => ({
+  import("./models/ModelConnectionPage").then((module) => ({
     default: module.ModelConnectionPage,
   })),
 );
@@ -72,7 +74,7 @@ const IntegrationsPage = lazy(() =>
   })),
 );
 const ModelConnectionsPage = lazy(() =>
-  import("./modelConnections").then((module) => ({
+  import("./models/ModelConnectionsPage").then((module) => ({
     default: module.ModelConnectionsPage,
   })),
 );

@@ -2,32 +2,27 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Grid } from "@astryxdesign/core/Grid";
-import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
-import {
-  MetadataList,
-  MetadataListItem,
-} from "@astryxdesign/core/MetadataList";
+import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import {
-  useMutation,
-  useMutationState,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { APIError, read, write, type Team } from "./api";
-import type { components } from "./api.generated";
-import { IntegerInput, maxJobs } from "./integerInput";
-import { type DraftStatus, useDraftStatus } from "./unsavedChanges";
-import { effortLabel, providerNames } from "./modelField";
-import { isAdmin, ScopedLink as Link, useScope } from "./scope";
-import { Form, Freshness, Saved } from "./ui";
+import { APIError, read, write, type Team } from "../api";
+import type { components } from "../api.generated";
+import { IntegerInput, maxJobs } from "../integerInput";
+import { effortLabel, providerNames } from "../modelField";
+import { isAdmin, ScopedLink as Link, useScope } from "../scope";
+import { Form, Freshness, Saved } from "../ui";
+import { type DraftStatus, useDraftStatus } from "../unsavedChanges";
 
 type ModelPolicy = components["schemas"]["TeamModelPolicy"];
+
 type ModelConnection = components["schemas"]["ModelConnection"];
+
 type Model = Pick<components["schemas"]["ModelChoice"], "provider" | "model">;
+
 type Fields = {
   connection: ModelConnection;
   model: Model | null;

@@ -112,7 +112,7 @@ with `docker rm --force review-agent-dev-db`.
 | `src/review_agent/` | The application: one Python package, `review_agent`, loaded by Hermes as a plugin and by every service |
 | `hermes/` | What the image installs into Hermes: installer, managed configuration, and the patches the image applies to the Hermes source |
 | `profiles/` | Reviewer profiles: one directory per profile key |
-| `console/` | The admin console frontend (React); its API lives in the package's `console/` |
+| [`console/src/`](console/src/) | The React console. [App.tsx](console/src/App.tsx) maps URLs to pages. The [FastAPI routes](src/review_agent/console/api/) live in the Python package. |
 | `tests/` | Unit tests and the PostgreSQL contract tests; `tests/support.py` seeds review runs for them |
 | `scripts/` | Checks that CI runs, and release tooling |
 | `examples/`, `install/`, `skills/` | The Helm chart, example configuration, the install plan schema, and the install skill |
@@ -120,7 +120,12 @@ with `docker rm --force review-agent-dev-db`.
 | `requirements.txt`, `requirements/` | Pinned dependencies: the runtime's at the root; the console's, the code graph's, development and release tooling in the directory |
 | `pyproject.toml` | Build metadata for the package, the installed commands (`[project.scripts]`), and Ruff and Pyright settings. The images build the wheel and install it without dependencies on top of the pins; `./scripts/check_package.sh` checks the installed copy and its commands |
 
-Inside the package:
+For console changes, start in [teams](console/src/teams/), [accounts](console/src/accounts/),
+[model connections](console/src/models/) or [documentation reviews](console/src/documentation/).
+[Layout](console/src/layout/) owns navigation. [Shared controls](console/src/shared/)
+handle interactions, while the feature that saves a change decides which data to refresh.
+
+### Python package
 
 | Path | Responsibility |
 | --- | --- |

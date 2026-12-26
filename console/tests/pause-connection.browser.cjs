@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { asOwner, controlDeadlines, editableConnection } = require("./admin.browser.cjs");
 
 module.exports = async function verifyPause({ page, touch }) {
-  const { btn, click, data } = await asOwner(page, touch);
+  const { btn, click, data, afterRender } = await asOwner(page, touch);
   const connection = editableConnection();
   const writes = [];
   data["/api/model-connections/1"] = connection;
@@ -13,7 +13,7 @@ module.exports = async function verifyPause({ page, touch }) {
       revision: 2, team_names: url.searchParams.get("team_id") === "1" ? [] : ["Payments"], has_more: false,
     } });
   });
-  await page.route("**/api/model-connections/1/enabled", route => {
+  await page.route(url => url.pathname === "/api/model-connections/1/enabled", route => {
     if (route.request().method() !== "POST") return route.fallback();
     writes.push(route.request().postDataJSON());
     return route.fulfill({ status: 409, json: { detail: "Reload the connection." } });
@@ -26,6 +26,7 @@ module.exports = async function verifyPause({ page, touch }) {
   await page.getByText("Pauses the whole connection").waitFor();
   await page.getByText(/new requests can still queue/i).waitFor();
   await click(btn("Cancel"));
+  await afterRender();
   assert.equal(writes.length, 0);
 
   // Pausing affects dispatch. Recheck access and the connection, not the team directory.

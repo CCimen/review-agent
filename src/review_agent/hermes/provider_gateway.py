@@ -13,8 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socket import socket
 from typing import cast
 
+from .accounts import HERMES_PROVIDERS
 from .control import (
-    HERMES_PROVIDERS,
     HermesControlClient,
     HermesControlError,
     HermesRuntimeClient,

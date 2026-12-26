@@ -19,6 +19,7 @@ from ..domain.model_connections import (
     RuntimeAccount,
 )
 from ..review import contract as review_contract
+from .accounts import HERMES_PROVIDERS, hermes_provider
 from .quota import (
     AccountQuota,
     ManagedQuota,
@@ -33,8 +34,6 @@ MAX_RESPONSE_BYTES = 256 * 1024
 MANAGED_REVIEW_PATH = "/v1/review-agent/review"
 TIMEOUT_SECONDS = 20.0
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{22,80}$")
-# Only adapters with explicit authentication and quota handling belong here.
-HERMES_PROVIDERS = (ModelProvider.CODEX, ModelProvider.ANTHROPIC)
 
 
 class HermesControlError(RuntimeError):
@@ -235,7 +234,7 @@ def _managed_status(payload: dict[str, object]) -> ManagedRuntimeStatus:
     raw_accounts = payload.get("accounts")
     if not isinstance(raw_accounts, list) or len(
         cast(list[object], raw_accounts)
-    ) != len(ModelProvider):
+    ) != len(HERMES_PROVIDERS):
         raise HermesControlError("Managed account status is invalid")
     accounts: list[RuntimeAccount] = []
     try:
@@ -259,10 +258,10 @@ def _managed_status(payload: dict[str, object]) -> ManagedRuntimeStatus:
                 raise ValueError("Inconsistent account status")
             accounts.append(
                 RuntimeAccount(
-                    ModelProvider(row.get("provider")), availability, count, fingerprint
+                    hermes_provider(row.get("provider")), availability, count, fingerprint
                 )
             )
-        if {account.provider for account in accounts} != set(ModelProvider):
+        if {account.provider for account in accounts} != set(HERMES_PROVIDERS):
             raise ValueError("Duplicate account")
         runtime_key, instance = _runtime_identity(payload)
         return ManagedRuntimeStatus(
@@ -497,7 +496,17 @@ class HermesControlClient:
             item = cast(dict[object, object], raw)
             if item.get("id") not in HERMES_PROVIDERS:
                 continue
-            provider = str(item["id"])
+            provider = hermes_provider(item["id"])
+            if provider is ModelProvider.CODEX:
+                name = "ChatGPT or Codex subscription"
+                flow = "device_code"
+                action = "Connect in browser"
+            elif provider is ModelProvider.ANTHROPIC:
+                name = "Anthropic"
+                flow = "external_cli"
+                action = "hermes auth add anthropic"
+            else:
+                raise HermesControlError("Hermes provider login is unsupported")
             status = item.get("status")
             if not isinstance(status, dict):
                 raise HermesControlError("Hermes provider status is invalid")
@@ -516,19 +525,11 @@ class HermesControlClient:
                         "Hermes provider expiry is invalid"
                     ) from exc
             found[provider] = ProviderStatus(
-                provider=provider,
-                name=(
-                    "ChatGPT or Codex subscription"
-                    if provider == "openai-codex"
-                    else "Anthropic"
-                ),
+                provider=provider.value,
+                name=name,
                 connected=cast(bool, status_item["logged_in"]),
-                flow="device_code" if provider == "openai-codex" else "external_cli",
-                action=(
-                    "Connect in browser"
-                    if provider == "openai-codex"
-                    else "hermes auth add anthropic"
-                ),
+                flow=flow,
+                action=action,
                 expires_at=expires_at,
             )
         if len(found) != len(HERMES_PROVIDERS):

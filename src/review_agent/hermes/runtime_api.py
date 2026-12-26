@@ -16,12 +16,8 @@ import psycopg
 from . import window as hermes_window
 from ..review import contract as review_contract, diff_cache, tool_runtime as review_tool_runtime
 from .control import MANAGED_REVIEW_PATH
-from ..domain.model_connections import (
-    REASONING_EFFORTS,
-    AccountAvailability,
-    ModelProvider,
-)
-from .accounts import read_accounts
+from ..domain.model_connections import REASONING_EFFORTS, AccountAvailability
+from .accounts import hermes_provider, read_accounts
 from .quota import ObservedQuota, QuotaCache, execution_quota
 from ..postgres import jobs
 from ..postgres.runtime import PostgreSQLRuntimeError
@@ -90,7 +86,7 @@ def wire_api(native: object, _adapter: object) -> None:
         if not authorized(request):
             raise web.HTTPUnauthorized()
         try:
-            provider = ModelProvider(request.match_info["provider"])
+            provider = hermes_provider(request.match_info["provider"])
         except ValueError as exc:
             raise web.HTTPNotFound() from exc
         if set(request.query) - {"refresh"} or request.query.get(
@@ -123,11 +119,12 @@ def wire_api(native: object, _adapter: object) -> None:
     def activate(
         session: jobs.WorkerLeaseSession, body: dict[str, object], quota: ObservedQuota
     ) -> bool:
-        provider = ModelProvider(body.get("provider"))
+        provider = quota.data.provider
         model = body.get("model")
         options = body.get("model_options")
         if (
             set(body) != {"messages", "stream", "provider", "model", "model_options"}
+            or body.get("provider") != provider.value
             or body.get("stream") is not False
             or not isinstance(model, str)
             or not 1 <= len(model) <= 200
@@ -242,7 +239,7 @@ def wire_api(native: object, _adapter: object) -> None:
                 raise jobs.ReviewJobError("Review request must be an object")
             values = cast(dict[str, object], body)
             observed = await quota_cache.read(
-                ModelProvider(values.get("provider")), wait=True
+                hermes_provider(values.get("provider")), wait=True
             )
             activated = await asyncio.to_thread(activate, session, values, observed)
             if not activated:

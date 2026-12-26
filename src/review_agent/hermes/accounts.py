@@ -15,6 +15,18 @@ from ..domain.model_connections import (
 )
 
 
+# Only accounts with explicit authentication and quota handling belong here.
+HERMES_PROVIDERS = (ModelProvider.CODEX, ModelProvider.ANTHROPIC)
+
+
+def hermes_provider(value: object) -> ModelProvider:
+    """Reject unsupported model routes before inspecting any account."""
+    provider = ModelProvider(value)
+    if provider not in HERMES_PROVIDERS:
+        raise ValueError("Unsupported Hermes provider")
+    return provider
+
+
 class _Credential(Protocol):
     access_token: str
     auth_type: str
@@ -48,7 +60,7 @@ def account_identity(
         if claims is None:
             return None
         identity = [provider.value, *claims]
-    elif auth_type == "api_key":
+    elif provider is ModelProvider.ANTHROPIC and auth_type == "api_key":
         identity = [provider.value, token]
     else:
         # The managed console does not infer an Anthropic consumer account from
@@ -90,11 +102,11 @@ def read_accounts() -> tuple[RuntimeAccount, ...]:
     if homes.get_hermes_home().resolve() != homes.get_default_hermes_root().resolve():
         return tuple(
             RuntimeAccount(provider, AccountAvailability.ISOLATION_REQUIRED, 0, None)
-            for provider in ModelProvider
+            for provider in HERMES_PROVIDERS
         )
     pools = cast(_PoolModule, import_module("agent.credential_pool"))
     accounts: list[RuntimeAccount] = []
-    for provider in ModelProvider:
+    for provider in HERMES_PROVIDERS:
         entries = pools.load_pool(provider.value).entries()
         count = len(entries)
         fingerprint = None

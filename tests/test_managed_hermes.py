@@ -5,8 +5,9 @@ import os
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aiohttp import ServerDisconnectedError, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -16,6 +17,8 @@ import psycopg
 from tests import support
 from tests.job_scenario import JobScenario
 from review_agent.hermes import (
+    accounts as hermes_accounts,
+    control as hermes_control,
     quota as hermes_quota,
     runtime_api as hermes_runtime_api,
     window as hermes_window,
@@ -250,6 +253,42 @@ class ManagedHermesTests(unittest.IsolatedAsyncioTestCase):
         self.cache.put(key, "patches", patches)
         self.assertIsNotNone(self.cache.get(key, "rendered"))
         self.assertIs(self.cache.get(key, "patches"), patches)
+
+    async def test_status_reads_and_decodes_only_supported_accounts(self) -> None:
+        supported = (ModelProvider.CODEX,)
+        homes = Mock()
+        homes.get_hermes_home.return_value = Path.cwd()
+        homes.get_default_hermes_root.return_value = Path.cwd()
+        pools = Mock()
+        pools.load_pool.return_value.entries.return_value = []
+        modules = {"hermes_constants": homes, "agent.credential_pool": pools}
+        self.accounts.side_effect = hermes_accounts.read_accounts
+        runtime = hermes_control.HermesRuntimeClient(
+            str(self.client.make_url("/").origin()), os.environ["API_SERVER_KEY"]
+        )
+        with (
+            patch.object(hermes_accounts, "HERMES_PROVIDERS", supported),
+            patch.object(hermes_control, "HERMES_PROVIDERS", supported),
+            patch.object(hermes_accounts, "import_module", side_effect=modules.__getitem__),
+        ):
+            status = await asyncio.to_thread(runtime.managed_status)
+        pools.load_pool.assert_called_once_with(ModelProvider.CODEX.value)
+        self.assertEqual(tuple(account.provider for account in status.accounts), supported)
+
+    async def test_known_provider_without_hermes_support_never_reads_accounts(self) -> None:
+        with patch.object(hermes_accounts, "HERMES_PROVIDERS", (ModelProvider.CODEX,)):
+            quota = await self.client.get(
+                "/v1/review-agent/quota/anthropic", headers=self.headers
+            )
+            review = await self.client.post(
+                MANAGED_REVIEW_PATH,
+                json={**self.body, "provider": "anthropic"},
+                headers=self.headers,
+            )
+        self.assertEqual(quota.status, 404)
+        self.assertEqual(review.status, 409)
+        self.accounts.assert_not_called()
+        self.assertEqual(self.calls, 0)
 
     async def test_native_endpoint_checks_account_and_contract_before_inference(
         self,

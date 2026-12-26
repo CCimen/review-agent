@@ -9,7 +9,6 @@ import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { Access } from "./access";
 import { Login } from "./accounts/Login";
 import { MyAccount } from "./accounts/MyAccount";
 import { Users } from "./accounts/Users";
@@ -24,6 +23,7 @@ import { OperationsPage } from "./operations";
 import { OverviewPage } from "./overview";
 import { FindingPage, QualityPage } from "./quality";
 import { RepositoriesPage } from "./repositories/RepositoriesPage";
+import { RepositoryAccessPage } from "./repositories/RepositoryAccessPage";
 import { ScopedAnchor, ScopeProvider, isAdmin } from "./scope";
 import { SettingsPage } from "./settings";
 import { RepositoryRequests } from "./teams/RepositoryRequests";
@@ -250,7 +250,7 @@ function Application({
                 path="/access"
                 element={
                   isAdmin(current.role) ? (
-                    <Access />
+                    <RepositoryAccessPage />
                   ) : (
                     <Navigate to="/" replace />
                   )

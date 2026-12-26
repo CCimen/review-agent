@@ -12,7 +12,7 @@ let ReviewMarkdown;
 let ReviewPage;
 let APIError;
 let Users;
-let Access;
+let RepositoryAccessPage;
 let SettingsPage;
 let QualityPage;
 let HermesHealth;
@@ -53,7 +53,9 @@ before(async () => {
   ({ ReviewPage } = await server.ssrLoadModule("/src/history.tsx"));
   ({ APIError } = await server.ssrLoadModule("/src/api.ts"));
   ({ Users } = await server.ssrLoadModule("/src/accounts/Users.tsx"));
-  ({ Access } = await server.ssrLoadModule("/src/access.tsx"));
+  ({ RepositoryAccessPage } = await server.ssrLoadModule(
+    "/src/repositories/RepositoryAccessPage.tsx",
+  ));
   ({ SettingsPage } = await server.ssrLoadModule("/src/settings.tsx"));
   ({ QualityPage } = await server.ssrLoadModule("/src/quality.tsx"));
   ({ HermesHealth } = await server.ssrLoadModule("/src/deployment.tsx"));
@@ -560,7 +562,7 @@ test("access distinguishes GitHub scope from review activation and preserves dis
       },
     ],
   ];
-  const html = renderConsolePage(createElement(Access), cache);
+  const html = renderConsolePage(createElement(RepositoryAccessPage), cache);
   assert.match(html, /Refresh access/);
   assert.doesNotMatch(html, /Sync repositories|Next installations|Next repositories/);
   assert.match(html, /without assigning a team/);
@@ -570,7 +572,7 @@ test("access distinguishes GitHub scope from review activation and preserves dis
   const trigger = (markup) => elements(markup, "button").find((item) => textContent(item).includes("Add repository")) ?? "";
   assert.match(trigger(html), /aria-expanded="false"/);
   // The Repositories page's Add repository action opens the form directly.
-  assert.match(trigger(renderConsolePage(createElement(Access), cache, "/access?add=1")), /aria-expanded="true"/);
+  assert.match(trigger(renderConsolePage(createElement(RepositoryAccessPage), cache, "/access?add=1")), /aria-expanded="true"/);
   assert.match(html, /Last recorded GitHub access/);
   assert.match(html, /All repositories/);
   assert.match(html, /Only explicitly enabled repositories/);

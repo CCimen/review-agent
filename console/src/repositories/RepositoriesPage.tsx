@@ -7,7 +7,6 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useQuery } from "@tanstack/react-query";
 import { type InputHTMLAttributes, useEffect } from "react";
-import { RepositoryTabs } from "../access";
 import { type RepositoryPage, read } from "../api";
 import { RepositoryDocumentationSection } from "../documentation/RepositoryDocumentation";
 import { RepositoryReviewRequestersSection } from "../reviewRequesters";
@@ -25,6 +24,7 @@ import {
   useLiveSearch,
 } from "../ui";
 import { useTableLayout } from "../useTableLayout";
+import { RepositoryTabs } from "./RepositoryTabs";
 import { useRepositoryRequests } from "./useRepositoryRequests";
 
 export function RepositoriesPage() {

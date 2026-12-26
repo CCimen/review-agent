@@ -574,21 +574,39 @@ def pr_files(args: dict[str, Any], **context: Any) -> str:
 
 def _pr_diff_terminal_handoff(
     *,
-    repository: str,
-    number: int,
+    key: DiffSnapshotKey,
     path: str,
-    path_state: Literal[
-        "not_in_changed_files", "not_in_changed_index", "diff_unavailable"
-    ],
+    path_present: bool,
     index_state: changed_files.IndexState,
-    unavailable_paths: list[str],
-    next_action: str,
+    unavailable_paths: tuple[str, ...],
 ) -> str:
     """Return a non-retryable diff outcome without poisoning the tool loop."""
+    if path_present:
+        path_state = "diff_unavailable"
+        next_action = (
+            "GitHub did not provide a text patch for this large or binary path. "
+            "Read bounded source context with review_agent_pr_file, then continue the "
+            "review with coverage marked incomplete. Do not retry review_agent_pr_diff "
+            "for this path."
+        )
+    elif index_state == "complete":
+        path_state = "not_in_changed_files"
+        next_action = (
+            "This path has no PR diff. If it is needed as unchanged context, "
+            "read it with review_agent_pr_file. Do not retry review_agent_pr_diff for this path."
+        )
+    else:
+        path_state = "not_in_changed_index"
+        next_action = (
+            "The changed-file index is incomplete, so this path's diff availability "
+            "cannot be determined. Read bounded source context with review_agent_pr_file and "
+            "continue with coverage marked incomplete. Do not retry review_agent_pr_diff for "
+            "this path."
+        )
     return page_output(
         {
-            "repository": repository,
-            "pr_number": number,
+            "repository": key.repository,
+            "pr_number": key.pr_number,
             "path": path,
             "path_state": path_state,
             "changed_file_index_state": index_state,
@@ -850,9 +868,7 @@ def _batch_response(
 
 def _pr_diff_batch(
     *,
-    repository: str,
-    number: int,
-    run_id: int,
+    key: DiffSnapshotKey,
     paths: tuple[str, ...],
     max_chars: int,
     snapshot: DiffSnapshot,
@@ -866,8 +882,8 @@ def _pr_diff_batch(
     # diff text is known before packing; the rest of the budget carries diffs.
     envelope = _BATCH_GUIDANCE_RESERVE + len(
         _batch_response(
-            repository,
-            number,
+            key.repository,
+            key.pr_number,
             diff_source,
             domain_diff.AssembledBatch("", [], [], list(paths), []),
         )
@@ -884,7 +900,7 @@ def _pr_diff_batch(
         max_cost=budget - envelope,
         cost=lambda text: len(output_json(text)),
     )
-    response = _batch_response(repository, number, diff_source, batch)
+    response = _batch_response(key.repository, key.pr_number, diff_source, batch)
     # Record only evidence the reviewer actually receives: a response over the
     # budget is rejected before any path is marked as exposed.
     if len(response) > budget:
@@ -893,7 +909,7 @@ def _pr_diff_batch(
         )
     review_runs.record_live_diff_result(
         postgres_runtime(),
-        run_subject(repository=repository, pr_number=number, run_id=run_id),
+        run_subject(repository=key.repository, pr_number=key.pr_number, run_id=key.run_id),
         review_runs.DiffExposure(
             exposed_paths=tuple(batch.exposed_paths),
             unavailable_paths=tuple(batch.unavailable_paths),
@@ -945,35 +961,36 @@ def _encode_diff_page(
             )
 
 
-def _pr_diff_from_patches(
+def _pr_diff_page(
     *,
     source: GatewaySourceSession,
     pull: JsonObject,
-    repository: str,
-    number: int,
-    run_id: int,
+    snapshot: DiffSnapshot,
     path: str,
     max_chars: int,
     start_char: int,
     key: DiffSnapshotKey,
     part: int = 0,
 ) -> str:
-    """Render the diff from per-file patches when GitHub refuses the whole-PR diff."""
-    snapshot = _patch_snapshot(source, key, pull, part=part, paths=(path,) if path else ())
-    assert snapshot.diff is not None
+    """Resolve one page before recording the evidence actually returned."""
+    diff_source: Literal["rendered", "per_file_patch"] = "rendered"
     diff = snapshot.diff
-    if blob_sha := snapshot.added_blobs.get(path):
-        diff = _added_diff(source, key, path, blob_sha)
     assembled = diff.assemble(
-        only_path=path or None,
-        max_chars=max_chars,
-        start_char=start_char,
-    )
-    subject = run_subject(
-        repository=repository,
-        pr_number=number,
-        run_id=run_id,
-    )
+        only_path=path or None, max_chars=max_chars, start_char=start_char,
+    ) if diff is not None else None
+    if assembled is None or (path and not assembled.path_present):
+        # GitHub can omit a changed path even from a successful whole-PR diff.
+        diff_source = "per_file_patch"
+        snapshot = _patch_snapshot(source, key, pull, part=part, paths=(path,) if path else ())
+        diff = snapshot.diff
+        assert diff is not None
+        if blob_sha := snapshot.added_blobs.get(path):
+            diff = _added_diff(source, key, path, blob_sha)
+        assembled = diff.assemble(
+            only_path=path or None, max_chars=max_chars, start_char=start_char,
+        )
+    subject = run_subject(repository=key.repository, pr_number=key.pr_number, run_id=key.run_id)
+    response = None
     if path and not assembled.path_present:
         registered = review_runs.lookup_live_run_file(
             postgres_runtime(), subject, path=path
@@ -984,77 +1001,31 @@ def _pr_diff_from_patches(
             and registered.item.is_changed_path
             and registered.item.diff_state is not DiffState.COMPLETE
         )
-        review_runs.record_live_diff_result(
-            postgres_runtime(),
-            subject,
-            review_runs.DiffExposure(
-                unavailable_paths=(path,) if mark_unavailable else (),
-                unavailable_reason=(
-                    "the registered path was absent from GitHub's changed-file patches"
-                ),
-            ),
-            part=part,
+        exposure = review_runs.DiffExposure(
+            unavailable_paths=(path,) if mark_unavailable else (),
+            unavailable_reason="the registered path was absent from GitHub's changed-file patches",
         )
-        if snapshot.index_state == "complete":
-            path_state: Literal[
-                "not_in_changed_files", "not_in_changed_index"
-            ] = "not_in_changed_files"
-            next_action = (
-                "This path has no PR diff. If it is needed as unchanged context, "
-                "read it with review_agent_pr_file. Do not retry review_agent_pr_diff for this path."
+    else:
+        if not path or not assembled.unavailable_paths:
+            assert diff is not None
+            assembled, response = _encode_diff_page(
+                diff, assembled, key=key, path=path, start_char=start_char,
+                diff_source=diff_source, pending=not path and bool(snapshot.added_blobs),
             )
-        else:
-            path_state = "not_in_changed_index"
-            next_action = (
-                "The changed-file index is incomplete, so this path's diff availability "
-                "cannot be determined. Read bounded source context with review_agent_pr_file and "
-                "continue with coverage marked incomplete. Do not retry review_agent_pr_diff for "
-                "this path."
-            )
-        return _pr_diff_terminal_handoff(
-            repository=repository,
-            number=number,
-            path=path,
-            path_state=path_state,
-            index_state=snapshot.index_state,
-            unavailable_paths=[path] if mark_unavailable else [],
-            next_action=next_action,
-        )
-    response = None
-    if not (path and assembled.unavailable_paths):
-        assembled, response = _encode_diff_page(
-            diff, assembled, key=key, path=path, start_char=start_char,
-            diff_source="per_file_patch", pending=not path and bool(snapshot.added_blobs),
-        )
-    # Fully returned files are complete exposure; only a file actually cut at the
-    # character budget contributes a partial range. Omitted files stay unseen so the
-    # reviewer can fetch them by path and complete coverage honestly.
-    review_runs.record_live_diff_result(
-        postgres_runtime(),
-        subject,
-        review_runs.DiffExposure(
+        # Record the final page after encoding: omitted files stay unseen,
+        # and only a file actually cut at the budget contributes a partial range.
+        exposure = review_runs.DiffExposure(
             exposed_paths=tuple(assembled.exposed_paths),
             unavailable_paths=tuple(assembled.unavailable_paths),
             page=assembled.page,
-        ),
-        part=part,
-    )
-    if response is None:
-        return _pr_diff_terminal_handoff(
-            repository=repository,
-            number=number,
-            path=path,
-            path_state="diff_unavailable",
-            index_state=snapshot.index_state,
-            unavailable_paths=assembled.unavailable_paths,
-            next_action=(
-                "GitHub did not provide a text patch for this large or binary path. "
-                "Read bounded source context with review_agent_pr_file, then continue the "
-                "review with coverage marked incomplete. Do not retry review_agent_pr_diff "
-                "for this path."
-            ),
         )
-    return response
+    review_runs.record_live_diff_result(postgres_runtime(), subject, exposure, part=part)
+    if response is not None:
+        return response
+    return _pr_diff_terminal_handoff(
+        key=key, path=path, path_present=assembled.path_present,
+        index_state=snapshot.index_state, unavailable_paths=exposure.unavailable_paths,
+    )
 
 
 @worker_lease_fence()
@@ -1124,49 +1095,16 @@ def pr_diff(args: dict[str, Any], **context: Any) -> str:
         if paths:
             rendered = snapshot.diff is not None
             return _pr_diff_batch(
-                repository=repository, number=number, run_id=run_id,
+                key=key,
                 paths=paths, max_chars=max_chars,
                 snapshot=snapshot if rendered else _patch_snapshot(source, key, pull, part=part, paths=paths),
                 diff_source="rendered" if rendered else "per_file_patch",
                 part=part,
             )
-        assembled = snapshot.diff.assemble(
-            only_path=path or None, max_chars=max_chars, start_char=start_char,
-        ) if snapshot.diff is not None else None
-        if assembled is None or (path and not assembled.path_present):
-            # GitHub may omit an otherwise registered changed path from the
-            # whole-PR rendering. Resolve that ambiguity through its per-file
-            # patch before declaring the diff unavailable.
-            return _pr_diff_from_patches(
-                source=source,
-                pull=pull,
-                repository=repository,
-                number=number,
-                run_id=run_id,
-                path=path,
-                max_chars=max_chars,
-                start_char=start_char,
-                key=key,
-                part=part,
-            )
-        assert snapshot.diff is not None
-        assembled, response = _encode_diff_page(
-            snapshot.diff, assembled, key=key, path=path, start_char=start_char, diff_source="rendered",
+        return _pr_diff_page(
+            source=source, key=key, pull=pull, snapshot=snapshot, part=part,
+            path=path, max_chars=max_chars, start_char=start_char,
         )
-        review_runs.record_live_diff_result(
-            postgres_runtime(),
-            run_subject(
-                repository=repository,
-                pr_number=number,
-                run_id=run_id,
-            ),
-            review_runs.DiffExposure(
-                exposed_paths=tuple(assembled.exposed_paths),
-                page=assembled.page,
-            ),
-            part=part,
-        )
-        return response
     except ReviewRunTerminal as terminal:
         return output_json(run_terminal_payload(terminal.run_id, terminal.failure_code))
     except (

@@ -1,15 +1,36 @@
 const assert = require("node:assert/strict");
-const { asOwner } = require("./admin.browser.cjs");
+const { asOwner, controlDeadlines } = require("./admin.browser.cjs");
 
 const member = { user_id: "peer", email: "peer@example.test", role: "viewer", active: true };
+const members = "/api/teams/1/members";
+const selector = "**/api/teams?limit=100";
+
+async function openMembers(page, touch, role) {
+  const ui = await asOwner(page, touch);
+  ui.owner.role = role;
+  ui.data[members] = { items: [member], next_offset: null };
+  await page.goto("/teams/1?team_id=1&tab=members");
+  await ui.btn("Viewer").waitFor();
+  return ui;
+}
+
+async function denyAndReturnToDirectory({ page, click, data, afterRender }, access) {
+  data["/api/teams"] = { items: [], total: 0 };
+  const refresh = page.waitForResponse(selector, { timeout: 4000 });
+  access.resolve();
+  await page.getByText("Team access is unavailable", { exact: true }).waitFor();
+  assert.equal(await page.title(), "Review Agent · Team access is unavailable");
+  await click(page.getByRole("link", { name: "Choose an available team" }));
+  await (await refresh).finished();
+  await page.getByText("No teams yet", { exact: true }).waitFor();
+  await afterRender();
+  assert.equal(new URL(page.url()).searchParams.has("team_id"), false);
+}
 
 // An access denial must take effect before the next periodic refresh.
 exports.revocation = async function verifyMembershipRevocation({ page, touch }) {
-  const { btn, click, data, owner, selectLast, team } = await asOwner(page, touch);
-  owner.role = "member";
-  data["/api/teams/1/members"] = { items: [member], next_offset: null };
-  await page.goto("/teams/1?team_id=1&tab=members");
-  await btn("Viewer").waitFor();
+  const ui = await openMembers(page, touch, "member");
+  const { btn, click, selectLast } = ui;
   if (touch) {
     await click(btn("Remove member"));
   } else {
@@ -19,7 +40,7 @@ exports.revocation = async function verifyMembershipRevocation({ page, touch }) 
   const access = Promise.withResolvers();
   await page.route("**/api/teams/1", route => access.promise.then(() =>
     route.fulfill({ status: 404, json: {} })));
-  const target = touch ? "/api/teams/1/members/peer/remove" : "/api/teams/1/members";
+  const target = touch ? members + "/peer/remove" : members;
   await page.route(url => url.pathname === target, route =>
     route.request().method() === (touch ? "POST" : "PUT")
       ? route.fulfill({ status: 404, json: {} })
@@ -28,56 +49,112 @@ exports.revocation = async function verifyMembershipRevocation({ page, touch }) 
   await page.getByText("Checking team access…").waitFor();
   assert.equal(await btn("Remove member").count(), 0);
   assert(!(await page.locator("body").innerText()).includes(member.email));
-  data["/api/teams"] = { items: [], total: 0 };
-  access.resolve();
-  await page.getByText("Team access is unavailable", { exact: true }).waitFor();
-  assert(!(await page.title()).includes(team.name));
-  await returnToDirectory(page, click);
+  await denyAndReturnToDirectory(ui, access);
 };
 
-async function returnToDirectory(page, click) {
-  await click(page.getByRole("link", { name: "Choose an available team" }));
-  await page.getByRole("heading", { name: "Teams", exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.has("team_id"), false);
+// A viewer can still read the list. That response alone cannot authorize editing.
+exports.demotion = async function verifyDemotion({ page, touch }) {
+  const { btn, click, owner, selectLast, team } = await openMembers(page, touch, "member");
+  await click(btn("Viewer"));
+  await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
+  const access = Promise.withResolvers();
+  await page.route(/\/api\/(me|teams\/1)$/, route => access.promise.then(() => route.fallback()));
+  await page.route(members, route => route.fulfill({ status: 403, json: {} }));
+  const list = page.waitForResponse("**/api/teams/1/members?*");
+  await click(btn("Save membership"));
+  const refreshed = await list;
+  assert.equal(refreshed.status(), 200);
+  await refreshed.finished();
+  const checking = page.getByText("Checking team access…");
+  await checking.waitFor();
+  await click(btn("Repositories"));
+  await checking.waitFor({ state: "detached" });
+  await click(btn("Members"));
+  await checking.or(btn("Add or change a member")).waitFor();
+  const controls = btn("Remove member").or(btn("Add or change a member")).or(btn("Viewer"));
+  assert.equal(await controls.count(), 0);
+  assert(await checking.isVisible());
+
+  team.role = "viewer";
+  owner.access_revision++;
+  access.resolve();
+  await page.getByText(member.email).waitFor();
+  assert.equal(await controls.count(), 0);
+};
+
+// Let the selector load before the requested history scope is denied.
+async function openHistory({ page, owner }, teamId) {
+  owner.role = "member";
+  const denial = Promise.withResolvers();
+  await page.route("**/api/teams/" + teamId, route => denial.promise.then(() =>
+    route.fulfill({ status: 404, json: {} })));
+  const initial = page.waitForResponse(selector);
+  await page.goto("/history?team_id=" + teamId);
+  await (await initial).finished();
+  return denial;
 }
 
-// Outside a team detail page the selection comes from the query string.
 exports.deniedHistory = async function verifyDeniedHistory({ page, touch }) {
-  const { click, data, owner } = await asOwner(page, touch);
-  owner.role = "member";
-  const loaded = Promise.withResolvers();
-  await page.route("**/api/teams/1", route => loaded.promise.then(() =>
-    route.fulfill({ status: 404, json: {} })));
-  const selector = page.waitForResponse("**/api/teams?limit=100");
-  await page.goto("/history?team_id=1");
-  await selector;
-  data["/api/teams"] = { items: [], total: 0 };
-  loaded.resolve();
-  await returnToDirectory(page, click);
+  const ui = await asOwner(page, touch);
+  const denial = await openHistory(ui, 1);
+  await denyAndReturnToDirectory(ui, denial);
 };
 
-// A rejected removal can mean the target disappeared while the actor still has access.
+exports.stalledSelector = async function verifySelectorRetry({ page, touch }) {
+  const ui = await asOwner(page, touch);
+  const { btn, click, data, team } = ui;
+  const counts = { requests: 0, published_reviews: 0, reviewed_prs: 0, failed_requests: 0,
+    median_publication_seconds: null, p95_publication_seconds: null, total_tokens: null };
+  data["/api/overview"] = { window_start: "2026-09-01T00:00:00Z", window_end: "2026-09-02T00:00:00Z",
+    window: counts, lifetime: counts, daily_publications: [], recent_failure_reasons: [] };
+  await controlDeadlines(page);
+  const denial = await openHistory(ui, 999);
+  await page.route(selector, () => {}, { times: 1 });
+  const stalled = page.waitForRequest(selector);
+  denial.resolve();
+  await stalled;
+  // Later team reads have their own deadline. Keep the selector's timer.
+  const expire = await page.evaluateHandle(() => window.expire[15_000]);
+  await click(page.getByRole("link", { name: "Choose an available team" }));
+  await click(page.getByRole("link", { name: team.name, exact: true }));
+  await click(page.getByRole("link", { name: "Statistics", exact: true }));
+  await page.waitForURL("/overview?team_id=1");
+  await expire.evaluate(abort => abort());
+  await btn("Retry").waitFor({ timeout: 4000 });
+  await click(btn("Retry"));
+  await page.getByRole("heading", { name: "Statistics", exact: true }).waitFor();
+  await page.getByText("Why requests failed", { exact: true }).waitFor();
+};
+
+// A missing account rejects the PUT without revoking access or discarding edits.
 exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
-  const { btn, click, data, selectLast } = await asOwner(page, touch);
-  const members = "/api/teams/1/members";
-  data[members] = { items: [member], next_offset: null };
-  await page.goto("/teams/1?team_id=1&tab=members");
+  const { btn, click, data, selectLast } = await openMembers(page, touch, "owner");
   await click(btn("Edit details"));
   const description = page.getByRole("textbox", { name: "Description", exact: true });
   await description.fill("Unsaved team description");
-  await click(btn("Viewer"));
-  await click(btn("Remove member"));
+  await click(btn("Add or change a member"));
+  const email = page.getByRole("textbox", { name: /^Account email/ });
+  const role = page.getByRole("combobox", { name: /^Team role/ });
+  const unknown = "unknown@example.test";
+  const detail = "This resource is unavailable in your current scope";
+  await email.fill(unknown);
+  await selectLast(role, /^Maintainer/);
 
-  let writes = 0;
+  // A concurrent departure makes a stale list visible if the refresh is skipped.
+  data[members].items = [];
+  const writes = [];
   let offline = touch;
-  await page.route(members + "/peer/remove", route => {
-    writes++;
-    data[members].items = [];
-    return route.fulfill({ status: 404, json: {} });
+  await page.route(url => url.pathname === members, route => {
+    const request = route.request();
+    if (request.method() !== "PUT") return offline ? route.abort() : route.fallback();
+    const update = request.postDataJSON();
+    writes.push([update.email, update.role]);
+    if (update.email === unknown) return route.fulfill({ status: 404, json: { detail } });
+    const saved = { ...member, role: update.role };
+    data[members].items = [saved];
+    return route.fulfill({ json: saved });
   });
-  await page.route(url => url.pathname === members, route =>
-    offline ? route.abort() : route.fallback());
-  await click(btn("Remove member").last());
+  await click(btn("Save membership"));
   if (touch) {
     await btn("Retry access check").waitFor({ timeout: 4000 });
     assert.equal(await btn("Remove member").count(), 0);
@@ -85,13 +162,15 @@ exports.missingTarget = async function verifyMissingTarget({ page, touch }) {
     await click(btn("Retry access check"));
   }
   await page.getByText("No members yet", { exact: true }).waitFor({ timeout: 4000 });
-  assert.equal(await btn("Remove member").count(), 0);
-  assert.equal(await page.getByRole("textbox", { name: /^Account email/ }).inputValue(), "");
+  await page.getByRole("alert").filter({ hasText: detail }).waitFor();
+  assert.equal(await email.inputValue(), unknown);
+  assert.match(await role.innerText(), /Maintainer/);
   assert.equal(await description.inputValue(), "Unsaved team description");
-  assert.equal(writes, 1);
-  await page.getByRole("textbox", { name: /^Account email/ }).fill(member.email);
-  await selectLast(page.getByRole("combobox", { name: /^Team role/ }), /^Maintainer/);
+  assert.equal(writes.length, 1);
+  await email.fill(member.email);
+  await selectLast(role, /^Maintainer/);
   await click(btn("Save membership"));
   await page.getByText("Membership saved.").waitFor();
+  assert.deepEqual(writes, [[unknown, "maintainer"], [member.email, "maintainer"]]);
   assert.equal(await page.getByRole("alert").count(), 0);
 };

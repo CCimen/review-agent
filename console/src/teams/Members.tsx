@@ -30,21 +30,26 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
   const [offset, setOffset] = useState(0);
   const membersKey = ["team-members", team.id, "scoped", scope.key];
   const pageKey = [...membersKey, offset];
-  const [accessCheck, setAccessCheck] = useState<"checking" | "retry" | null>(null);
   const [removalError, setRemovalError] = useState<Error | null>(null);
-  async function checkAccess() {
-    // A 404 can mean the target disappeared. Drop stale member pages, but
-    // keep the account and team mounted so unrelated drafts survive.
-    setAccessCheck("checking");
-    const keys = [["me"], scope.teamKey];
-    await Promise.all([
-      ...keys.map(queryKey => client.invalidateQueries({ queryKey, exact: true })),
-      client.resetQueries({ queryKey: membersKey }),
-    ]);
-    const verified = keys.every(key => client.getQueryState(key)?.isInvalidated === false) &&
-      client.getQueryState(pageKey)?.status === "success";
-    setAccessCheck(verified ? null : "retry");
-  }
+  // A tab switch unmounts Members. Keep the check with the account and team,
+  // outside the member pages that it resets. Only a denial or Retry starts it.
+  const accessCheck = useQuery({
+    queryKey: ["membership-access", team.id, "scoped", scope.key],
+    enabled: false,
+    retry: false,
+    networkMode: "always",
+    queryFn: async () => {
+      // A missing account also returns 404. Keep unrelated drafts mounted.
+      const keys = [["me"], scope.teamKey];
+      await Promise.all([
+        ...keys.map(queryKey => client.invalidateQueries({ queryKey, exact: true })),
+        client.resetQueries({ queryKey: membersKey }),
+      ]);
+      return keys.every(key => client.getQueryState(key)?.isInvalidated === false) &&
+        client.getQueryState(pageKey)?.status === "success";
+    },
+  });
+  const checkAccess = () => accessCheck.refetch({ cancelRefetch: false });
   const emailField = useRef<HTMLInputElement>(null);
   type Member = TeamMemberPage["items"][number];
   const [draft, setDraft] = useState<{
@@ -177,8 +182,8 @@ export function Members({ team, maintain }: { team: Team; maintain: boolean }) {
       await refresh();
     },
   });
-  if (accessCheck === "checking") return <Text role="status">Checking team access…</Text>;
-  if (accessCheck === "retry") {
+  if (accessCheck.isFetching) return <Text role="status">Checking team access…</Text>;
+  if (accessCheck.isError || accessCheck.data === false) {
     return (
       <Banner
         status="error"

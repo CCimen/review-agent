@@ -143,7 +143,9 @@ export function ScopeProvider({
   const identity = `${account}:${current.access_revision}`;
   const teams = useQuery({
     queryKey: teamSelectorKey(identity),
-    queryFn: ({ signal }) => read<TeamPage>("/api/teams?limit=100", signal),
+    queryFn: ({ signal }) =>
+      read<TeamPage>("/api/teams?limit=100", AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
+    retry: false,
   });
   const onlyTeam =
     current.role === "member" && teams.data?.total === 1

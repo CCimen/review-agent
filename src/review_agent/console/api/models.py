@@ -16,12 +16,11 @@ from ..model_connections import (
 )
 from .teams import ChangeReason
 from ...hermes.control import ProviderModel
-from ...domain.model_connections import ModelProvider
+from ...domain.model_connections import REASONING_EFFORTS, ModelChoice, ModelProvider
 from ...hermes.quota import AccountQuota
 from ...postgres import model_connections as models
 from ...postgres.runtime import PostgreSQLRuntime
 from ...postgres.team_access import AccessRequest, authorized_transaction
-from ...review.contract import REASONING_EFFORTS
 
 
 ConnectionId = Annotated[int, Path(ge=1, le=9223372036854775807)]
@@ -38,8 +37,8 @@ class ModelChoiceInput(BaseModel):
         self.domain()
         return self
 
-    def domain(self) -> models.ModelChoice:
-        return models.ModelChoice(
+    def domain(self) -> ModelChoice:
+        return ModelChoice(
             self.provider, self.model, tuple(self.reasoning_efforts)
         )
 

@@ -9,14 +9,22 @@ from typing import Annotated, Literal, cast
 
 from pydantic import Field
 
-from .domain.model_connections import MODEL_PROVIDER_IDS
-from .review.contract import REASONING_EFFORTS, ReasoningEffort
+from .domain.model_connections import (
+    MODEL_PROVIDER_IDS,
+    REASONING_EFFORTS,
+    ModelProvider,
+    ModelProviderId,
+    ReasoningEffort,
+)
 from .settings import (
     DEFAULT_PUBLISH_MAX_BYTES,
     MAX_PUBLISH_MAX_BYTES,
     MIN_PUBLISH_MAX_BYTES,
     ReviewAgentSettings,
 )
+
+_DEFAULT_PROVIDER: ModelProviderId = ModelProvider.CODEX.value
+_DEFAULT_EFFORT: ReasoningEffort = "xhigh"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +61,8 @@ class DeploymentSettings:
     documentation_review_enabled: bool = False
     code_graph_enabled: bool = False
     code_graph_embeddings: Literal["none", "openai"] = "none"
-    model_provider: Literal["openai-codex", "anthropic"] = "openai-codex"
-    reasoning_effort: ReasoningEffort = "xhigh"
+    model_provider: ModelProviderId = _DEFAULT_PROVIDER
+    reasoning_effort: ReasoningEffort = _DEFAULT_EFFORT
 
     def __post_init__(self) -> None:
         if (
@@ -163,8 +171,8 @@ class DeploymentSettings:
     ) -> DeploymentSettings:
         env = os.environ if environment is None else environment
         core = ReviewAgentSettings(env)
-        provider = env.get("REVIEW_AGENT_MODEL_PROVIDER", "openai-codex")
-        effort = env.get("REVIEW_AGENT_REASONING_EFFORT", "xhigh")
+        provider = env.get("REVIEW_AGENT_MODEL_PROVIDER", _DEFAULT_PROVIDER)
+        effort = env.get("REVIEW_AGENT_REASONING_EFFORT", _DEFAULT_EFFORT)
         embeddings = env.get("REVIEW_AGENT_CODE_GRAPH_EMBEDDINGS", "none")
         if (
             provider not in MODEL_PROVIDER_IDS
@@ -234,7 +242,7 @@ class DeploymentSettings:
             ).lower()
             == "true",
             code_graph_embeddings=cast(Literal["none", "openai"], embeddings),
-            model_provider=cast(Literal["openai-codex", "anthropic"], provider),
+            model_provider=provider,
             model=env.get("REVIEW_AGENT_MODEL", "").strip(),
             reasoning_effort=cast(ReasoningEffort, effort),
         )

@@ -16,8 +16,8 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import TupleRow, class_row
 
 from ..domain import failure_codes
+from ..domain.model_connections import SHARED_CONNECTION_ID
 from ..domain.model_execution import QUOTA_RECHECK_SECONDS, QuotaCheck
-from ..review.contract import SHARED_CONNECTION_ID
 from ..domain.review import PullRequestId, ReviewRunId, ReviewStatus
 from . import registry
 

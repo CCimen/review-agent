@@ -16,7 +16,11 @@ import psycopg
 from . import window as hermes_window
 from ..review import contract as review_contract, diff_cache, tool_runtime as review_tool_runtime
 from .control import MANAGED_REVIEW_PATH
-from ..domain.model_connections import AccountAvailability, ModelProvider
+from ..domain.model_connections import (
+    REASONING_EFFORTS,
+    AccountAvailability,
+    ModelProvider,
+)
 from .accounts import read_accounts
 from .quota import ObservedQuota, QuotaCache, execution_quota
 from ..postgres import jobs
@@ -140,7 +144,7 @@ def wire_api(native: object, _adapter: object) -> None:
         effort = reason_values.get("effort")
         if (
             not isinstance(effort, str)
-            or effort not in review_contract.REASONING_EFFORTS
+            or effort not in REASONING_EFFORTS
             or reason_values != {"enabled": effort != "none", "effort": effort}
             or type(reason_values.get("enabled")) is not bool
         ):

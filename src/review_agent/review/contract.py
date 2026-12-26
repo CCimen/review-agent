@@ -11,9 +11,13 @@ import os
 from pathlib import Path
 import re
 from types import MappingProxyType
-from typing import Literal, Protocol, cast, get_args
+from typing import Protocol, cast
 
-from ..domain.model_connections import MODEL_PROVIDER_IDS
+from ..domain.model_connections import (
+    MODEL_PROVIDER_IDS,
+    REASONING_EFFORTS,
+    SHARED_CONNECTION_ID,
+)
 from ..domain.review import JsonValue
 
 
@@ -24,8 +28,6 @@ SCHEMA_VERSION = 2
 # Hermes loads the plugin from there; the import name review_agent is separate.
 PLUGIN_DIRECTORY = "plugins/review_agent_tools"
 _IMAGE_BOOTSTRAP = Path("/opt/review-agent-bootstrap")
-# Migration 024 reserves this identity for retained and unassigned shared work.
-SHARED_CONNECTION_ID = 1
 _PINNED_IMAGE_RE = re.compile(r"^\S+@sha256:[0-9a-f]{64}$")
 _PROFILE_KEY_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -36,11 +38,6 @@ _DEPLOYMENT_ENVIRONMENT_NAMES = (
     "REVIEW_AGENT_MODEL_PROVIDER",
     "REVIEW_AGENT_REASONING_EFFORT",
 )
-# Hermes configuration reference, validated again by the installed runtime.
-ReasoningEffort = Literal[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
-]
-REASONING_EFFORTS: frozenset[str] = frozenset(get_args(ReasoningEffort))
 
 
 class ReviewContractError(ValueError):

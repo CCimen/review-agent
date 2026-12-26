@@ -18,8 +18,10 @@ for (const [name, verify, options] of [
   ["pause preview and conflict recovery", require("./pause-connection.browser.cjs")],
   ["repository requests", require("./access.browser.cjs").requests],
   ["installation and repository access", require("./access.browser.cjs").activation],
+  ["review settings and history", require("./model-editors.browser.cjs").settings],
+  ["connection configuration", require("./model-editors.browser.cjs").connection],
   ["finding decisions", require("./findings.browser.cjs")],
-  ["review settings, connection and team policy", require("./model-policy.browser.cjs")],
+  ["team membership, policy drafts and access", require("./model-policy.browser.cjs")],
   ["team directory and navigation", require("./team-directory.browser.cjs")],
   ["repository ownership", require("./ownership.browser.cjs")],
 ]) {

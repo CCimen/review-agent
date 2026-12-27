@@ -558,6 +558,19 @@ kubectl exec deployment/hermes-review -- review-agent-admin doctor
 
 ### Upgrade notes
 
+#### Upgrading to 0.6.0
+
+From 0.5.2, PostgreSQL stays at schema 42 and Hermes stays at v1.1.1.
+Use the [0.6.0 release](https://github.com/CCimen/review-agent/releases/tag/v0.6.0)
+source and both manifest digests after **Publish container image** succeeds.
+Keep the existing PostgreSQL image and volumes. Follow the
+[Compose](#upgrade-with-compose) or [Dokploy](#upgrade-with-dokploy) steps
+above, including profile installation and database initialization.
+Update separate workers and model connections to the same revision.
+
+For installations older than 0.5.2, check the migration and rollback
+requirements below before applying the 0.6.0 source and images.
+
 #### Upgrading to 0.5.2
 
 **Breaking upgrade from 0.4.14.** Schedule downtime. After migration 040,

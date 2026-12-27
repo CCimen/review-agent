@@ -803,6 +803,19 @@ class DiffCacheBoundsTests(unittest.TestCase):
         self.assertEqual(diff.assemble(only_path=first, max_chars=len(text)).text, block(first))
         self.assertFalse(diff.assemble(only_path=prefix + "\udcc3\udca9", max_chars=len(text)).path_present)
 
+    def test_large_git_diff_that_only_fits_compressed_is_not_loaded_again(self) -> None:
+        key = tools.DiffSnapshotKey("example/project", 1, 91, None, None, "a" * 40, "b" * 40, 1)
+        text = "diff --git a/a b/a\n@@ -0,0 +1 @@\n+" + "x" * 16_000
+        value = tools.DiffSnapshot(tools.domain_diff.prepare_rendered_diff(text))
+        cache = diff_cache.ReviewDiffCache(max_bytes=8_000, max_entries=1)
+        with patch("zlib.compress", side_effect=MemoryError):
+            self.assertIs(cache.shared_patches(key, lambda _: value, self.fail, timeout=1), value)
+        self.assertIsNone(cache.get(key, "patches"))
+        cache.shared_patches(key, lambda _: value, self.fail, timeout=1)
+        cached = cache.shared_patches(key, self.fail, self.fail, timeout=1)
+        assert isinstance(cached, tools.DiffSnapshot) and cached.diff is not None
+        self.assertEqual(cached.diff.assemble(only_path="a", max_chars=len(text)).text, text)
+
     def test_competing_large_diffs_keep_separate_text_and_page_evidence(self) -> None:
         first = tools.DiffSnapshotKey("example/project", 1, 91, 7, 3, "a" * 40, "b" * 40, 800)
         second = replace(first, run_id=92, head_sha="c" * 40)

@@ -16,9 +16,8 @@ import zlib
 
 MAX_FILES = 20_000
 MAX_COMPRESSED = 6 * 1024**2
-MAX_DIFF = 24 * 1024**2
 _MAX_INVENTORY = 6 * 1024**2
-MAX_SNAPSHOT = MAX_DIFF + _MAX_INVENTORY
+MAX_SNAPSHOT = 30 * 1024**2
 _MAX_PACKS = 24 * 1024**2
 _MAX_BLOBS = 40 * 1024**2
 DOWNLOAD_SECONDS = 36
@@ -98,29 +97,19 @@ def _git(*args: str, data: bytes = b"", auth: str | None = None, limit: int = 0)
         return output.read()
 
 
-def snapshot_limit(prefix: bytes) -> int:
-    """Only Git's raw and numstat records can use the extra inventory space."""
-    boundary = prefix.find(b"\0\0", 0, _MAX_INVENTORY)
-    # A longer inventory still counts against the total, including when
-    # the separator crosses the end of the buffered prefix.
-    return MAX_DIFF + (boundary + 2 if boundary >= 0 else _MAX_INVENTORY)
-
-
 def _compress_diff(stream: IO[bytes]) -> bytes:
-    # A buffered read fills the prefix or reaches EOF. Keep Git's global
-    # rename pass and full object IDs without spooling the patch to disk.
-    chunk = stream.read(_MAX_INVENTORY)
-    remaining = snapshot_limit(chunk)
+    # Bound the whole transport here. Only the worker reconciling Git headers
+    # with the inventory can distinguish verified metadata from hunk bytes.
+    remaining = MAX_SNAPSHOT
     compressor = zlib.compressobj(1, wbits=31)
     packed = bytearray()
-    while chunk:
+    while chunk := stream.read(min(256 * 1024, remaining + 1)):
         remaining -= len(chunk)
         if remaining < 0:
             raise SnapshotUnavailable
         packed.extend(compressor.compress(chunk))
         if len(packed) > MAX_COMPRESSED:
             raise SnapshotUnavailable
-        chunk = stream.read(min(256 * 1024, remaining + 1))
     packed.extend(compressor.flush())
     if len(packed) > MAX_COMPRESSED:
         raise SnapshotUnavailable
@@ -155,13 +144,13 @@ def _download(repository: str, comparison: str, head: str, token: bytes) -> byte
 
     def fetch(args: tuple[str, ...], data: bytes = b"") -> None:
         nonlocal used
-        resource.setrlimit(resource.RLIMIT_FSIZE, (_MAX_PACKS - used, MAX_DIFF))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (_MAX_PACKS - used, _MAX_PACKS))
         try:
             _git("-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags",
                  "--no-write-fetch-head", "--no-auto-gc", "--no-recurse-submodules",
                  *args, data=data, auth=auth)
         finally:
-            resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_DIFF, MAX_DIFF))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (_MAX_PACKS, _MAX_PACKS))
             # index-pack can hit the file limit and leave a full temporary
             # pack while its parent just reports a generic fetch failure.
             used = sum(p.stat().st_size for p in Path("objects").rglob("*") if p.is_file())
@@ -206,7 +195,7 @@ def _download(repository: str, comparison: str, head: str, token: bytes) -> byte
 
 if __name__ == "__main__":
     # Avoid preexec_fn in the threaded gateway. Limits apply before any Git I/O.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_DIFF, MAX_DIFF))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (_MAX_PACKS, _MAX_PACKS))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (144 * 1024**2, 144 * 1024**2))

@@ -8,6 +8,7 @@ from typing import NamedTuple
 from ..domain.diff import HUNK_HEADER_RE, ChangedFile
 from ..domain.review import resolve_review_path
 
+MAX_HUNK_BYTES = 24 * 1024**2
 _ZERO = "0" * 40
 _EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 _RAW = re.compile(
@@ -137,6 +138,7 @@ def parse_changes(
 
     # Git emits all raw records, then all numstat records, then the patches.
     # Reject type changes above, as one such record produces two patch blocks.
+    remaining = MAX_HUNK_BYTES
     pos = boundary + 2
     files: list[ChangedFile] = []
     for entry in entries:
@@ -161,6 +163,11 @@ def parse_changes(
             raise ValueError("Mismatched Git patch header")
         pos += len(header)
         end = raw.find(b"\ndiff --git ", pos - 1) + 1 or len(raw)
+        # Only the exact Git header verified above is exempt. Charge even
+        # opaque hunks before decoding or discarding their contents.
+        remaining -= end - pos
+        if remaining < 0:
+            raise ValueError("Git hunks exceed the review byte limit")
         body = memoryview(raw)[pos:end]
         opaque = binary and entry.before != entry.after
         try:

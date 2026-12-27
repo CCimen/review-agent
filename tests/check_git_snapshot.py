@@ -22,6 +22,10 @@ from review_agent.github.client import GitHubReadClient
 from review_agent.github.source import ReviewFileCache, ReviewFileKey
 
 
+# Paths occur in both the raw inventory and Git's ASCII-quoted headers.
+SOURCE_DIR = "src/components/navigation/screens/顧客管理画面共通部品集"
+
+
 def make_revision(git: str, remote: Path, version: str) -> str:
     with subprocess.Popen(
         [git, "-C", remote, "fast-import", "--quiet"], stdin=subprocess.PIPE
@@ -32,15 +36,17 @@ def make_revision(git: str, remote: Path, version: str) -> str:
         if version != "A":
             out.write(b"from refs/heads/main^0\n")
         random_bytes = random.Random(44)
-        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "snapshot": 16, "pack": 3001, "small": 3001}
+        counts = {"A": 20_000, "B": 20_000, "blob": 1, "aggregate": 21, "snapshot": 22, "pack": 3001, "small": 3001}
         for i in range(counts[version]):
             if version in {"blob", "aggregate", "snapshot"}:
-                # Zeroes keep the pack and binary diff small. Distinct lengths
-                # prevent Git from deduplicating the 21 blobs totalling >40 MiB.
-                size = 2_000_001 if version == "blob" else 2_000_000 - i
+                # Repeat one text blob to overflow only the raw comparison.
+                # Distinct binary blobs exercise the aggregate object limit.
+                size = 2_000_000
+                if version == "blob":
+                    size += 1
+                elif version == "aggregate":
+                    size -= i
                 out.write(f"M 100644 inline {version}/{i}.bin\ndata {size}\n".encode())
-                # Sixteen text files fit the blob budget but exceed the raw
-                # transport limit even though their contents compress well.
                 out.write(b"x" * size if version == "snapshot" else bytes(size))
                 out.write(b"\n")
                 continue
@@ -54,8 +60,7 @@ def make_revision(git: str, remote: Path, version: str) -> str:
                 continue
             # Exercise the inexact rename search up to its configured limit.
             moved = i < 2500
-            # Repeated paths push headers plus hunks past 24 MiB.
-            name = f"src/components/navigation/pages/{i:05}.txt"
+            name = f"{SOURCE_DIR}/{i:05}.txt"
             if moved and version == "B":
                 out.write(f"D {name}\n".encode())
                 name = f"new/renamed_{i:05}.txt"
@@ -286,13 +291,14 @@ def check(root: Path) -> None:
     assert set(scratch.glob("review-git-*")) == before
     raw = gzip.decompress(packed)
     headers_and_hunks = len(raw) - raw.index(b"\0\0") - 2
-    assert headers_and_hunks > git_changes.MAX_HUNK_BYTES and len(raw) <= git_snapshot.MAX_SNAPSHOT
+    assert headers_and_hunks > git_changes.MAX_HUNK_BYTES
+    assert 39 * 1024**2 < len(raw) <= git_snapshot.MAX_SNAPSHOT
     lines = 2500 + 17_500 * 25
     files = git_changes.parse_changes(raw, reported=20_000, additions=lines, deletions=lines)
     assert sum(file["status"] == "renamed" for file in files) == 2500
     assert files[0]["path"] == "new/renamed_00000.txt"
-    assert files[0]["previous_path"] == "src/components/navigation/pages/00000.txt"
-    assert files[-1]["path"] == "src/components/navigation/pages/19999.txt"
+    assert files[0]["previous_path"] == f"{SOURCE_DIR}/00000.txt"
+    assert files[-1]["path"] == f"{SOURCE_DIR}/19999.txt"
     assert files[-1]["patch"].endswith("+B abcdefghij19999 24\n")
     print(f"Git fixture: {elapsed:.2f}s, {len(packed)} compressed, {len(raw)} bytes, overflow rejected")
 

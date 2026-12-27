@@ -4322,13 +4322,14 @@ The Git process has 36 seconds. The gateway checks for at most 24 MiB of
 object storage, 40 MiB of distinct changed blobs and 2 MB per blob.
 Git detects renames across the full comparison. The gateway streams its
 output into gzip without writing the patch to disk. The entire comparison
-must fit in 30 MiB before compression and 6 MiB after compression.
+must fit in 40 MiB before compression and 6 MiB after compression.
 
 The worker also limits all diff hunks together to 24 MiB. It counts bytes
 before decoding, including context lines, hunk markers and non-UTF-8 data.
 The inventory, line counts and verified Git file headers count only toward
-the overall limits. This keeps repeated paths in headers from consuming
-the hunk budget on large renames.
+the overall limits. Even with 24 MiB of hunks, 16 MiB remain for this
+metadata. Git repeats paths and can expand non-ASCII names when quoting
+them. These byte limits are independent of the model's context window.
 
 The gateway retains up to four compressed comparisons
 within 12 MiB and up to 256 individual files within 4 MB. Both caches expire

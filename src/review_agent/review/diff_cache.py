@@ -246,22 +246,24 @@ class ReviewDiffCache:
         )
         charge = overhead + (value.diff.retained_bytes if value.diff is not None else 0)
         cache_key = (key, kind)
-        if (
-            value.diff is not None and self._max_entries > 1
-            and _MIN_COMPRESS_BYTES <= charge <= self._max_bytes
-        ):
-            # Pressure is a hint. Compress outside the lock, then enforce the
-            # actual budget below even if other writers arrived in the meantime.
+        # A verified Git fill that cannot fit on its own would otherwise
+        # reparse the entire comparison on every page, even in an empty LRU.
+        oversized_git = pending is not None and overhead < self._max_bytes < charge
+        returning_under_pressure = False
+        if self._max_entries > 1 and _MIN_COMPRESS_BYTES <= charge <= self._max_bytes:
             with self._lock:
                 existing = self._entries.get(cache_key)
                 other_bytes = self._bytes - (existing[1] if existing else 0)
-                returning = key.run_id in self._evicted
-            if returning and other_bytes + charge > self._max_bytes:
-                compact = value.diff.compressed()
-                compact_charge = overhead + compact.retained_bytes
-                if compact_charge < charge:
-                    charge = compact_charge
-                    value = replace(value, diff=compact)
+                returning_under_pressure = (
+                    key.run_id in self._evicted and other_bytes + charge > self._max_bytes
+                )
+        if value.diff is not None and (oversized_git or returning_under_pressure):
+            # Compress outside the lock. Recheck ownership and actual cost below.
+            compact = value.diff.compressed()
+            compact_charge = overhead + compact.retained_bytes
+            if compact_charge < charge:
+                charge = compact_charge
+                value = replace(value, diff=compact)
         if charge > self._max_bytes:
             logger.debug("Diff snapshot exceeds cache budget kind=%s bytes=%s", kind, charge)
             return

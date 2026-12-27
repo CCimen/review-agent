@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 if not __package__:
     # Discovery with -s tests and no -t bypasses the checkout setup in tests/__init__.py.
@@ -66,6 +66,15 @@ class GitChangesTests(unittest.TestCase):
             [(row["context_hash_source"], row["context_hash"]) for row in contexts],
             [("blob", OLD), ("blob", NEW)],
         )
+
+        # An unreadable hunk still consumes bytes before the next file.
+        opaque = raw.replace(b"-removed", b"-remove\xff")
+        size = len(b"@@ -1 +0,0 @@\n-removed\n@@ -0,0 +1 @@\n+added\n")
+        with patch("review_agent.github.git_changes.MAX_HUNK_BYTES", size):
+            files = parse_changes(opaque, reported=2, additions=1, deletions=1)
+            self.assertEqual(files[0]["patch_state"], "binary")
+        with patch("review_agent.github.git_changes.MAX_HUNK_BYTES", size - 1), self.assertRaises(ValueError):
+            parse_changes(opaque, reported=2, additions=1, deletions=1)
 
     def test_metadata_only_blocks_stay_attached_to_the_right_file(self) -> None:
         raw = (

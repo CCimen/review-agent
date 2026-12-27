@@ -182,7 +182,11 @@ class PreparedDiff:
 
     def compressed(self) -> PreparedDiff:
         """Return a cache copy without modifying any active reader's snapshot."""
-        return PreparedDiff([chunk.compressed() for chunk in self._chunks], list(self._unavailable))
+        try:
+            return PreparedDiff([chunk.compressed() for chunk in self._chunks], list(self._unavailable))
+        except (MemoryError, zlib.error):
+            # A failed cache optimization must not discard a verified read.
+            return self
 
     @property
     def retained_bytes(self) -> int:

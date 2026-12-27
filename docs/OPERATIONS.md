@@ -508,10 +508,14 @@ Graph archive downloads and these comparisons cannot overlap.
 The Git process has 36 seconds. The gateway checks for at most 24 MiB of
 object storage, 40 MiB of distinct changed blobs and 2 MB per blob.
 Git detects renames across the full comparison. The gateway streams its
-output into gzip without writing the patch to disk. The gateway and worker
-allow up to 24 MiB of patches including headers and 30 MiB in total before
-compression. Only the file inventory and line counts can use the additional
-6 MiB. The compressed comparison must still fit in 6 MiB.
+output into gzip without writing the patch to disk. The entire comparison
+must fit in 30 MiB before compression and 6 MiB after compression.
+
+The worker also limits all diff hunks together to 24 MiB. It counts bytes
+before decoding, including context lines, hunk markers and non-UTF-8 data.
+The inventory, line counts and verified Git file headers count only toward
+the overall limits. This keeps repeated paths in headers from consuming
+the hunk budget on large renames.
 
 The gateway retains up to four compressed comparisons
 within 12 MiB and up to 256 individual files within 4 MB. Both caches expire
@@ -523,7 +527,10 @@ The worker checks file and line totals, paths, rename pairs and hunks before
 registering files. Changed binary files and non-UTF-8 patches remain unavailable
 as text without hiding other changed paths. When a model session finishes, its
 private diff entries are released. Verified Git blocks can serve other parts
-of the same review. Once the publication plan is saved, the preparing process
+of the same review. When a verified Git diff is too large for the 32 MiB
+worker cache, the worker tries to compress its blocks before caching it.
+If it still cannot fit, readers can use the result but later calls may
+have to parse it again. Once the publication plan is saved, the preparing process
 drops that review's cached diffs. Other workers and interrupted sessions still
 rely on the bounded cache or process exit. Neither cache waits for a merge.
 

@@ -109,7 +109,7 @@ def _large_changes(
             raw = stream.decompress(packed, git_snapshot.MAX_SNAPSHOT + 1)
         except zlib.error as exc:
             raise GitHubGatewayRetryable("large_diff_interrupted") from exc
-        if len(raw) > git_snapshot.snapshot_limit(raw):
+        if len(raw) > git_snapshot.MAX_SNAPSHOT:
             return None
         if not stream.eof or stream.unused_data:
             raise GitHubGatewayRetryable("large_diff_interrupted")

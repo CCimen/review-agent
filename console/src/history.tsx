@@ -51,6 +51,9 @@ import { ReviewFindings } from "./reviewFindings";
 import { DocumentationReviewEvidence } from "./documentation/DocumentationReviewEvidence";
 import { ReviewUsageSummary } from "./reviewUsage";
 import {
+  diffSummary,
+  findingCountLabel,
+  incompleteCodeCoverage,
   ReviewProgress,
   ReviewResult,
   reviewStateLabel,
@@ -203,20 +206,13 @@ function SupersededRequest({ detail }: { detail: ReviewDetail }) {
   );
 }
 
-function changedFileSummary(coverage: HistoryItem["coverage"]) {
-  const reported = coverage.changed_files_reported;
-  if (reported === null || coverage.state === "unknown") return null;
-
-  const listed = coverage.changed_files_registered;
-  const diffs = coverage.changed_paths_with_complete_diff;
-  const files = `${number.format(reported)} changed file${reported === 1 ? "" : "s"}`;
-  const inventory =
-    listed < reported
-      ? `${number.format(listed)} of ${files} listed`
-      : coverage.registration_complete
-        ? `${files} listed`
-        : `${files} reported. File list unconfirmed`;
-  return `${inventory}. ${number.format(diffs)} complete diff${diffs === 1 ? "" : "s"} available.`;
+function diffGaps(coverage: HistoryItem["coverage"]) {
+  const { unseen_paths, truncated_paths, unavailable_paths } = coverage;
+  const gaps = [];
+  if (unseen_paths) gaps.push(`${number.format(unseen_paths)} not fetched`);
+  if (truncated_paths) gaps.push(`${number.format(truncated_paths)} partially fetched`);
+  if (unavailable_paths) gaps.push(`${number.format(unavailable_paths)} unavailable`);
+  return gaps.length ? `${gaps.join(" · ")}. ` : "";
 }
 
 function ReviewOutcome({ item }: { item: HistoryItem }) {
@@ -276,18 +272,13 @@ function ReviewOutcome({ item }: { item: HistoryItem }) {
           </VStack>
         </Banner>
       )}
-      {item.purpose !== "documentation" &&
-        item.coverage.state !== "complete" &&
-        item.posted_at !== null && (
-          <Banner
-            status="warning"
-            title="Some changes may not have been reviewed"
-            description={
-              changedFileSummary(item.coverage) ??
-              "Coverage has not been established. A published result may leave changes unreviewed."
-            }
-          />
-        )}
+      {item.posted_at !== null && incompleteCodeCoverage(item) && (
+        <Banner
+          status="warning"
+          title={diffSummary(item.coverage)}
+          description={`${diffGaps(item.coverage)}Check the changed files on GitHub.`}
+        />
+      )}
     </>
   );
 }
@@ -353,8 +344,9 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
   const fileProgress =
     item?.purpose === "code" &&
     item.state === "running" &&
-    (item.phase === "collecting_diff" || item.phase === "reviewing")
-      ? changedFileSummary(item.coverage)
+    (item.phase === "collecting_diff" || item.phase === "reviewing") &&
+    item.coverage.state !== "unknown"
+      ? diffSummary(item.coverage)
       : null;
   return (
     <>
@@ -410,10 +402,6 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                       />
                     )}
                   </HStack>
-                  {/* The outcome is the one thing the reader came to learn, so
-                    it leads at a weight the body text does not use, with its
-                    qualifier beside it; the facts about the request follow
-                    as a labelled row instead of a sentence of chips. */}
                   <HStack gap={2} wrap="wrap" vAlign="center">
                     <StatusDot
                       variant={reviewStateTone(item)}
@@ -425,11 +413,7 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                     </Text>
                     <Text color="secondary">
                       {item.posted_at !== null
-                        ? `${
-                            item.findings_count === null
-                              ? "Unknown"
-                              : number.format(item.findings_count)
-                          } finding${item.findings_count === 1 ? "" : "s"}`
+                        ? findingCountLabel(item)
                         : item.state === "superseded"
                           ? "Stopped before publication"
                           : item.recovered
@@ -447,6 +431,7 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                   ) : item.posted_at === null && !item.failure_code ? (
                     <ReviewProgress item={item} />
                   ) : null}
+                  <ReviewOutcome item={item} />
                   {/* Multi-column pairs hold a minimum width each, which on a
                     phone makes the column wider than the screen and takes the
                     actions beside it off the edge. Narrow screens stack the
@@ -496,7 +481,6 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                     ) : null}
                   </MetadataList>
                 </VStack>
-                <ReviewOutcome item={item} />
                 {data.documentation && (
                   <DocumentationReviewEvidence
                     result={data.documentation}
@@ -613,7 +597,7 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
                       : [item, ...data.requests]
                   ).map((request) => ({
                     value: String(request.id),
-                    label: `#${request.id} · ${reviewPurposeLabel(request.purpose)} · ${time(request.started_at)} ·  ${reviewStateLabel(request)}`,
+                    label: `#${request.id} · ${reviewStateLabel(request)} · ${reviewPurposeLabel(request.purpose)} · ${time(request.started_at)}`,
                   }))}
                   value={String(item.id)}
                   onChange={(value) => navigate(selectedURL(Number(value)))}
@@ -701,11 +685,6 @@ function ReviewReader({ runId, search }: { runId: string; search: string }) {
 
 function RunDetails({ item }: { item: HistoryItem }) {
   const isNarrow = useMediaQuery("(max-width: 768px)");
-  const {
-    changed_files_reported: reported,
-    changed_files_registered: registered,
-    changed_paths_with_complete_diff: diffs,
-  } = item.coverage;
   const elapsed = item.completed_at
     ? Math.max(
         0,
@@ -715,9 +694,6 @@ function RunDetails({ item }: { item: HistoryItem }) {
       )
     : null;
   return (
-    /* Eleven pairs written as a row each pushed every label to one edge of
-       the reader and its value to the other. The design system places a label
-       above its value and lays the pairs out in columns. */
     <MetadataList
       orientation="horizontal"
       columns={isNarrow ? "single" : "multi"}
@@ -760,15 +736,12 @@ function RunDetails({ item }: { item: HistoryItem }) {
           ? "No durable job recorded"
           : `${item.attempt_count} of ${item.max_attempts}`}
       </MetadataListItem>
-      <MetadataListItem label="Changed-file coverage">
-        {number.format(diffs)} complete {diffs === 1 ? "diff" : "diffs"} of{" "}
-        {reported === null ? "an unknown number of" : number.format(reported)}{" "}
-        {reported === 1 ? "file" : "files"}
-      </MetadataListItem>
-      <MetadataListItem label="Inventory">
-        {item.coverage.registration_complete ? "Complete" : "Incomplete"} ·{" "}
-        {number.format(registered)} {registered === 1 ? "file" : "files"} registered
-      </MetadataListItem>
+      {item.purpose === "code" &&
+        (item.posted_at === null || item.coverage.state === "complete") && (
+          <MetadataListItem label="Changed-file coverage">
+            {diffSummary(item.coverage)}
+          </MetadataListItem>
+        )}
     </MetadataList>
   );
 }

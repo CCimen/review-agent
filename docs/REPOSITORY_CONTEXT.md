@@ -77,7 +77,7 @@ docker run --rm --read-only \
   --network none \
   --entrypoint review-agent-admin \
   --mount type=bind,source="$PWD",target=/repo,readonly \
-  ghcr.io/ccimen/review-agent:v0.5.2 \
+  ghcr.io/ccimen/review-agent:v0.6.0 \
   repository-context validate /repo
 ```
 

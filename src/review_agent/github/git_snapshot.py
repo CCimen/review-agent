@@ -17,7 +17,8 @@ import zlib
 MAX_FILES = 20_000
 MAX_COMPRESSED = 6 * 1024**2
 _MAX_INVENTORY = 6 * 1024**2
-MAX_SNAPSHOT = 30 * 1024**2
+# Leave 16 MiB for inventory and quoted paths at the worker's 24 MiB hunk limit.
+MAX_SNAPSHOT = 40 * 1024**2
 _MAX_PACKS = 24 * 1024**2
 _MAX_BLOBS = 40 * 1024**2
 DOWNLOAD_SECONDS = 36

@@ -851,6 +851,9 @@ const request = {
     changed_files_reported: 237,
     changed_files_registered: 237,
     changed_paths_with_complete_diff: 213,
+    unseen_paths: 12,
+    truncated_paths: 8,
+    unavailable_paths: 4,
   },
 };
 const review = {
@@ -990,13 +993,10 @@ test("review progress distinguishes delayed delivery, expired leases and actual 
     });
     const html = await renderReader(client);
     assert.match(html, expected);
-    if (summary) {
-      const selected = elements(html, "section").find((s) => s.includes('aria-label="Review request 24"'));
-      assert.match(textContent(selected), summary);
-    } else {
-      assert.doesNotMatch(html, /complete diffs? available/);
-    }
-    assert.doesNotMatch(html, /role="progressbar"|Some changes may not have been reviewed/);
+    const result = textContent(elements(html, "section")[0]).split("Execution details")[0];
+    if (summary) assert.match(result, summary);
+    else assert.doesNotMatch(result, /complete diffs?/i);
+    assert.doesNotMatch(html, /role="progressbar"|Check the changed files on GitHub/);
     if (item.state === "stalled") assert.doesNotMatch(html, /Review in progress/);
     client.clear();
   }
@@ -1022,7 +1022,7 @@ test("superseded requests distinguish a later request of the same purpose from a
   };
   const replaced = await render(item, [docs, latest, item]);
   assert.match(replaced, /href="\/history\/26\?days=7&amp;status=published&amp;before_id=99"/);
-  assert.doesNotMatch(replaced, /history\/27|Some changes may not have been reviewed|pull request changed/);
+  assert.doesNotMatch(replaced, /history\/27|Check the changed files on GitHub|pull request changed/);
   const unfiltered = await render(item, [docs]);
   assert.match(unfiltered, /href="\/history\/24\?[^"]*purpose=code"/);
   const filtered = await render(
@@ -1062,10 +1062,11 @@ test("review destination leads with publication and coverage, preserves filters 
     /href="\/history\?days=7&amp;status=published&amp;before_id=99"/,
   );
   assert.match(html, /#issuecomment-123/);
-  assert.match(html, /Incomplete/);
-  assert.match(textContent(html), /Complete diffs for 213 of 237 changed files/);
-  assert.match(html, /Some changes may not have been reviewed/);
-  assert.match(textContent(html), /237 changed files listed\. 213 complete diffs available\./);
+  const result = textContent(elements(html, "section")[0]);
+  assert.match(result, /Published · Incomplete coverage/);
+  assert.match(result, /Complete diffs for 213 of 237 changed files/);
+  assert.match(result, /12 not fetched · 8 partially fetched · 4 unavailable/);
+  assert.match(result, /Check the changed files on GitHub.*Recorded tokens/);
   assert.match(html, /46 min 24 s/);
   assert.match(html, /Recorded tokens/);
   assert.match(html, /12,345 total/);
@@ -1102,6 +1103,44 @@ test("a request removed by retention does not continue displaying its cached pub
   assert.match(html, /Review request not found/);
   assert.doesNotMatch(html, /F1: Handle cancellation|Recorded publication/);
   client.clear();
+});
+
+test("zero findings reflect file coverage in both the published result and its history row", async () => {
+  for (const [state, expected] of [
+    ["incomplete", /File list unconfirmed/],
+    ["unknown", /Changed file count unknown/],
+    ["complete", null],
+  ]) {
+    const client = testClient();
+    const item = {
+      ...request, findings_count: 0,
+      coverage: {
+        ...request.coverage, state,
+        registration_complete: state === "complete",
+        changed_files_reported: state === "unknown" ? null : 237,
+        changed_paths_with_complete_diff: 237,
+        unseen_paths: 0, truncated_paths: 0, unavailable_paths: 0,
+      },
+    };
+    client.setQueryData(scopedKey(["review", "24", null]), {
+      ...review, item, requests: [item], markdown: null,
+    });
+    const html = await renderReader(client);
+    for (const tag of ["section", "tbody"]) {
+      const fragment = elements(html, tag)[0];
+      if (expected) {
+        assert.match(fragment, /Published ·/);
+        assert.match(fragment, expected);
+        assert.match(fragment, />0 findings reported</);
+      } else {
+        assert.match(fragment, />Published</);
+        assert.match(fragment, />0 findings</);
+        assert.doesNotMatch(fragment, /role="alert"|File list unconfirmed|Changed file count unknown/);
+      }
+    }
+    assert.doesNotMatch(html, /237 of 237|0 not fetched|0 unavailable/);
+    client.clear();
+  }
 });
 
 test("queued reviews expose contextual admin actions without premature coverage or duplicate waiting content", async () => {
@@ -1821,7 +1860,7 @@ test("documentation reader distinguishes incomplete assessment and links the rec
   assert.match(html, /No model-assisted assessment was used/);
   assert.match(html, /Documentation scope and evidence/);
   assert.match(html, /https:\/\/github.com\/example\/repository\/runs\/456/);
-  assert.doesNotMatch(html, /Some changes may not have been reviewed/);
+  assert.doesNotMatch(html, /Check the changed files on GitHub/);
   assert.match(html, /12,345 total/);
   client.clear();
 });

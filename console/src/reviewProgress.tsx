@@ -25,8 +25,34 @@ const phaseLabels: Record<string, string> = {
 };
 
 // Documentation evidence describes the selected scope independently of code diffs.
-function incompleteCodeCoverage(item: HistoryItem) {
+export function incompleteCodeCoverage(item: HistoryItem) {
   return item.purpose === "code" && item.coverage.state !== "complete";
+}
+
+export function diffSummary(coverage: HistoryItem["coverage"]) {
+  const {
+    changed_files_reported: total,
+    changed_files_registered: listed,
+    changed_paths_with_complete_diff: diffs,
+  } = coverage;
+  const complete = `${number.format(diffs)} complete diff${diffs === 1 ? "" : "s"}`;
+  if (total === null)
+    return listed ? `Changed file count unknown. ${complete}` : "Changed file count unknown";
+
+  const files = `${number.format(total)} changed file${total === 1 ? "" : "s"}`;
+  if (listed < total)
+    return `${number.format(listed)} of ${files} listed. ${complete} available.`;
+  if (!coverage.registration_complete)
+    return `File list unconfirmed. ${files} reported. ${complete}`;
+  if (coverage.state === "complete") return `${files} listed. ${complete} available.`;
+  return `Complete diffs for ${number.format(diffs)} of ${files}`;
+}
+
+export function findingCountLabel(item: HistoryItem) {
+  const count = item.findings_count;
+  if (count === null) return "Finding count unknown";
+  if (count === 0 && incompleteCodeCoverage(item)) return "0 findings reported";
+  return `${number.format(count)} finding${count === 1 ? "" : "s"}`;
 }
 
 /** The status dot hue for a request, shared by every place a state is named
@@ -44,7 +70,9 @@ export function reviewStateTone(
 
 export function reviewStateLabel(item: HistoryItem): string {
   if (item.state === "published" && incompleteCodeCoverage(item))
-    return "Incomplete";
+    return item.coverage.state === "unknown"
+      ? "Published · Coverage unknown"
+      : "Published · Incomplete coverage";
   if (item.state === "publishing" && item.next_attempt_at)
     return "Waiting to publish";
   return stateLabels[item.state];
@@ -83,19 +111,9 @@ export function ReviewProgress({ item }: { item: HistoryItem }) {
     case "superseded":
       detail = null;
       break;
-    case "published": {
-      const {
-        changed_files_reported: total,
-        changed_paths_with_complete_diff: diffs,
-      } = item.coverage;
-      detail =
-        !incompleteCodeCoverage(item)
-          ? null
-          : total === null
-            ? "Coverage was not established"
-            : `Complete diffs for ${number.format(diffs)} of ${number.format(total)} changed file${total === 1 ? "" : "s"}`;
+    case "published":
+      detail = incompleteCodeCoverage(item) ? diffSummary(item.coverage) : null;
       break;
-    }
   }
   return (
     <VStack gap={1}>
@@ -141,14 +159,9 @@ export function ReviewResult({
   return (
     <VStack gap={1}>
       <ReviewState item={item} />
-      {item.posted_at !== null ? (
-        <Text type="supporting">
-          {item.findings_count === null
-            ? "Unknown"
-            : number.format(item.findings_count)}{" "}
-          finding{item.findings_count === 1 ? "" : "s"}
-        </Text>
-      ) : null}
+      {item.posted_at !== null && (
+        <Text type="supporting">{findingCountLabel(item)}</Text>
+      )}
       <ReviewProgress item={item} />
       {item.recovered && (
         <Text type="supporting">Later review published</Text>

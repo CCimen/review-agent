@@ -1105,17 +1105,19 @@ test("a request removed by retention does not continue displaying its cached pub
   client.clear();
 });
 
-test("zero findings cannot imply complete coverage when the file list is unconfirmed", async () => {
-  for (const [reported, expected] of [
-    [237, /File list unconfirmed/],
-    [null, /Changed file count unknown/],
+test("zero findings reflect file coverage in both the published result and its history row", async () => {
+  for (const [state, expected] of [
+    ["incomplete", /File list unconfirmed/],
+    ["unknown", /Changed file count unknown/],
+    ["complete", null],
   ]) {
     const client = testClient();
     const item = {
       ...request, findings_count: 0,
       coverage: {
-        ...request.coverage, state: reported === null ? "unknown" : "incomplete",
-        registration_complete: false, changed_files_reported: reported,
+        ...request.coverage, state,
+        registration_complete: state === "complete",
+        changed_files_reported: state === "unknown" ? null : 237,
         changed_paths_with_complete_diff: 237,
         unseen_paths: 0, truncated_paths: 0, unavailable_paths: 0,
       },
@@ -1124,9 +1126,18 @@ test("zero findings cannot imply complete coverage when the file list is unconfi
       ...review, item, requests: [item], markdown: null,
     });
     const html = await renderReader(client);
-    assert.match(textContent(elements(html, "tbody")[0]), expected);
-    assert.match(textContent(elements(html, "section")[0]), expected);
-    assert.match(html, /0 findings reported/);
+    for (const tag of ["section", "tbody"]) {
+      const fragment = elements(html, tag)[0];
+      if (expected) {
+        assert.match(fragment, /Published ·/);
+        assert.match(fragment, expected);
+        assert.match(fragment, />0 findings reported</);
+      } else {
+        assert.match(fragment, />Published</);
+        assert.match(fragment, />0 findings</);
+        assert.doesNotMatch(fragment, /role="alert"|File list unconfirmed|Changed file count unknown/);
+      }
+    }
     assert.doesNotMatch(html, /237 of 237|0 not fetched|0 unavailable/);
     client.clear();
   }
